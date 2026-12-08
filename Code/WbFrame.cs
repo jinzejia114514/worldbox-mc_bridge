@@ -355,6 +355,20 @@ public static class WbSnapshot
         _bases[i] = (byte)(hm < 0 ? 255 : (hm > 255 ? 255 : hm));
     }
 
+    /// <summary>是不是岩浆类型（看标志位，其次看 id 前缀）</summary>
+    private static bool IsLava(TileTypeBase t)
+    {
+        if (t == null)
+        {
+            return false;
+        }
+        if (t.lava)
+        {
+            return true;
+        }
+        return t.id != null && t.id.StartsWith("lava", StringComparison.Ordinal);
+    }
+
     public static string Material(TileTypeBase ground, TileTypeBase top)
     {
         return Material(ground, top, null);
@@ -362,6 +376,13 @@ public static class WbSnapshot
 
     public static string Material(TileTypeBase ground, TileTypeBase top, TileTypeBase render)
     {
+        // 岩浆在世界盒子里是**叠加层**：底下的 ground 可能还是 sand（lava0 的
+        // decrease_to_id 就是 sand），真正标着 lava 的是 top_type / Type。
+        // 只查 ground.lava 会让整片岩浆渲染成沙子。
+        if (IsLava(ground) || IsLava(top) || IsLava(render))
+        {
+            return "lava";
+        }
         return MaterialFrom(
             ground != null && ground.liquid,
             ground != null && ground.lava,
@@ -384,6 +405,12 @@ public static class WbSnapshot
         bool rocks, bool sand, bool road, bool wall, bool oceanLayer,
         string groundId, string topId, string renderId)
     {
+        // 岩浆在叠加层里，纯函数这边只能按 id 前缀认（lava0..lava3）
+        if (StartsWithLava(topId) || StartsWithLava(renderId) || StartsWithLava(groundId))
+        {
+            return "lava";
+        }
+
         // 覆盖层优先：结冰的湖、雪山顶，表层材质应该是冰/雪。
         // topId 是 top_type，renderId 是 tile.Type（冻结会改它而不写 top_type）。
         string ov = OverlayMaterial(topId) ?? OverlayMaterial(renderId);
@@ -437,6 +464,11 @@ public static class WbSnapshot
             return "pit";
         }
         return "grass";
+    }
+
+    private static bool StartsWithLava(string id)
+    {
+        return !string.IsNullOrEmpty(id) && id.StartsWith("lava", StringComparison.Ordinal);
     }
 
     private static string OverlayMaterial(string id)

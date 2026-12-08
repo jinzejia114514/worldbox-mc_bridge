@@ -586,6 +586,10 @@ public static class McChunkBody
         public const int Ice = 5780;
         public const int Moss = 24843;
         public const int Basalt = 5853;
+        public const int SmoothBasalt = 26557;
+        public const int Blackstone = 19460;
+        public const int Magma = 12543;
+        public const int Obsidian = 2354;
         public const int Calcite = 22316;
         public const int Bedrock = 79;
         public const int Deepslate = 24905;
