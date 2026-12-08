@@ -1,0 +1,70 @@
+using System;
+
+/// <summary>向当前区块写方块。按**世界坐标**投放，超出本区块范围的自动丢弃。</summary>
+internal sealed class PropWriter
+{
+    private readonly McChunkBody.Section[] _sections;
+    private readonly int _cx;
+    private readonly int _cz;
+
+    public PropWriter(McChunkBody.Section[] sections, int cx, int cz)
+    {
+        _sections = sections;
+        _cx = cx;
+        _cz = cz;
+    }
+
+    public void Add(int wx, int y, int wz, int block)
+    {
+        McChunkBody.SetWorld(_sections, _cx, _cz, wx, y, wz, block);
+    }
+}
+
+/// <summary>一次地物生成需要的全部上下文</summary>
+internal struct PropContext
+{
+    /// <summary>WorldBox 格子坐标</summary>
+    public int TileX;
+    public int TileZ;
+
+    /// <summary>该格地表方块 y</summary>
+    public int GroundY;
+
+    /// <summary>由格子坐标派生的确定性随机种子</summary>
+    public uint Seed;
+
+    /// <summary>一格 = 多少方块</summary>
+    public int Scale;
+
+    public int MapW;
+    public int MapH;
+
+    /// <summary>整张图的地表高度栅格（<see cref="McChunkBody.BuildYGrid"/> 的产物）</summary>
+    public float[] YGrid;
+
+    public int LogBlock;
+    public int LeafBlock;
+
+    /// <summary>
+    /// 取**任意世界坐标那一列**的地表 y。
+    ///
+    /// 必须按列采样，不能用格子中心的 <see cref="GroundY"/>：
+    /// 树干在格子内是随机偏移的（1 格宽，落在 ox/oz 上），
+    /// 斜坡上格子中心与树干所在列的高度能差好几格，
+    /// 用中心值就会让树悬空或埋进土里。
+    /// </summary>
+    public int GroundAt(int wx, int wz)
+    {
+        if (YGrid == null)
+        {
+            return GroundY;
+        }
+        return McChunkBody.SurfaceAt(YGrid, MapW, MapH, wx, wz, Scale);
+    }
+}
+
+/// <summary>地物生成器。实现类只负责把方块投到 world 坐标，不关心区块边界</summary>
+internal interface IPropBuilder
+{
+    void Build(PropWriter w, PropContext c);
+}

@@ -1,0 +1,1131 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+/// <summary>
+/// `level_chunk_with_light`（play，客户端包 id 39）的包体构造。
+///
+/// 地形高度按 WorldBox 自己的分段表换算（见 <see cref="HeightToY"/>），
+/// 再做两件事让落差连续过渡：
+///   1) 分段锚点之间用**单调三次 Hermite**（Fritsch–Carlson）插值 —— 斜率连续，不会在锚点上折角；
+///   2) 整张高度图先做 3×3 平滑，再按格子中心做 **Catmull–Rom** 双三次采样 —— 格子之间不是折线。
+/// </summary>
+public static class McChunkBody
+{
+    public const int MinY = -64;
+    public const int Height = 384;
+    public const int SectionCount = Height / 16;   // 24
+
+    /// <summary>MC 水面所在方块 y（水方块最上一层）</summary>
+    public const int SeaLevel = 62;
+
+    // ------------------------------------------------------------------
+    // WorldBox 高度语义（来自 TileLibrary.init() 里各 TileType 的 height_min）
+    //
+    //   deep_ocean     height_min = 0     -> 0..29
+    //   close_ocean    height_min = 30    -> 30..69
+    //   shallow_waters height_min = 70    -> 70..97
+    //   sand           height_min = 98    -> 98..107      <-- 海平面（第一块陆地）
+    //   soil_low       height_min = 108   -> 108..127
+    //   soil_high      height_min = 128   -> 128..198
+    //   hills          height_min = 199   -> 199..209
+    //   mountains      height_min = 210   -> 210..229
+    //   summit         height_min = 230   -> 230..255
+    //
+    // TileLibrary.getTypeByDepth(tile) == _depth_list[tile.Height]，纯查表，
+    // 所以 Height 区间与地形类型一一对应，可以当权威基准。
+    // ------------------------------------------------------------------
+    public const int WbShoreHeight = 98;
+    public const int WbHeightMax = 255;
+
+    /// <summary>WorldBox 高度锚点（严格递增）</summary>
+    private static readonly float[] WbAnchor = { 0, 30, 69, 97, 98, 108, 128, 199, 210, 230, 255 };
+
+    /// <summary>对应锚点在 MC 里的地表 y。海平面 62，沙滩 63（只比水面高 1 格）。</summary>
+    private static readonly float[] McAnchor = { 30, 40, 55, 62, 63, 66, 72, 92, 101, 115, 128 };
+
+    /// <summary>
+    /// 各 TileType 的 height_min 分界（和 WbAnchor 里的 30/70/98/108/128/199/210/230 一致），
+    /// 用来算某个高度属于哪一段、下一段从哪开始。
+    /// </summary>
+    private static readonly int[] BandEdge = { 0, 30, 70, 98, 108, 128, 199, 210, 230, 255 };
+
+    /// <summary>Fritsch–Carlson 单调三次 Hermite 的节点切线（静态算一次）</summary>
+    private static readonly float[] Tangent = BuildTangents();
+
+    /// <summary>高度图平滑遍数（每遍 3×3 核 [1 2 1]，半径约 1 格）</summary>
+    public const int SmoothPasses = 3;
+
+    /// <summary>坡度限制：相邻格子允许的最大高度差（方块/格）</summary>
+    public const float MaxStepPerTile = 6f;
+
+    /// <summary>坡度限制的迭代遍数（每遍把超出的高差对半分摊，体积守恒）</summary>
+    public const int SlopePasses = 8;
+
+    /// <summary>
+    /// 坡度限制之后再收几遍圆角。限制器产出的是**直线**斜坡，
+    /// 看起来像人工斜面；再平滑两遍就变成 S 形的自然坡。
+    /// （平滑只会让坡度更缓，不会把已经限住的高差放大。）
+    /// </summary>
+    public const int TailSmoothPasses = 2;
+
+    private static float[] BuildTangents()
+    {
+        int n = WbAnchor.Length;
+        var d = new float[n - 1];
+        for (int i = 0; i < n - 1; i++)
+        {
+            d[i] = (McAnchor[i + 1] - McAnchor[i]) / (WbAnchor[i + 1] - WbAnchor[i]);
+        }
+        var m = new float[n];
+        m[0] = d[0];
+        m[n - 1] = d[n - 2];
+        for (int i = 1; i < n - 1; i++)
+        {
+            m[i] = (d[i - 1] + d[i]) * 0.5f;
+        }
+        // 单调性约束：保证不过冲、不产生假的凸包
+        for (int i = 0; i < n - 1; i++)
+        {
+            if (d[i] == 0f)
+            {
+                m[i] = 0f;
+                m[i + 1] = 0f;
+                continue;
+            }
+            float a = m[i] / d[i];
+            float b = m[i + 1] / d[i];
+            if (a < 0f) { m[i] = 0f; a = 0f; }
+            if (b < 0f) { m[i + 1] = 0f; b = 0f; }
+            float s = a * a + b * b;
+            if (s > 9f)
+            {
+                float t = 3f / (float)Math.Sqrt(s);
+                m[i] = t * a * d[i];
+                m[i + 1] = t * b * d[i];
+            }
+        }
+        return m;
+    }
+
+    /// <summary>
+    /// WorldBox Height(0..255) → MC 地表 y（浮点）。
+    /// 锚点之间用单调三次 Hermite，斜率连续，所以坡度的变化是渐变的。
+    /// </summary>
+    public static float HeightToY(float wbHeight)
+    {
+        if (wbHeight <= WbAnchor[0])
+        {
+            return McAnchor[0];
+        }
+        int n = WbAnchor.Length;
+        if (wbHeight >= WbAnchor[n - 1])
+        {
+            return McAnchor[n - 1];
+        }
+        int i = 0;
+        while (i < n - 2 && wbHeight > WbAnchor[i + 1])
+        {
+            i++;
+        }
+        float h = WbAnchor[i + 1] - WbAnchor[i];
+        float t = (wbHeight - WbAnchor[i]) / h;
+        float t2 = t * t;
+        float t3 = t2 * t;
+        float h00 = 2f * t3 - 3f * t2 + 1f;
+        float h10 = t3 - 2f * t2 + t;
+        float h01 = -2f * t3 + 3f * t2;
+        float h11 = t3 - t2;
+        return h00 * McAnchor[i] + h10 * h * Tangent[i] + h01 * McAnchor[i + 1] + h11 * h * Tangent[i + 1];
+    }
+
+    /// <summary>整数版（日志/出生点用）</summary>
+    public static int HeightToYInt(float wbHeight)
+    {
+        return (int)Math.Round(HeightToY(wbHeight));
+    }
+
+    // ------------------------------------------------------------------
+    // 高度图：WorldBox 高度 → MC y 网格，并做平滑
+    // ------------------------------------------------------------------
+
+    /// <summary>把 WorldBox 的 height 字节图转成 MC 的 y 网格（float），并做平滑</summary>
+    public static float[] BuildYGrid(byte[] heights, int mapW, int mapH)
+    {
+        return BuildYGrid(heights, null, mapW, mapH);
+    }
+
+    /// <summary>
+    /// 把 WorldBox 的 height + 类型段位（<c>TileType.height_min</c>）转成 MC 地表 y 网格。
+    ///
+    /// WorldBox 的 <c>WorldTile.Height</c> 只在开图时算一次，玩家用工具改地形时
+    /// <c>MapAction.increaseTile/decreaseTile</c> 只换 tile 类型、**不写 Height**。
+    /// 所以地形形状必须以“当前类型所属的高度段”为准：保留 Height 在**原段内的比例**，
+    /// 再映射进当前类型的段里。类型没变时结果是原值，类型变了地形就会跟着升降。
+    /// </summary>
+    public static float[] BuildYGrid(byte[] heights, byte[] bases, int mapW, int mapH)
+    {
+        return BuildYGrid(heights, bases, mapW, mapH, null);
+    }
+
+    /// <summary>同上，但复用调用方给的表（服务端每个会话一张，避免每秒重分配几 MB）</summary>
+    public static float[] BuildYGrid(byte[] heights, byte[] bases, int mapW, int mapH, float[] reuse)
+    {
+        int n = mapW * mapH;
+        var grid = (reuse != null && reuse.Length >= n) ? reuse : new float[n];
+        if (heights == null || heights.Length < n)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                grid[i] = SeaLevel + 1;
+            }
+            return grid;
+        }
+
+        bool hasBases = bases != null && bases.Length >= n;
+        for (int i = 0; i < n; i++)
+        {
+            int raw = heights[i];
+            if (hasBases)
+            {
+                int b = bases[i];
+                if (b != 255)
+                {
+                    raw = BandRelativeHeight(raw, b);
+                }
+            }
+            grid[i] = HeightToY(raw);
+        }
+
+        // 平滑与坡度限制在复用的缓冲区里做，避免每次重算都分配几 MB
+        float[] tmp = Rent(ref _bufTmp, n);
+        float[] alt = Rent(ref _bufAlt, n);
+        float[] cur = grid;
+        float[] dst = alt;
+        for (int p = 0; p < SmoothPasses; p++)
+        {
+            Blur3x3(cur, tmp, dst, mapW, mapH);
+            float[] t = cur;
+            cur = dst;
+            dst = t;
+        }
+        for (int p = 0; p < SlopePasses; p++)
+        {
+            LimitSlope(cur, mapW, mapH, MaxStepPerTile);
+        }
+        for (int p = 0; p < TailSmoothPasses; p++)
+        {
+            Blur3x3(cur, tmp, dst, mapW, mapH);
+            float[] t = cur;
+            cur = dst;
+            dst = t;
+        }
+        if (!ReferenceEquals(cur, grid))
+        {
+            Array.Copy(cur, grid, n);
+        }
+        return grid;
+    }
+
+    [ThreadStatic] private static float[] _bufTmp;
+    [ThreadStatic] private static float[] _bufAlt;
+
+    private static float[] Rent(ref float[] buf, int n)
+    {
+        if (buf == null || buf.Length < n)
+        {
+            buf = new float[n];
+        }
+        return buf;
+    }
+
+    /// <summary>某个高度落在哪一段（返回该段的起始高度）</summary>
+    private static int BandStart(int h)
+    {
+        int lo = BandEdge[0];
+        for (int i = 0; i < BandEdge.Length; i++)
+        {
+            if (h >= BandEdge[i])
+            {
+                lo = BandEdge[i];
+            }
+            else
+            {
+                break;
+            }
+        }
+        return lo;
+    }
+
+    /// <summary>某个高度所在段的下一个段的起点（即本段上界 +1）</summary>
+    private static int BandEnd(int h)
+    {
+        int lo = BandStart(h);
+        for (int i = 0; i < BandEdge.Length; i++)
+        {
+            if (BandEdge[i] > lo)
+            {
+                return BandEdge[i];
+            }
+        }
+        return 255;
+    }
+
+    /// <summary>
+    /// 保持 raw 在“原段”内的比例，搬到 baseH 所在的段。
+    /// 段没变时返回值 == raw（原始地形一个格子都不动）。
+    /// </summary>
+    public static int BandRelativeHeight(int raw, int baseH)
+    {
+        if (baseH < 0 || baseH >= 255)
+        {
+            return raw;
+        }
+        int oldLo = BandStart(raw);
+        int oldHi = BandEnd(raw);
+        int newLo = BandStart(baseH);
+        int newHi = BandEnd(baseH);
+        if (oldLo == newLo)
+        {
+            return raw;
+        }
+        float frac = (raw - oldLo) / (float)Math.Max(1, oldHi - oldLo);
+        int v = (int)Math.Round(newLo + frac * Math.Max(1, newHi - newLo));
+        if (v < newLo)
+        {
+            v = newLo;
+        }
+        if (v > newHi - 1)
+        {
+            v = newHi - 1;
+        }
+        return v;
+    }
+
+    /// <summary>
+    /// 坡度限制（talus）：相邻格高差超过 maxStep 时，把超出部分对半分给两边。
+    /// 体积守恒，断崖会被摊成斜坡，而不是直接削平。
+    /// </summary>
+    private static void LimitSlope(float[] grid, int mapW, int mapH, float maxStep)
+    {
+        // 横向
+        for (int z = 0; z < mapH; z++)
+        {
+            int row = z * mapW;
+            for (int x = 0; x + 1 < mapW; x++)
+            {
+                int a = row + x;
+                int b = a + 1;
+                float d = grid[b] - grid[a];
+                float ad = d < 0f ? -d : d;
+                if (ad <= maxStep)
+                {
+                    continue;
+                }
+                float half = (ad - maxStep) * 0.5f;
+                if (d > 0f)
+                {
+                    grid[a] += half;
+                    grid[b] -= half;
+                }
+                else
+                {
+                    grid[a] -= half;
+                    grid[b] += half;
+                }
+            }
+        }
+        // 纵向
+        for (int z = 0; z + 1 < mapH; z++)
+        {
+            int rowA = z * mapW;
+            int rowB = rowA + mapW;
+            for (int x = 0; x < mapW; x++)
+            {
+                int a = rowA + x;
+                int b = rowB + x;
+                float d = grid[b] - grid[a];
+                float ad = d < 0f ? -d : d;
+                if (ad <= maxStep)
+                {
+                    continue;
+                }
+                float half = (ad - maxStep) * 0.5f;
+                if (d > 0f)
+                {
+                    grid[a] += half;
+                    grid[b] -= half;
+                }
+                else
+                {
+                    grid[a] -= half;
+                    grid[b] += half;
+                }
+            }
+        }
+    }
+
+    /// <summary>可分离 3×3 平滑，核 [1 2 1]（先横后纵），src/dst 可不同、tmp 用作中间结果</summary>
+    private static void Blur3x3(float[] src, float[] tmp, float[] dst, int mapW, int mapH)
+    {
+        for (int z = 0; z < mapH; z++)
+        {
+            int row = z * mapW;
+            for (int x = 0; x < mapW; x++)
+            {
+                int a = row + (x > 0 ? x - 1 : 0);
+                int b = row + x;
+                int c = row + (x < mapW - 1 ? x + 1 : mapW - 1);
+                tmp[row + x] = (src[a] + 2f * src[b] + src[c]) * 0.25f;
+            }
+        }
+        for (int z = 0; z < mapH; z++)
+        {
+            int zu = (z > 0 ? z - 1 : 0) * mapW;
+            int zc = z * mapW;
+            int zd = (z < mapH - 1 ? z + 1 : mapH - 1) * mapW;
+            for (int x = 0; x < mapW; x++)
+            {
+                dst[zc + x] = (tmp[zu + x] + 2f * tmp[zc + x] + tmp[zd + x]) * 0.25f;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 在 y 网格上取某个世界方块坐标处的地表 y（浮点）。
+    /// 格子中心对齐，再做 Catmull–Rom 双三次采样，格子之间是曲线而不是折线。
+    /// </summary>
+    public static float SampleY(float[] yGrid, int mapW, int mapH, int wx, int wz, int scale)
+    {
+        if (yGrid == null || mapW <= 0 || mapH <= 0)
+        {
+            return SeaLevel + 1;
+        }
+        if (scale < 1)
+        {
+            scale = 1;
+        }
+
+        float gx = (wx + 0.5f) / scale - 0.5f;
+        float gz = (wz + 0.5f) / scale - 0.5f;
+        int x1 = (int)Math.Floor(gx);
+        int z1 = (int)Math.Floor(gz);
+        float fx = gx - x1;
+        float fz = gz - z1;
+
+        float c0 = Cubic1D(G(yGrid, mapW, mapH, x1 - 1, z1 - 1), G(yGrid, mapW, mapH, x1, z1 - 1),
+                           G(yGrid, mapW, mapH, x1 + 1, z1 - 1), G(yGrid, mapW, mapH, x1 + 2, z1 - 1), fx);
+        float c1 = Cubic1D(G(yGrid, mapW, mapH, x1 - 1, z1), G(yGrid, mapW, mapH, x1, z1),
+                           G(yGrid, mapW, mapH, x1 + 1, z1), G(yGrid, mapW, mapH, x1 + 2, z1), fx);
+        float c2 = Cubic1D(G(yGrid, mapW, mapH, x1 - 1, z1 + 1), G(yGrid, mapW, mapH, x1, z1 + 1),
+                           G(yGrid, mapW, mapH, x1 + 1, z1 + 1), G(yGrid, mapW, mapH, x1 + 2, z1 + 1), fx);
+        float c3 = Cubic1D(G(yGrid, mapW, mapH, x1 - 1, z1 + 2), G(yGrid, mapW, mapH, x1, z1 + 2),
+                           G(yGrid, mapW, mapH, x1 + 1, z1 + 2), G(yGrid, mapW, mapH, x1 + 2, z1 + 2), fx);
+
+        return Cubic1D(c0, c1, c2, c3, fz);
+    }
+
+    private static float G(float[] grid, int mapW, int mapH, int x, int z)
+    {
+        if (x < 0) x = 0;
+        if (z < 0) z = 0;
+        if (x > mapW - 1) x = mapW - 1;
+        if (z > mapH - 1) z = mapH - 1;
+        return grid[z * mapW + x];
+    }
+
+    private static float Cubic1D(float p0, float p1, float p2, float p3, float t)
+    {
+        float v = 0.5f * ((2f * p1)
+                        + (-p0 + p2) * t
+                        + (2f * p0 - 5f * p1 + 4f * p2 - p3) * t * t
+                        + (-p0 + 3f * p1 - 3f * p2 + p3) * t * t * t);
+        return v;
+    }
+
+    /// <summary>抖动强度：1 = 满强度；调 0 = 关闭抖动（回到死板台阶）</summary>
+    public const float DitherStrength = 1f;
+
+    /// <summary>
+    /// 抖动场的相关长度（方块）。抖动值在这个尺度的格点上取值再做平滑插值，
+    /// 所以相邻格子之间是渐变的，不会一格一格乱跳。
+    /// </summary>
+    public const int DitherCell = 8;
+
+    /// <summary>
+    /// 浮点地表高度 → 方块 y，带**相关噪声抖动**。
+    ///
+    /// 直接 <c>Round</c>：等高线是一条条笔直的台阶（人造梯田）。
+    /// 逐方块随机抖动：坡度平缓的地方相邻格高差不到 1，取整全由随机数决定，
+    ///   会碎成一片孤立的一格坑/凸（看起来就是噪点）。
+    /// 这里用**平滑的抖动场**：值域仍是 [0,1)，所以整数高度（平地）取整结果不变、平地仍然平；
+    /// 但阈值在 8 格尺度上连续变化，等高线被打散成起伏的曲线，两级台阶会时并时分。
+    /// </summary>
+    public static int QuantizeY(float y, int wx, int wz)
+    {
+        if (DitherStrength <= 0f)
+        {
+            return (int)Math.Round(y);
+        }
+        return (int)Math.Floor(y + DitherField(wx, wz) * DitherStrength);
+    }
+
+    /// <summary>平滑抖动场，值域 [0,1)：格点随机 + smoothstep 双线性插值</summary>
+    private static float DitherField(int wx, int wz)
+    {
+        int gx = FloorDiv(wx, DitherCell);
+        int gz = FloorDiv(wz, DitherCell);
+        float fx = (wx - gx * DitherCell) / (float)DitherCell;
+        float fz = (wz - gz * DitherCell) / (float)DitherCell;
+        fx = fx * fx * (3f - 2f * fx);
+        fz = fz * fz * (3f - 2f * fz);
+
+        float v00 = LatticeValue(gx, gz);
+        float v10 = LatticeValue(gx + 1, gz);
+        float v01 = LatticeValue(gx, gz + 1);
+        float v11 = LatticeValue(gx + 1, gz + 1);
+        float a = v00 + (v10 - v00) * fx;
+        float b = v01 + (v11 - v01) * fx;
+        return a + (b - a) * fz;
+    }
+
+    private static float LatticeValue(int lx, int lz)
+    {
+        return (Hash2(lx, lz, 0x5EED) & 0xFFFF) / 65536f;
+    }
+
+    /// <summary>
+    /// 表面微起伏强度（单位：方块）。0 = 完全平滑的坡面（会出现一行行平行台阶）。
+    /// 只叠在最后一步，三个波长都是平滑噪声，不会产生孤立的坑。
+    /// </summary>
+    public const float RoughnessStrength = 1f;
+
+    /// <summary>
+    /// 多尺度微起伏：波长 ~26 / 9 / 4 方块的平滑噪声，总幅度约 ±0.6 格。
+    ///
+    /// 单纯的平滑坡面取整后，等高线是一圈圈平行台阶（图里那种梯田）。
+    /// 叠一点点低频起伏之后，相邻两级台阶会时并时分、等高线不再是等间距的平行线，
+    /// 观感就接近自然地表。幅度控制在 1 格以内，所以不改地形形状。
+    /// </summary>
+    public static float Roughness(int wx, int wz)
+    {
+        if (RoughnessStrength <= 0f)
+        {
+            return 0f;
+        }
+        float v = SmoothNoise(wx, wz, 26, 0x11) * 0.34f
+                + SmoothNoise(wx, wz, 9, 0x22) * 0.18f
+                + SmoothNoise(wx, wz, 4, 0x33) * 0.08f;
+        return v * RoughnessStrength;
+    }
+
+    /// <summary>平滑噪声，值域 [-1,1]</summary>
+    private static float SmoothNoise(int wx, int wz, int period, int salt)
+    {
+        int gx = FloorDiv(wx, period);
+        int gz = FloorDiv(wz, period);
+        float fx = (wx - gx * period) / (float)period;
+        float fz = (wz - gz * period) / (float)period;
+        fx = fx * fx * (3f - 2f * fx);
+        fz = fz * fz * (3f - 2f * fz);
+
+        float v00 = (Hash2(gx, gz, salt) & 0xFFFF) / 32768f - 1f;
+        float v10 = (Hash2(gx + 1, gz, salt) & 0xFFFF) / 32768f - 1f;
+        float v01 = (Hash2(gx, gz + 1, salt) & 0xFFFF) / 32768f - 1f;
+        float v11 = (Hash2(gx + 1, gz + 1, salt) & 0xFFFF) / 32768f - 1f;
+        float a = v00 + (v10 - v00) * fx;
+        float b = v01 + (v11 - v01) * fx;
+        return a + (b - a) * fz;
+    }
+
+    /// <summary>某一列的地表高度（浮点，已含微起伏；取整前）</summary>
+    public static float SurfaceFSample(float[] yGrid, int mapW, int mapH, int wx, int wz, int scale)
+    {
+        return SampleY(yGrid, mapW, mapH, wx, wz, scale) + Roughness(wx, wz);
+    }
+
+    /// <summary>某个世界方块坐标处的地表 y（整数，带抖动）</summary>
+    public static int SurfaceAt(float[] yGrid, int mapW, int mapH, int wx, int wz, int scale)
+    {
+        return QuantizeY(SurfaceFSample(yGrid, mapW, mapH, wx, wz, scale), wx, wz);
+    }
+
+    /// <summary>兼容旧签名：直接从 WorldBox 高度取地表 y</summary>
+    public static int SurfaceAt(int wx, int wz, int mapW, int mapH, byte[] heights, int scale)
+    {
+        if (heights == null || heights.Length < mapW * mapH || mapW <= 0 || mapH <= 0)
+        {
+            return SeaLevel + 1;
+        }
+        if (scale < 1) scale = 1;
+        int tx = wx / scale, tz = wz / scale;
+        if (tx < 0) tx = 0;
+        if (tz < 0) tz = 0;
+        if (tx > mapW - 1) tx = mapW - 1;
+        if (tz > mapH - 1) tz = mapH - 1;
+        return HeightToYInt(heights[tz * mapW + tx]);
+    }
+
+    // ------------------------------------------------------------------
+    // 方块表
+    // ------------------------------------------------------------------
+
+    public static class Blocks
+    {
+        public const int Air = 0;
+        public const int Stone = 1;
+        public const int Dirt = 10;
+        public const int Grass = 9;
+        public const int Sand = 112;
+        public const int Water = 80;
+        public const int Lava = 96;
+        public const int OakLog = 131;
+        public const int OakLeaves = 264;
+        public const int ShortGrass = 2005;
+        public const int Snow = 5781;
+        public const int Ice = 5780;
+        public const int Moss = 24843;
+        public const int Basalt = 5853;
+        public const int Calcite = 22316;
+        public const int Bedrock = 79;
+        public const int Deepslate = 24905;
+        public const int CoarseDirt = 11;
+        public const int Clay = 5798;
+        public const int DirtPath = 12513;
+    }
+
+    /// <summary>
+    /// 材质名 → MC 方块 state id。
+    /// 名字由 WorldBox 侧的 <c>WbSnapshot.Material()</c> 产生（只看地面类型 + 雪/冰覆盖），
+    /// 这里是精确表；后半段保留旧的子串兜底，防止旧帧或未知类型。
+    /// </summary>
+    public static int BlockFor(string kind)
+    {
+        string k = (kind ?? "").ToLowerInvariant();
+        switch (k)
+        {
+            case "lava": return Blocks.Lava;
+            case "water": return Blocks.Water;
+            case "snow": return Blocks.Snow;
+            case "ice": return Blocks.Ice;
+            case "sand": return Blocks.Sand;
+            case "road": return Blocks.DirtPath;
+            case "wall": return Blocks.Stone;
+            case "goo": return Blocks.Moss;
+            case "pit": return Blocks.Stone;
+            case "hills": return Blocks.Stone;
+            case "mountain": return Blocks.Stone;
+            case "summit": return Blocks.Deepslate;
+            case "grass": return Blocks.Grass;
+        }
+
+        if (k.Contains("lava") || k.Contains("magma")) return Blocks.Lava;
+        if (k.Contains("water") || k.Contains("ocean") || k.Contains("lake") || k.Contains("river")) return Blocks.Water;
+        if (k.Contains("snow") || k.Contains("glacier") || k.Contains("frozen")) return Blocks.Snow;
+        if (k.Contains("ice")) return Blocks.Ice;
+        if (k.Contains("sand") || k.Contains("beach") || k.Contains("desert")) return Blocks.Sand;
+        if (k.Contains("summit")) return Blocks.Deepslate;
+        if (k.Contains("rock") || k.Contains("mountain") || k.Contains("hill") || k.Contains("stone")) return Blocks.Stone;
+        if (k.Contains("swamp") || k.Contains("moss") || k.Contains("goo")) return Blocks.Moss;
+        if (k.Contains("road") || k.Contains("path")) return Blocks.DirtPath;
+        if (k.Contains("wasteland") || k.Contains("ash") || k.Contains("cursed")) return Blocks.Basalt;
+        if (k.Contains("clay")) return Blocks.Clay;
+        if (k.Contains("gravel")) return Blocks.Stone;
+        return Blocks.Grass;
+    }
+
+    /// <summary>这种材质是不是岩石（整列都用石头，不留草皮和土层）</summary>
+    public static bool IsRock(int block)
+    {
+        return block == Blocks.Stone || block == Blocks.Deepslate || block == Blocks.Basalt || block == Blocks.Calcite;
+    }
+
+    // ------------------------------------------------------------------
+    // 区块包体
+    // ------------------------------------------------------------------
+
+    public static byte[] Build(
+        int cx, int cz,
+        int mapW, int mapH,
+        byte[] tileKindIdx,
+        string[] kinds,
+        float[] yGrid,
+        int blocksPerTile)
+    {
+        return Build(cx, cz, mapW, mapH, tileKindIdx, kinds, yGrid, null, blocksPerTile);
+    }
+
+    public static byte[] Build(
+        int cx, int cz,
+        int mapW, int mapH,
+        byte[] tileKindIdx,
+        string[] kinds,
+        float[] yGrid,
+        byte[] props,
+        int blocksPerTile)
+    {
+        var b = new MemoryStream(64 * 1024);
+
+        McWire.WriteInt(b, cx);
+        McWire.WriteInt(b, cz);
+
+        long[] heightsPacked = BuildHeightmap(cx, cz, mapW, mapH, yGrid, blocksPerTile);
+        WriteHeightmapsNbt(b, heightsPacked);
+
+        var sections = BuildSections(cx, cz, mapW, mapH, tileKindIdx, kinds, yGrid, props, blocksPerTile);
+        var chunkData = new MemoryStream(32 * 1024);
+        foreach (var sec in sections)
+        {
+            WriteSection(chunkData, sec);
+        }
+        byte[] cd = chunkData.ToArray();
+        McWire.WriteVarInt(b, cd.Length);
+        b.Write(cd, 0, cd.Length);
+
+        McWire.WriteVarInt(b, 0);               // blockEntities
+
+        WriteBitSet(b, allSections: true);      // skyLightMask
+        WriteBitSet(b, allSections: false);     // blockLightMask
+        WriteBitSet(b, allSections: false);     // emptySkyLightMask
+        WriteBitSet(b, allSections: true);      // emptyBlockLightMask
+
+        McWire.WriteVarInt(b, SectionCount);
+        byte[] full = new byte[2048];
+        for (int i = 0; i < full.Length; i++)
+        {
+            full[i] = 0xFF;
+        }
+        for (int i = 0; i < SectionCount; i++)
+        {
+            McWire.WriteVarInt(b, 2048);
+            b.Write(full, 0, 2048);
+        }
+
+        McWire.WriteVarInt(b, 0);               // blockLight
+
+        return b.ToArray();
+    }
+
+    internal sealed class Section
+    {
+        public ushort[] Blocks = new ushort[4096];
+        public int[] Biome = new int[64];
+    }
+
+    private static Section[] BuildSections(
+        int cx, int cz, int mapW, int mapH, byte[] tileIdx, string[] kinds, float[] yGrid, byte[] props, int scale)
+    {
+        scale = Math.Max(1, scale);
+        var sections = new Section[SectionCount];
+        for (int i = 0; i < SectionCount; i++)
+        {
+            sections[i] = new Section();
+        }
+
+        for (int lz = 0; lz < 16; lz++)
+        {
+            for (int lx = 0; lx < 16; lx++)
+            {
+                int wx = cx * 16 + lx;
+                int wz = cz * 16 + lz;
+
+                float gy = SurfaceFSample(yGrid, mapW, mapH, wx, wz, scale);
+                int surface = QuantizeY(gy, wx, wz);
+                // 地表严格低于海平面才算水（等于海平面时没有水层厚度，否则会留下干坑）
+                bool liquid = surface < SeaLevel;
+
+                int tx = FloorDiv(wx, scale);
+                int tz = FloorDiv(wz, scale);
+                string kind = null;
+                if (tileIdx != null && tx >= 0 && tz >= 0 && tx < mapW && tz < mapH)
+                {
+                    int ti = tileIdx[tz * mapW + tx];
+                    if (kinds != null && ti >= 0 && ti < kinds.Length)
+                    {
+                        kind = kinds[ti];
+                    }
+                }
+
+                int surfaceBlock = BlockFor(kind);
+                if (liquid)
+                {
+                    if (surfaceBlock != Blocks.Lava)
+                    {
+                        surfaceBlock = Blocks.Water;
+                    }
+                }
+                else
+                {
+                    if (surfaceBlock == Blocks.Water || surfaceBlock == Blocks.Lava)
+                    {
+                        surfaceBlock = Blocks.Sand;     // 过渡带露出水面：沙
+                    }
+                    if (surface <= SeaLevel + 2 && !IsRock(surfaceBlock)
+                        && surfaceBlock != Blocks.Snow && surfaceBlock != Blocks.Ice)
+                    {
+                        surfaceBlock = Blocks.Sand;     // 海岸沙滩带
+                    }
+                }
+
+                Set(sections, MinY, lx, lz, Blocks.Bedrock);
+                if (liquid)
+                {
+                    for (int y = MinY + 1; y < surface; y++)
+                    {
+                        Set(sections, y, lx, lz, Blocks.Stone);
+                    }
+                    Set(sections, surface, lx, lz, surface >= 55 ? Blocks.Sand : Blocks.Stone);
+                    for (int y = surface + 1; y <= SeaLevel; y++)
+                    {
+                        Set(sections, y, lx, lz, surfaceBlock);
+                    }
+                }
+                else
+                {
+                    // 岩石材质整列都用石头（山体断面不该露出土层）；
+                    // 土质才是“表层 + 4 层土层 + 石头”
+                    bool rock = IsRock(surfaceBlock);
+                    int liner = rock ? Blocks.Stone
+                              : surfaceBlock == Blocks.Sand ? Blocks.Sand
+                              : Blocks.Dirt;
+                    int soilTop = Math.Max(MinY + 1, surface - 4);
+                    for (int y = MinY + 1; y < soilTop; y++)
+                    {
+                        Set(sections, y, lx, lz, Blocks.Stone);
+                    }
+                    for (int y = soilTop; y < surface; y++)
+                    {
+                        Set(sections, y, lx, lz, liner);
+                    }
+                    Set(sections, surface, lx, lz, surfaceBlock);
+
+                    if (surfaceBlock == Blocks.Grass && Hash2(wx, wz, 0x1234) % 11 == 0)
+                    {
+                        Set(sections, surface + 1, lx, lz, Blocks.ShortGrass);
+                    }
+
+                    // ---- 地物（WorldBox 的建筑）砌成纯方块结构 ----
+
+                }
+
+                int biomeIndex = (lz / 4) * 4 + (lx / 4);
+                for (int i = 0; i < SectionCount; i++)
+                {
+                    sections[i].Biome[biomeIndex] = 0;
+                }
+            }
+        }
+
+        // 地形铺完之后，一次性砌出本区块范围内的地物（树/火山…）
+        PropRegistry.StampChunk(sections, cx, cz, mapW, mapH, props, yGrid, scale);
+
+        return sections;
+    }
+
+    public static int[] DebugSectionCounts(
+        int cx, int cz, int mapW, int mapH, byte[] tileIdx, string[] kinds, float[] yGrid, byte[] props, int scale)
+    {
+        var sections = BuildSections(cx, cz, mapW, mapH, tileIdx, kinds, yGrid, props, scale);
+        var counts = new int[SectionCount];
+        for (int s = 0; s < SectionCount; s++)
+        {
+            int n = 0;
+            for (int i = 0; i < 4096; i++)
+            {
+                if (sections[s].Blocks[i] != Blocks.Air) n++;
+            }
+            counts[s] = n;
+        }
+        return counts;
+    }
+
+    /// <summary>
+    /// 把一格 WorldBox 地物铺成方块结构。一格的脚印是 scale×scale 个方块，
+    /// 每个方块列独立计算，所以只用「本列在格子里的偏移」决定它是树干、树冠还是火山锥。
+    /// </summary>
+    /// <summary>按世界坐标写方块（供地物模块使用），越界自动丢弃</summary>
+    internal static void SetWorld(Section[] sections, int cx, int cz, int wx, int y, int wz, int block)
+    {
+        int lx = wx - cx * 16;
+        int lz = wz - cz * 16;
+        if (lx < 0 || lx > 15 || lz < 0 || lz > 15)
+        {
+            return;
+        }
+        Set(sections, y, lx, lz, block);
+    }
+
+    /// <summary>地物用的确定性哈希</summary>
+    internal static int Hash(int nx, int nz)
+    {
+        return Hash2(nx, nz, 0x51ED);
+    }
+    private static void Set(Section[] sections, int y, int lx, int lz, int block)
+    {
+        if (y < MinY || y >= MinY + Height)
+        {
+            return;
+        }
+        int si = (y - MinY) / 16;
+        int ly = (y - MinY) % 16;
+        int idx = (ly * 16 + lz) * 16 + lx;
+        sections[si].Blocks[idx] = (ushort)block;
+    }
+
+    private static void WriteSection(Stream s, Section sec)
+    {
+        int nonAir = 0;
+        for (int i = 0; i < 4096; i++)
+        {
+            if (sec.Blocks[i] != Blocks.Air)
+            {
+                nonAir++;
+            }
+        }
+        WriteShort(s, nonAir);
+
+        WritePalettedContainer(s, sec.Blocks, 4096);
+        WriteBiomeContainer(s, sec.Biome, 64);
+    }
+
+    /// <summary>
+    /// 方块调色板容器。严格照 PalettedContainer$Data.write：
+    ///   byte bits
+    ///   palette.write：varint count + 每个 varint 值（bits=0 时 count 恒为 1）
+    ///   varint longCount + long[longCount]
+    /// </summary>
+    private static void WritePalettedContainer(Stream s, ushort[] data, int count)
+    {
+        var palette = new List<int>();
+        var map = new Dictionary<ushort, int>();
+        var indices = new int[count];
+
+        for (int i = 0; i < count; i++)
+        {
+            ushort v = data[i];
+            int p;
+            if (!map.TryGetValue(v, out p))
+            {
+                p = palette.Count;
+                palette.Add(v);
+                map[v] = p;
+            }
+            indices[i] = p;
+        }
+
+        if (palette.Count == 1)
+        {
+            s.WriteByte(0);
+            McWire.WriteVarInt(s, palette[0]);
+            McWire.WriteVarInt(s, 0);
+            return;
+        }
+
+        int bits = 4;
+        while ((1 << bits) < palette.Count)
+        {
+            bits++;
+        }
+        if (bits > 8)
+        {
+            bits = 15;
+        }
+
+        s.WriteByte((byte)bits);
+        McWire.WriteVarInt(s, palette.Count);
+        foreach (int p in palette)
+        {
+            McWire.WriteVarInt(s, p);
+        }
+
+        int perLong = 64 / bits;
+        int longs = (count + perLong - 1) / perLong;
+        long mask = (1L << bits) - 1;
+        var outLongs = new long[longs];
+        for (int i = 0; i < count; i++)
+        {
+            int li = i / perLong;
+            int shift = (i % perLong) * bits;
+            outLongs[li] |= ((long)indices[i] & mask) << shift;
+        }
+
+        McWire.WriteVarInt(s, longs);
+        for (int i = 0; i < longs; i++)
+        {
+            WriteLong(s, outLongs[i]);
+        }
+    }
+
+    private static void WriteBiomeContainer(Stream s, int[] data, int count)
+    {
+        bool single = true;
+        for (int i = 1; i < count; i++)
+        {
+            if (data[i] != data[0])
+            {
+                single = false;
+                break;
+            }
+        }
+        if (single)
+        {
+            s.WriteByte(0);
+            McWire.WriteVarInt(s, data[0]);
+            McWire.WriteVarInt(s, 0);
+            return;
+        }
+
+        const int bits = 4;
+        s.WriteByte(bits);
+        var palette = new List<int>();
+        var map = new Dictionary<int, int>();
+        var indices = new int[count];
+        for (int i = 0; i < count; i++)
+        {
+            int v = data[i];
+            int p;
+            if (!map.TryGetValue(v, out p))
+            {
+                p = palette.Count;
+                palette.Add(v);
+                map[v] = p;
+            }
+            indices[i] = p;
+        }
+        McWire.WriteVarInt(s, palette.Count);
+        foreach (int p in palette)
+        {
+            McWire.WriteVarInt(s, p);
+        }
+        int perLong = 64 / bits;
+        int longs = (count + perLong - 1) / perLong;
+        var outLongs = new long[longs];
+        for (int i = 0; i < count; i++)
+        {
+            int li = i / perLong;
+            int shift = (i % perLong) * bits;
+            outLongs[li] |= ((long)indices[i] & 0xF) << shift;
+        }
+        McWire.WriteVarInt(s, longs);
+        for (int i = 0; i < longs; i++)
+        {
+            WriteLong(s, outLongs[i]);
+        }
+    }
+
+    private static void WriteBitSet(Stream s, bool allSections)
+    {
+        if (!allSections)
+        {
+            McWire.WriteVarInt(s, 0);
+            return;
+        }
+        McWire.WriteVarInt(s, 1);
+        WriteLong(s, (1L << SectionCount) - 1);
+    }
+
+    private static long[] BuildHeightmap(
+        int cx, int cz, int mapW, int mapH, float[] yGrid, int scale)
+    {
+        scale = Math.Max(1, scale);
+        var cols = new int[256];
+        for (int lz = 0; lz < 16; lz++)
+        {
+            for (int lx = 0; lx < 16; lx++)
+            {
+                int wx = cx * 16 + lx;
+                int wz = cz * 16 + lz;
+                int top = QuantizeY(SurfaceFSample(yGrid, mapW, mapH, wx, wz, scale), wx, wz);
+                if (top < SeaLevel)
+                {
+                    top = SeaLevel;     // 水列最高点是水面
+                }
+                cols[lz * 16 + lx] = top + 1 - MinY;
+            }
+        }
+
+        var longs = new long[37];
+        for (int i = 0; i < 256; i++)
+        {
+            longs[i / 7] |= ((long)(cols[i] & 0x1FF)) << ((i % 7) * 9);
+        }
+        return longs;
+    }
+
+    private static void WriteHeightmapsNbt(Stream s, long[] packed)
+    {
+        var inner = new MemoryStream();
+        WriteLongArrayTag(inner, "MOTION_BLOCKING", packed);
+        WriteLongArrayTag(inner, "WORLD_SURFACE", packed);
+        byte[] body = inner.ToArray();
+
+        s.WriteByte(10);                        // TAG_Compound
+        s.Write(body, 0, body.Length);          // 网络 NBT：无长度前缀
+        s.WriteByte(0);                         // TAG_End
+    }
+
+    private static void WriteLongArrayTag(Stream s, string name, long[] values)
+    {
+        s.WriteByte(12);                        // TAG_Long_Array
+        WriteShort(s, name.Length);
+        foreach (char c in name)
+        {
+            s.WriteByte((byte)c);
+        }
+        McWire.WriteInt(s, values.Length);       // NBT 数组长度定长 int
+        foreach (long v in values)
+        {
+            WriteLong(s, v);
+        }
+    }
+
+    private static void WriteShort(Stream s, int v)
+    {
+        s.WriteByte((byte)(v >> 8));
+        s.WriteByte((byte)v);
+    }
+
+    private static void WriteLong(Stream s, long v)
+    {
+        for (int i = 7; i >= 0; i--)
+        {
+            s.WriteByte((byte)(v >> (i * 8)));
+        }
+    }
+
+    private static int FloorDiv(int a, int b)
+    {
+        int q = a / b;
+        if ((a % b != 0) && ((a < 0) != (b < 0))) q--;
+        return q;
+    }
+
+    /// <summary>WorldBox 格子坐标 → MC 区块坐标</summary>
+    public static void ChunkOf(int tileX, int tileY, int scale, out int cx, out int cz)
+    {
+        if (scale < 1)
+        {
+            scale = 1;
+        }
+        cx = FloorDiv(tileX * scale, 16);
+        cz = FloorDiv(tileY * scale, 16);
+    }
+
+    /// <summary>区块 key（和 McServer 里的一致）</summary>
+    public static long ChunkKey(int cx, int cz)
+    {
+        return ((long)cx << 32) | (uint)cz;
+    }
+
+    private static int Hash2(int x, int z, int salt)
+    {
+        unchecked
+        {
+            uint h = (uint)(x * 0x9E3779B1) ^ (uint)(z * 0x85EBCA6B) ^ (uint)salt;
+            h ^= h >> 15;
+            h *= 0x2545F491;
+            h ^= h >> 13;
+            return (int)(h & 0x7FFFFFFF);
+        }
+    }
+}

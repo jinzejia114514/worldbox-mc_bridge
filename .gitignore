@@ -1,0 +1,23 @@
+# ---- 构建产物 ----
+dist/
+bin/
+obj/
+*.dll
+*.pdb
+
+# ---- 运行期调试输出（模组写到模组目录里的那些）----
+chunk_debug.txt
+chunk_*.bin
+*.log
+*.log.txt
+
+# ---- 停用的配置副本 ----
+mod.json.close
+
+# ---- 编辑器 / 系统 ----
+.vs/
+.idea/
+*.user
+*.suo
+.DS_Store
+Thumbs.db

@@ -1,0 +1,617 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Newtonsoft.Json;
+using UnityEngine;
+using WbMcBridge;
+
+/// <summary>
+/// 一帧世界快照。数据用 <c>byte[]</c> 直接在同进程内传递（不走 base64 / JSON），
+/// 服务端线程只读、不拷贝。
+/// </summary>
+public class WbFrame
+{
+    public int v = 2;
+
+    /// <summary>WorldBox 的年份，给 UI 用</summary>
+    public long tick;
+
+    /// <summary>帧序号：地形真的变了才 +1</summary>
+    public long seq;
+
+    public int w;
+    public int h;
+    public bool paused;
+
+    /// <summary>地形类型名表；tiles 里存的是这里的下标</summary>
+    public List<string> kinds = new List<string>();
+
+    /// <summary>w*h 字节：类型下标（索引 = y*w + x）</summary>
+    public byte[] tilesBytes;
+
+    /// <summary>w*h 字节：WorldBox 原始 Height（开图后不再变化）</summary>
+    public byte[] heightsBytes;
+
+    /// <summary>w*h 字节：当前 TileType.height_min（255 = 该类型不参与高度分段）</summary>
+    public byte[] basesBytes;
+
+    /// <summary>w*h 字节：地物编号（0 无 / 1 树 / 2 火山），由建筑资产 id 判定</summary>
+    public byte[] propsBytes;
+
+    public List<WbActor> actors = new List<WbActor>();
+    public List<WbKingdom> kingdoms = new List<WbKingdom>();
+
+    /// <summary>base64 形式（只在需要走 JSON 的旧路径时才有值）</summary>
+    public string tiles;
+    public string heights;
+    public string bases;
+}
+
+public class WbActor
+{
+    public long id;
+    public string race;
+    public float x;
+    public float y;
+    public int hp;
+    public int max_hp;
+    public int kingdom;
+    public string name;
+    public string job;
+    public bool alive;
+}
+
+public class WbKingdom
+{
+    public int id;
+    public string name;
+    public string color;
+    public int units;
+    public int cities;
+}
+
+/// <summary>
+/// 把 <c>MapBox.instance</c> 的状态读成一帧。**只能在 Unity 主线程调用。**
+///
+/// 关键点：不再每帧扫全图。靠 <see cref="DirtyTiles"/> 收集的脏格子做增量更新，
+/// 另外每 5 秒做一次全图核对（顺便把漏掉的改动补上），避免静默失效。
+/// </summary>
+public static class WbSnapshot
+{
+    /// <summary>进程级的“类型 → 下标”表：只增不改</summary>
+    private static readonly List<string> _kindList = new List<string>();
+    private static readonly Dictionary<string, byte> _kindMap = new Dictionary<string, byte>(StringComparer.Ordinal);
+
+    private static int _w;
+    private static int _h;
+    private static byte[] _tiles;
+    private static byte[] _heights;
+    private static byte[] _bases;
+    private static byte[] _props;
+
+    // 发布用的轮转缓冲：服务端线程读第 N 个槽，主线程写第 N+1 个，不会互相踩。
+    private const int Slots = 3;
+    private static readonly byte[][] _slotTiles = new byte[Slots][];
+    private static readonly byte[][] _slotHeights = new byte[Slots][];
+    private static readonly byte[][] _slotBases = new byte[Slots][];
+    private static readonly byte[][] _slotProps = new byte[Slots][];
+    private static int _slot;
+
+    private static readonly List<int> _dirtyScratch = new List<int>(4096);
+    private static readonly List<WbActor> _noActors = new List<WbActor>();
+    private static readonly List<WbKingdom> _noKingdoms = new List<WbKingdom>();
+
+    private static float _nextVerifyAt;
+    private static float _nextActorAt;
+    private static List<WbActor> _lastActors = _noActors;
+    private static List<WbKingdom> _lastKingdoms = _noKingdoms;
+
+    /// <summary>最近一次采集到的单位/国家（地形没变时也要能拿到最新的）</summary>
+    public static List<WbActor> LastActors { get { return _lastActors; } }
+    public static List<WbKingdom> LastKingdoms { get { return _lastKingdoms; } }
+
+    /// <summary>服务端告诉我们要采哪一带的单位（WorldBox 格子坐标）</summary>
+    public static int FocusTileX = -1;
+    public static int FocusTileZ = -1;
+
+    /// <summary>采集半径（格子）</summary>
+    public static int FocusRadiusTiles = 40;
+
+    /// <summary>单次采集最多收多少个单位</summary>
+    public const int ActorLimit = 256;
+
+    // ---- 统计（写进日志，方便看真实开销）----
+    public static long FramesBuilt;
+    public static long CellsUpdated;
+    public static long VerifyFixes;
+    public static float LastBuildMs;
+    public static float MaxBuildMs;
+
+    /// <summary>收集单位数据（没有客户端连着时就跳过，省一大笔开销）</summary>
+    public static bool WantActors;
+
+    /// <summary>
+    /// 构建一帧。返回 null 表示地形没有任何变化（调用方什么都不用做）。
+    /// </summary>
+    public static WbFrame Build()
+    {
+        MapBox world = MapBox.instance;
+        if (world == null)
+        {
+            return null;
+        }
+        int w = MapBox.width;
+        int h = MapBox.height;
+        if (w <= 0 || h <= 0)
+        {
+            return null;
+        }
+
+        float t0 = Time.realtimeSinceStartup;
+        bool sizeChanged = _tiles == null || _w != w || _h != h;
+
+        var frame = new WbFrame();
+        frame.w = w;
+        frame.h = h;
+        frame.paused = world.isPaused();
+        frame.tick = (long)world.map_stats.year;
+
+        bool needPublish = false;
+
+        if (sizeChanged)
+        {
+            _w = w;
+            _h = h;
+            int n = w * h;
+            _tiles = new byte[n];
+            _heights = new byte[n];
+            _bases = new byte[n];
+            _props = new byte[n];
+            for (int s = 0; s < Slots; s++)
+            {
+                _slotTiles[s] = new byte[n];
+                _slotHeights[s] = new byte[n];
+                _slotBases[s] = new byte[n];
+                _slotProps[s] = new byte[n];
+            }
+            _dirtyScratch.Clear();
+            DirtyTiles.Take(_dirtyScratch, out _);      // 丢掉旧世界的脏记录
+            _dirtyScratch.Clear();
+
+            ScanAll(world, w, h);
+            needPublish = true;
+            CellsUpdated += w * h;
+        }
+        else
+        {
+            bool allDirty;
+            int count = DirtyTiles.Take(_dirtyScratch, out allDirty);
+            if (count == 0 && !allDirty)
+            {
+                // 没有脏格子：只有到点时做一次全图核对，其余情况直接返回
+                float nowv = Time.realtimeSinceStartup;
+                if (nowv < _nextVerifyAt)
+                {
+                    return null;
+                }
+                _nextVerifyAt = nowv + 5f;
+                if (VerifyAll(world, w, h) == 0)
+                {
+                    return null;
+                }
+                needPublish = true;
+            }
+            else if (allDirty)
+            {
+                ScanAll(world, w, h);
+                needPublish = true;
+                CellsUpdated += w * h;
+                _dirtyScratch.Clear();
+            }
+            else
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    int key = _dirtyScratch[i];
+                    int x = key & 0xFFFF;
+                    int y = (key >> 16) & 0xFFFF;
+                    if (x >= w || y >= h)
+                    {
+                        continue;
+                    }
+                    UpdateCell(world, x, y);
+                }
+                _dirtyScratch.Clear();
+                CellsUpdated += count;
+                needPublish = true;
+            }
+        }
+
+        if (!needPublish)
+        {
+            return null;
+        }
+
+        // 发布一份稳定快照
+        int slot = _slot;
+        _slot = (_slot + 1) % Slots;
+        Buffer.BlockCopy(_tiles, 0, _slotTiles[slot], 0, _tiles.Length);
+        Buffer.BlockCopy(_heights, 0, _slotHeights[slot], 0, _heights.Length);
+        Buffer.BlockCopy(_bases, 0, _slotBases[slot], 0, _bases.Length);
+        Buffer.BlockCopy(_props, 0, _slotProps[slot], 0, _props.Length);
+        frame.propsBytes = _slotProps[slot];
+        frame.tilesBytes = _slotTiles[slot];
+        frame.heightsBytes = _slotHeights[slot];
+        frame.basesBytes = _slotBases[slot];
+
+        frame.kinds.Clear();
+        frame.kinds.AddRange(_kindList);
+
+        // 单位/国家：没有客户端就直接给空表，别浪费主线程
+        float now2 = Time.realtimeSinceStartup;
+        if (WantActors && now2 >= _nextActorAt)
+        {
+            _nextActorAt = now2 + 0.2f;      // 5 Hz，够兔子走动了
+            CollectActors(world, frame);
+            _lastActors = frame.actors;
+            _lastKingdoms = frame.kingdoms;
+        }
+        else
+        {
+            frame.actors = _lastActors;
+            frame.kingdoms = _lastKingdoms;
+        }
+
+        float ms = (Time.realtimeSinceStartup - t0) * 1000f;
+        LastBuildMs = ms;
+        if (ms > MaxBuildMs)
+        {
+            MaxBuildMs = ms;
+        }
+        FramesBuilt++;
+        return frame;
+    }
+
+
+    // ------------------------------------------------------------------
+    // 地形读写
+    // ------------------------------------------------------------------
+
+    /// <summary>
+    /// 地物编号。WorldBox 的建筑都挂在 <c>WorldTile.building</c> 上，
+    /// 资产 id 见 BuildingLibrary：树是 <c>*_tree</c> 一族（tree_green_1 / pine_tree /
+    /// palm_tree / jungle_tree …），火山是 <c>volcano</c>。
+    /// 0 = 无，1 = 树，2 = 火山。
+    /// </summary>
+    public static byte PropCode(WorldTile t)
+    {
+        if (t == null)
+        {
+            return 0;
+        }
+        Building b = t.building;
+        if (b == null || b.asset == null || b.asset.id == null)
+        {
+            return 0;
+        }
+        string id = b.asset.id;
+        if (id == "volcano")
+        {
+            return 2;
+        }
+        if (id.IndexOf("tree", StringComparison.Ordinal) < 0)
+        {
+            return 0;
+        }
+        // 按 WorldBox 自己的树种分形状
+        if (id.IndexOf("pine", StringComparison.Ordinal) >= 0) return 3;
+        if (id.IndexOf("palm", StringComparison.Ordinal) >= 0) return 4;
+        if (id.IndexOf("crystal", StringComparison.Ordinal) >= 0
+            || id.IndexOf("infernal", StringComparison.Ordinal) >= 0
+            || id.IndexOf("corrupted", StringComparison.Ordinal) >= 0
+            || id.IndexOf("wasteland", StringComparison.Ordinal) >= 0) return 5;
+        return 1;
+    }
+
+    private static byte KindIndex(string typeId)
+    {
+        byte idx;
+        if (_kindMap.TryGetValue(typeId, out idx))
+        {
+            return idx;
+        }
+        if (_kindList.Count >= 255)
+        {
+            return 0;
+        }
+        idx = (byte)_kindList.Count;
+        _kindList.Add(typeId);
+        _kindMap[typeId] = idx;
+        return idx;
+    }
+
+    private static void WriteCell(int i, WorldTile t)
+    {
+        if (t == null)
+        {
+            _tiles[i] = 0;
+            _heights[i] = 0;
+            _bases[i] = 255;
+            return;
+        }
+
+        // 关键：段位与材质取 **地面**（main_type），不取 tile.Type。
+        // tile.Type == top_type ?? main_type，山上盖的树/草皮/结冰后的类型都会把它换掉，
+        // 而 top 类型自带一个低地段的 height_min —— 不能让它决定高度。
+        // 但 tile.Type 仍然要用来判断“表层是不是雪/冰”（冻结只改 Type，不写 top_type）。
+        TileTypeBase ground = t.main_type != null ? t.main_type : t.Type;
+        TileTypeBase top = t.top_type;
+
+        _tiles[i] = KindIndex(Material(ground, top, t.Type));
+        _props[i] = PropCode(t);
+        int hh = t.Height;
+        _heights[i] = (byte)(hh < 0 ? 0 : (hh > 255 ? 255 : hh));
+        int hm = ground != null ? ground.height_min : -1;
+        _bases[i] = (byte)(hm < 0 ? 255 : (hm > 255 ? 255 : hm));
+    }
+
+    public static string Material(TileTypeBase ground, TileTypeBase top)
+    {
+        return Material(ground, top, null);
+    }
+
+    public static string Material(TileTypeBase ground, TileTypeBase top, TileTypeBase render)
+    {
+        return MaterialFrom(
+            ground != null && ground.liquid,
+            ground != null && ground.lava,
+            ground != null && ground.ocean,
+            ground != null && ground.mountains,
+            ground != null && ground.summit,
+            ground != null && ground.rocks,
+            ground != null && ground.sand,
+            ground != null && ground.road,
+            ground != null && ground.wall,
+            ground != null && ground.layer_type == TileLayerType.Ocean,
+            ground != null ? ground.id : null,
+            top != null ? top.id : null,
+            render != null ? render.id : null);
+    }
+
+    /// <summary>不依赖 Unity 的纯函数版本，方便离线测试</summary>
+    public static string MaterialFrom(
+        bool liquid, bool lava, bool ocean, bool mountains, bool summit,
+        bool rocks, bool sand, bool road, bool wall, bool oceanLayer,
+        string groundId, string topId, string renderId)
+    {
+        // 覆盖层优先：结冰的湖、雪山顶，表层材质应该是冰/雪。
+        // topId 是 top_type，renderId 是 tile.Type（冻结会改它而不写 top_type）。
+        string ov = OverlayMaterial(topId) ?? OverlayMaterial(renderId);
+        if (ov != null)
+        {
+            return ov;
+        }
+
+        if (groundId == null)
+        {
+            return "grass";
+        }
+        if (lava)
+        {
+            return "lava";
+        }
+        if (liquid || ocean || oceanLayer)
+        {
+            return "water";
+        }
+        if (summit)
+        {
+            return "summit";
+        }
+        if (mountains)
+        {
+            return "mountain";
+        }
+        if (rocks)
+        {
+            return "hills";
+        }
+        if (sand)
+        {
+            return "sand";
+        }
+        if (road)
+        {
+            return "road";
+        }
+        if (wall)
+        {
+            return "wall";
+        }
+        if (groundId.IndexOf("goo", StringComparison.Ordinal) >= 0)
+        {
+            return "goo";
+        }
+        if (groundId.IndexOf("pit", StringComparison.Ordinal) >= 0)
+        {
+            return "pit";
+        }
+        return "grass";
+    }
+
+    private static string OverlayMaterial(string id)
+    {
+        if (string.IsNullOrEmpty(id))
+        {
+            return null;
+        }
+        if (id.IndexOf("snow", StringComparison.Ordinal) >= 0
+            || id.IndexOf("frozen", StringComparison.Ordinal) >= 0)
+        {
+            return "snow";
+        }
+        if (id.IndexOf("ice", StringComparison.Ordinal) >= 0)
+        {
+            return "ice";
+        }
+        return null;
+    }
+
+    private static void UpdateCell(MapBox world, int x, int y)
+    {
+        WriteCell(y * _w + x, world.GetTileSimple(x, y));
+    }
+
+    private static void ScanAll(MapBox world, int w, int h)
+    {
+        for (int y = 0; y < h; y++)
+        {
+            int row = y * w;
+            for (int x = 0; x < w; x++)
+            {
+                WriteCell(row + x, world.GetTileSimple(x, y));
+            }
+        }
+    }
+
+    /// <summary>
+    /// 全图核对：把每个格子和缓存比一遍，不一致就写回并报告。
+    /// 用来兜住“脏标记可能漏掉的改动”，每 5 秒一次，代价约 0.3 ms。
+    /// </summary>
+    private static int VerifyAll(MapBox world, int w, int h)
+    {
+        int fixedCount = 0;
+        for (int y = 0; y < h; y++)
+        {
+            int row = y * w;
+            for (int x = 0; x < w; x++)
+            {
+                int i = row + x;
+                WorldTile t = world.GetTileSimple(x, y);
+                if (t == null)
+                {
+                    continue;
+                }
+                TileTypeBase ground = t.main_type != null ? t.main_type : t.Type;
+                TileTypeBase top = t.top_type;
+                string mat = Material(ground, top, t.Type);
+                int hh = t.Height;
+                if (hh < 0) hh = 0; else if (hh > 255) hh = 255;
+                int hm = ground != null ? ground.height_min : -1;
+                if (hm < 0) hm = 255; else if (hm > 255) hm = 255;
+
+                byte ti = _tiles[i];
+                byte prop = PropCode(t);
+                if (_heights[i] == (byte)hh && _bases[i] == (byte)hm && _props[i] == prop
+                    && ti < _kindList.Count && _kindList[ti] == mat)
+                {
+                    continue;
+                }
+                WriteCell(i, t);
+                fixedCount++;
+            }
+        }
+        if (fixedCount > 0)
+        {
+            VerifyFixes += fixedCount;
+            Main.Log("[dirty] full verify fixed " + fixedCount + " cells the hook missed");
+        }
+        return fixedCount;
+    }
+
+    // ------------------------------------------------------------------
+    // 单位
+    // ------------------------------------------------------------------
+
+    private static void CollectActors(MapBox world, WbFrame frame)
+    {
+        var kingdomsSeen = new Dictionary<int, Kingdom>();
+        var kingdomUnits = new Dictionary<int, int>();
+
+        var units = world.units != null ? world.units.getSimpleList() : null;
+        if (units != null)
+        {
+            bool filter = FocusTileX >= 0 && FocusTileZ >= 0;
+            int r = Math.Max(8, FocusRadiusTiles);
+            foreach (Actor actor in units)
+            {
+                if (actor == null || actor.data == null)
+                {
+                    continue;
+                }
+                WorldTile at = actor.current_tile;
+                if (at != null && filter)
+                {
+                    // 先按距离筛，再取名（getName 会造字符串，是这里最贵的调用）
+                    if (Math.Abs(at.x - FocusTileX) > r || Math.Abs(at.y - FocusTileZ) > r)
+                    {
+                        continue;
+                    }
+                }
+                if (frame.actors.Count >= ActorLimit)
+                {
+                    break;
+                }
+                int kingdomId = actor.kingdom != null ? (int)actor.kingdom.id : 0;
+                var dto = new WbActor
+                {
+                    id = actor.data.id,
+                    race = actor.asset != null ? actor.asset.id : "unknown",
+                    x = at != null ? at.pos.x + 0.5f : 0f,
+                    y = at != null ? at.pos.y + 0.5f : 0f,
+                    hp = actor.getHealth(),
+                    max_hp = actor.getMaxHealth(),
+                    kingdom = kingdomId,
+                    name = actor.getName(),
+                    alive = actor.isAlive(),
+                };
+                if (actor.citizen_job != null)
+                {
+                    dto.job = actor.citizen_job.id;
+                }
+                frame.actors.Add(dto);
+
+                if (kingdomId != 0 && actor.kingdom != null)
+                {
+                    kingdomsSeen[kingdomId] = actor.kingdom;
+                    int n;
+                    kingdomUnits.TryGetValue(kingdomId, out n);
+                    kingdomUnits[kingdomId] = n + 1;
+                }
+            }
+        }
+
+        foreach (var kv in kingdomsSeen)
+        {
+            Kingdom k = kv.Value;
+            ColorAsset color = k.getColor();
+            int unitsCount;
+            kingdomUnits.TryGetValue(kv.Key, out unitsCount);
+            frame.kingdoms.Add(new WbKingdom
+            {
+                id = kv.Key,
+                name = k.name != null ? k.name : "",
+                color = color != null ? color.color_main : "#888888",
+                units = unitsCount,
+                cities = k.cities != null ? k.cities.Count : 0,
+            });
+        }
+    }
+
+    /// <summary>序列化成一帧 JSON 字节（旧路径用，主链路不走这个）</summary>
+    public static byte[] ToJsonBytes(WbFrame frame)
+    {
+        frame.tiles = frame.tilesBytes != null ? Convert.ToBase64String(frame.tilesBytes) : null;
+        frame.heights = frame.heightsBytes != null ? Convert.ToBase64String(frame.heightsBytes) : null;
+        frame.bases = frame.basesBytes != null ? Convert.ToBase64String(frame.basesBytes) : null;
+        string json = JsonConvert.SerializeObject(frame, Formatting.None);
+        return System.Text.Encoding.UTF8.GetBytes(json);
+    }
+
+    /// <summary>下一帧强制全图重扫（换图 / 世界重载时用）</summary>
+    public static void ForceRescan()
+    {
+        _tiles = null;
+        DirtyTiles.MarkAll();
+    }
+}

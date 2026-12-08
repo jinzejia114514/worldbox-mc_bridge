@@ -1,0 +1,958 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+
+/// <summary>
+/// 跑在 WorldBox 进程里的 Minecraft 1.21.1（协议 767）服务端。
+///
+/// 没有额外进程、没有 Java：监听 25565，走
+/// handshake → status/login → configuration（回放预生成的注册表字节流）→ play。
+/// 世界数据由 <see cref="Main"/> 在 Unity 主线程采集成 <see cref="WbFrame"/>。
+/// </summary>
+public sealed class McServer
+{
+    public const int Port = 25565;
+    public const int ProtocolVersion = 767;
+
+    /// <summary>1 个 WorldBox 格子 = N×N 个 MC 方块（像素不是 1:1）</summary>
+    public const int BlocksPerTile = 4;
+
+    /// <summary>按视距推区块的半径（区块数）</summary>
+    public const int ViewChunks = 12;
+
+    /// <summary>只同步玩家这个范围内的单位（方块）</summary>
+    public const double EntityRadiusBlocks = 96.0;
+
+    /// <summary>同一时刻最多同步多少个单位</summary>
+    public const int EntityMaxCount = 64;
+
+    // ---- clientbound play 包 id（取自 ferrumc assets/data/packets.json）----
+    const int PlayKeepAlive = 38;
+    const int PlayChunkData = 39;               // level_chunk_with_light
+    const int PlayChunkBatchStart = 13;         // 无字段
+    const int PlayChunkBatchFinished = 12;      // VarInt 数量
+    const int PlayGameEvent = 34;
+    const int PlayLogin = 43;
+    const int PlayPlayerPosition = 64;
+    const int PlayChunkCacheCenter = 84;
+
+    // ---- serverbound login/configuration ----
+    const int LoginSuccessOut = 2;              // login clientbound game_profile
+    const int SbLoginAck = 3;
+    const int SbFinishConfiguration = 3;
+
+    // ---- serverbound play 包 id（同一张表）----
+    const int SbAcceptTeleportation = 0;
+    const int SbChunkBatchReceived = 8;
+    const int SbKeepAlive = 24;
+    const int SbMovePos = 26;                   // double x,y,z + byte flags
+    const int SbMovePosRot = 27;                // double x,y,z + float yaw,pitch + byte flags
+    const int SbMoveRot = 28;                   // float yaw,pitch + byte flags
+    const int SbSwing = 54;
+
+    const int DimensionTypeOverworld = 0;
+
+    private readonly byte[] _configBlob;
+    private TcpListener _listener;
+    private Thread _acceptThread;
+    private volatile bool _running;
+    private long _connections;
+    private long _active;
+
+    public long Connections { get { return Interlocked.Read(ref _connections); } }
+
+    /// <summary>当前是否有客户端在玩（决定要不要采单位数据）</summary>
+    public bool HasClients { get { return Interlocked.Read(ref _active) > 0; } }
+    public string LastError { get; private set; }
+
+    public McServer(string modFolder)
+    {
+        string blobPath = Path.Combine(modFolder, "Resources", "registry_blob.bin");
+        _configBlob = File.ReadAllBytes(blobPath);
+        WbMcBridge.Main.Log("[mc] loaded registry blob: " + _configBlob.Length + " bytes");
+    }
+
+    public bool Start()
+    {
+        if (_running)
+        {
+            return true;
+        }
+        try
+        {
+            _listener = new TcpListener(IPAddress.Any, Port);
+            _listener.Start();
+        }
+        catch (Exception e)
+        {
+            LastError = e.Message;
+            WbMcBridge.Main.Log("[mc] cannot listen on :" + Port + " -> " + e.Message);
+            return false;
+        }
+
+        _running = true;
+        _acceptThread = new Thread(AcceptLoop) { IsBackground = true, Name = "McAccept" };
+        _acceptThread.Start();
+        WbMcBridge.Main.Log("[mc] listening on :" + Port + " (protocol " + ProtocolVersion
+            + ", " + BlocksPerTile + " blocks/tile, view " + ViewChunks + " chunks)");
+        return true;
+    }
+
+    public void Stop()
+    {
+        _running = false;
+        try
+        {
+            if (_listener != null)
+            {
+                _listener.Stop();
+            }
+        }
+        catch
+        {
+            // ignore
+        }
+        _listener = null;
+        WbMcBridge.Main.Log("[mc] stopped");
+    }
+
+    private void AcceptLoop()
+    {
+        while (_running)
+        {
+            TcpClient client;
+            try
+            {
+                client = _listener.AcceptTcpClient();
+            }
+            catch
+            {
+                if (!_running)
+                {
+                    return;
+                }
+                Thread.Sleep(200);
+                continue;
+            }
+
+            Interlocked.Increment(ref _connections);
+            var t = new Thread(() => Handle(client)) { IsBackground = true, Name = "McConn" };
+            t.Start();
+        }
+    }
+
+    private void Handle(TcpClient client)
+    {
+        string who = "?";
+        try
+        {
+            who = client.Client.RemoteEndPoint.ToString();
+            client.NoDelay = true;
+            client.ReceiveTimeout = 30000;
+            NetworkStream s = client.GetStream();
+
+            int id;
+            MemoryStream body;
+            if (!ReadPacket(s, out id, out body) || id != 0)
+            {
+                WbMcBridge.Main.Log("[mc] " + who + ": bad handshake");
+                return;
+            }
+            int protocol = McWire.ReadVarInt(body);
+            string host = McWire.ReadString(body);
+            body.ReadByte();
+            body.ReadByte();
+            int nextState = McWire.ReadVarInt(body);
+            WbMcBridge.Main.Log(string.Format("[mc] {0}: handshake protocol={1} host={2} next={3}", who, protocol, host, nextState));
+
+            if (nextState == 1)
+            {
+                HandleStatus(s);
+                return;
+            }
+            if (protocol != ProtocolVersion)
+            {
+                SendDisconnect(s, "This server speaks Minecraft 1.21.1 (protocol " + ProtocolVersion + ").");
+                return;
+            }
+
+            HandleLoginAndPlay(s, who);
+        }
+        catch (Exception e)
+        {
+            LastError = e.Message;
+            WbMcBridge.Main.Log("[mc] " + who + " failed: " + e.Message);
+        }
+        finally
+        {
+            try
+            {
+                client.Close();
+            }
+            catch
+            {
+                // ignore
+            }
+        }
+    }
+
+    private void HandleStatus(NetworkStream s)
+    {
+        int id;
+        MemoryStream body;
+        if (!ReadPacket(s, out id, out body) || id != 0)
+        {
+            return;
+        }
+
+        string json = "{\"version\":{\"name\":\"1.21.1\",\"protocol\":" + ProtocolVersion + "},"
+                    + "\"players\":{\"max\":20,\"online\":0},"
+                    + "\"description\":{\"text\":\"WorldBox (live)\"}}";
+        McWire.Send(s, McWire.Frame(0, b => McWire.WriteString(b, json)));
+
+        if (ReadPacket(s, out id, out body) && id == 1)
+        {
+            long payload = 0;
+            for (int i = 0; i < 8; i++)
+            {
+                payload = (payload << 8) | (byte)body.ReadByte();
+            }
+            McWire.Send(s, McWire.Frame(1, b => McWire.WriteLong(b, payload)));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 会话状态
+    // ------------------------------------------------------------------
+    private sealed class Session
+    {
+        public NetworkStream S;
+        public string Who;
+        public byte[] Tiles;
+        public byte[] Heights;
+        public byte[] Bases;           // 每格当前 TileType.height_min（255 = 不参与分段）
+        public byte[] Props;           // 每格地物编号（0 无 / 1 树 / 2 火山）
+        public float[] YGrid;          // 已做高度分段 + 平滑的 MC 地表 y 网格
+        public string[] Kinds;
+        public int MapW;
+        public int MapH;
+        public long FrameSeq = long.MinValue;
+        public int CenterCx;
+        public int CenterCz;
+        public readonly HashSet<long> Sent = new HashSet<long>();
+        public readonly McEntitySync Entities = new McEntitySync();
+        public double PX;
+        public double PY;
+        public double PZ;
+        public bool HasPos;
+        public int SelfId;
+        public string Name = "player";
+        public double EntTick;
+        public readonly Dictionary<long, long> Hashes = new Dictionary<long, long>();
+        public bool Dumped;
+    }
+
+    private void HandleLoginAndPlay(NetworkStream s, string who)
+    {
+        int id;
+        MemoryStream body;
+        if (!ReadPacket(s, out id, out body) || id != 0)
+        {
+            WbMcBridge.Main.Log("[mc] " + who + ": expected login start");
+            return;
+        }
+        string username = McWire.ReadString(body);
+        WbMcBridge.Main.Log("[mc] " + who + ": login start for " + username);
+
+        Guid uuid = Guid.NewGuid();
+        McWire.Send(s, McWire.Frame(LoginSuccessOut, b =>
+        {
+            McWire.WriteUuid(b, uuid);
+            McWire.WriteString(b, username);
+            McWire.WriteVarInt(b, 0);   // properties
+            b.WriteByte(0);             // strict error handling = false
+        }));
+
+        if (ReadPacket(s, out id, out body) && id == SbLoginAck)
+        {
+            WbMcBridge.Main.Log("[mc] " + who + ": login acknowledged");
+        }
+
+        // ---- configuration：原样回放预生成的注册表字节流 ----
+        s.Write(_configBlob, 0, _configBlob.Length);
+        s.Flush();
+        WbMcBridge.Main.Log("[mc] " + who + ": sent " + _configBlob.Length + " bytes of configuration");
+
+        bool finished = false;
+        for (int i = 0; i < 32 && !finished; i++)
+        {
+            if (!ReadPacket(s, out id, out body))
+            {
+                return;
+            }
+            if (id == SbFinishConfiguration)
+            {
+                finished = true;
+            }
+        }
+        if (!finished)
+        {
+            WbMcBridge.Main.Log("[mc] " + who + ": client never finished configuration");
+            return;
+        }
+        WbMcBridge.Main.Log("[mc] " + who + ": configuration done, entering play");
+
+        // ---- play ----
+        int entityId = (int)(Connections & 0x7FFFFFFF);
+        McWire.Send(s, McWire.Frame(PlayLogin, b =>
+        {
+            byte[] lb = McLoginBody.Build(entityId);
+            b.Write(lb, 0, lb.Length);
+        }));
+
+        var sess = new Session { S = s, Who = who, SelfId = entityId, Name = username };
+        // 世界还没加载完就先等一会儿（最多 15 秒），别直接把人踢掉
+        WbFrame first = null;
+        for (int i = 0; i < 150 && first == null; i++)
+        {
+            first = WbMcBridge.Main.LatestFrame;
+            if (first == null)
+            {
+                Thread.Sleep(100);
+            }
+        }
+        if (!ReloadFrame(sess, first))
+        {
+            WbMcBridge.Main.Log("[mc] " + who + ": no world frame after 15s");
+            return;
+        }
+
+        // 出生点：地图中心附近最近的一块陆地
+        int spawnTileX, spawnTileZ;
+        FindSpawn(sess, out spawnTileX, out spawnTileZ);
+        int spawnBx = spawnTileX * BlocksPerTile + BlocksPerTile / 2;
+        int spawnBz = spawnTileZ * BlocksPerTile + BlocksPerTile / 2;
+        int spawnY = McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, spawnBx, spawnBz, BlocksPerTile) + 1;
+
+        sess.CenterCx = FloorDiv(spawnBx, 16);
+        sess.CenterCz = FloorDiv(spawnBz, 16);
+
+        McWire.Send(s, McWire.Frame(PlayGameEvent, b =>
+        {
+            b.WriteByte(13);                   // start waiting for level chunks
+            McWire.WriteFloat(b, 0f);
+        }));
+
+        McWire.Send(s, McWire.Frame(PlayChunkCacheCenter, b =>
+        {
+            McWire.WriteVarInt(b, sess.CenterCx);
+            McWire.WriteVarInt(b, sess.CenterCz);
+        }));
+
+        // 先把区块推下去，再传送玩家（顺序反了会踩进未加载区块里掉下去）
+        int sentFirst = SyncChunks(sess);
+
+        McWire.Send(s, McWire.Frame(PlayPlayerPosition, b =>
+        {
+            McWire.WriteDouble(b, spawnBx + 0.5);
+            McWire.WriteDouble(b, spawnY);
+            McWire.WriteDouble(b, spawnBz + 0.5);
+            McWire.WriteFloat(b, 0f);
+            McWire.WriteFloat(b, 0f);
+            McWire.WriteVarInt(b, 0);
+            McWire.WriteVarInt(b, 1);
+        }));
+        WbMcBridge.Main.Log(string.Format(
+            "[mc] {0}: spawn at ({1},{2},{3}) tile({4},{5}) map {6}x{7} — {8} chunks pushed",
+            who, spawnBx + 0.5, spawnY, spawnBz + 0.5, spawnTileX, spawnTileZ,
+            sess.MapW, sess.MapH, sentFirst));
+
+        Interlocked.Increment(ref _active);
+        try
+        {
+        // ---- 主循环：收客户端包；地形一变（seq 变）立刻推更新的区块 ----
+        // 10 ms 一轮：帧序号一变就处理，WorldBox 里一改 MC 里约 0.1~0.3 秒跟上。
+        long ka = 0;
+        int tick = 0;
+        while (true)
+        {
+            Thread.Sleep(10);
+
+            // 收包（不阻塞）
+            try
+            {
+                while (s.DataAvailable)
+                {
+                    if (!ReadPacket(s, out id, out body))
+                    {
+                        return;
+                    }
+                    if (!HandleServerbound(sess, id, body))
+                    {
+                        return;
+                    }
+                }
+            }
+            catch
+            {
+                return;
+            }
+
+            try
+            {
+                if (++tick >= 150)          // 约 2~3 秒一次 keep-alive（客户端 15 秒收不到就断）
+                {
+                    tick = 0;
+                    if (++ka > 0)
+                    {
+                        McWire.Send(s, McWire.Frame(PlayKeepAlive, b => McWire.WriteLong(b, DateTime.UtcNow.Ticks)));
+                    }
+                }
+
+                WbFrame cur = WbMcBridge.Main.LatestFrame;
+                if (cur == null)
+                {
+                    continue;
+                }
+
+                // 换图/开新世界：区块尺寸变了就重来
+                if (cur.w != sess.MapW || cur.h != sess.MapH)
+                {
+                    WbMcBridge.Main.Log("[mc] " + who + ": world size changed "
+                        + sess.MapW + "x" + sess.MapH + " -> " + cur.w + "x" + cur.h + ", reloading");
+                    try
+                    {
+                        sess.Entities.Clear(s);
+                    }
+                    catch
+                    {
+                        // 连接已经断了
+                    }
+                    sess.Sent.Clear();
+                    sess.Hashes.Clear();
+                    sess.Dumped = false;
+                    if (!ReloadFrame(sess, cur))
+                    {
+                        continue;
+                    }
+                    SyncChunks(sess);
+                    continue;
+                }
+
+                // ---- 生物同步：和地形无关，按自己的节奏跑（约 5 Hz）----
+                sess.EntTick += 0.015;
+                if (sess.EntTick >= 0.2 && sess.HasPos)
+                {
+                    sess.EntTick = 0;
+                    sess.Entities.Update(s, cur, sess.PX, sess.PY, sess.PZ,
+                        sess.YGrid, sess.MapW, sess.MapH, BlocksPerTile,
+                        EntityRadiusBlocks, EntityMaxCount);
+                }
+
+                if (cur.seq == sess.FrameSeq)
+                {
+                    continue;
+                }
+
+                RefreshFrame(sess, cur);
+                // 全量比对已推送的区块。哈希覆盖了每块的渲染依赖范围（含 yGrid），
+                // 所以“隔壁区块因为边界格变化而渲染变了”这种情况也能抓到。
+                ResendChanged(sess);
+            }
+            catch (Exception e)
+            {
+                // 不能静默断线：任何异常都要留痕
+                WbMcBridge.Main.Log("[mc] " + who + " play loop failed: " + e);
+                return;
+            }
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _active);
+            WbMcBridge.McPlayerActor.Remove(sess.SelfId);
+        }
+    }
+
+    /// <summary>处理 serverbound play 包；返回 false 表示连接应关闭</summary>
+    private bool HandleServerbound(Session sess, int id, MemoryStream body)
+    {
+        switch (id)
+        {
+            case SbMovePos:
+            case SbMovePosRot:
+            {
+                if (body.Length - body.Position < 24)
+                {
+                    return true;
+                }
+                double x = ReadDouble(body);
+                double y = ReadDouble(body);
+                double z = ReadDouble(body);
+                sess.PX = x;
+                sess.PY = y;
+                sess.PZ = z;
+                sess.HasPos = true;
+                // 告诉 WorldBox 侧该采哪一带的单位，避免全图几千个单位每帧都去取名
+                WbSnapshot.FocusTileX = (int)Math.Floor(x / BlocksPerTile);
+                WbSnapshot.FocusTileZ = (int)Math.Floor(z / BlocksPerTile);
+                // 在 WorldBox 的地图上把玩家显示成一个人类
+                WbMcBridge.McPlayerActor.Set(sess.SelfId, sess.Name,
+                    WbSnapshot.FocusTileX, WbSnapshot.FocusTileZ, true);
+                int ncx = FloorDiv((int)Math.Floor(x), 16);
+                int ncz = FloorDiv((int)Math.Floor(z), 16);
+                if (ncx != sess.CenterCx || ncz != sess.CenterCz)
+                {
+                    sess.CenterCx = ncx;
+                    sess.CenterCz = ncz;
+                    int n = SyncChunks(sess);
+                    if (n > 0)
+                    {
+                        McWire.Send(sess.S, McWire.Frame(PlayChunkCacheCenter, b =>
+                        {
+                            McWire.WriteVarInt(b, ncx);
+                            McWire.WriteVarInt(b, ncz);
+                        }));
+                    }
+                }
+                return true;
+            }
+            case SbAcceptTeleportation:
+            case SbChunkBatchReceived:
+            case SbKeepAlive:
+            case SbMoveRot:
+            case SbSwing:
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private static double ReadDouble(Stream s)
+    {
+        long v = 0;
+        for (int i = 0; i < 8; i++)
+        {
+            int b = s.ReadByte();
+            if (b < 0)
+            {
+                throw new EndOfStreamException();
+            }
+            v = (v << 8) | (byte)b;
+        }
+        return BitConverter.Int64BitsToDouble(v);
+    }
+
+    // ------------------------------------------------------------------
+    // 帧数据
+    // ------------------------------------------------------------------
+
+    private static bool ReloadFrame(Session sess, WbFrame frame)
+    {
+        if (frame == null || frame.w <= 0 || frame.h <= 0)
+        {
+            return false;
+        }
+        if (frame.tilesBytes == null && frame.tiles == null)
+        {
+            return false;
+        }
+        sess.MapW = frame.w;
+        sess.MapH = frame.h;
+        sess.Tiles = BytesOf(frame.tilesBytes, frame.tiles);
+        sess.Heights = BytesOf(frame.heightsBytes, frame.heights);
+        sess.Bases = BytesOf(frame.basesBytes, frame.bases);
+        sess.Props = frame.propsBytes;
+        sess.YGrid = McChunkBody.BuildYGrid(sess.Heights, sess.Bases, sess.MapW, sess.MapH, sess.YGrid);
+        sess.Kinds = frame.kinds.ToArray();
+        sess.FrameSeq = frame.seq;
+        return true;
+    }
+
+    /// <summary>优先用同进程的 byte[]，没有才回退到 base64（旧路径）</summary>
+    private static byte[] BytesOf(byte[] direct, string base64)
+    {
+        if (direct != null)
+        {
+            return direct;
+        }
+        return base64 != null ? Convert.FromBase64String(base64) : null;
+    }
+
+    private static void RefreshFrame(Session sess, WbFrame frame)
+    {
+        if (frame.tilesBytes != null) sess.Tiles = frame.tilesBytes;
+        if (frame.heightsBytes != null) sess.Heights = frame.heightsBytes;
+        if (frame.basesBytes != null) sess.Bases = frame.basesBytes;
+        if (frame.propsBytes != null) sess.Props = frame.propsBytes;
+        sess.YGrid = McChunkBody.BuildYGrid(sess.Heights, sess.Bases, sess.MapW, sess.MapH, sess.YGrid);
+        if (frame.kinds != null)
+        {
+            sess.Kinds = frame.kinds.ToArray();
+        }
+        sess.FrameSeq = frame.seq;
+    }
+
+    /// <summary>从地图中心向外找最近的一块陆地格子作为出生点</summary>
+    private static void FindSpawn(Session sess, out int tx, out int tz)
+    {
+        tx = sess.MapW / 2;
+        tz = sess.MapH / 2;
+        int cx = sess.MapW / 2;
+        int cz = sess.MapH / 2;
+        long best = long.MaxValue;
+        for (int z = 0; z < sess.MapH; z++)
+        {
+            int row = z * sess.MapW;
+            for (int x = 0; x < sess.MapW; x++)
+            {
+                if (sess.YGrid[row + x] <= McChunkBody.SeaLevel)
+                {
+                    continue;
+                }
+                long dx = x - cx;
+                long dz = z - cz;
+                long d = dx * dx + dz * dz;
+                if (d < best)
+                {
+                    best = d;
+                    tx = x;
+                    tz = z;
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 区块推送
+    // ------------------------------------------------------------------
+
+    /// <summary>把中心区块周围 ViewChunks 半径内尚未发送过的区块推下去，返回本次发送数量</summary>
+    private static int SyncChunks(Session sess)
+    {
+        int maxCx = (sess.MapW * BlocksPerTile + 15) / 16;
+        int maxCz = (sess.MapH * BlocksPerTile + 15) / 16;
+
+        int loX = Math.Max(0, sess.CenterCx - ViewChunks);
+        int loZ = Math.Max(0, sess.CenterCz - ViewChunks);
+        int hiX = Math.Min(maxCx - 1, sess.CenterCx + ViewChunks);
+        int hiZ = Math.Min(maxCz - 1, sess.CenterCz + ViewChunks);
+
+        // 客户端会把走远的区块自己卸掉，服务端不能再认为“已经发过”。
+        // 留 2 格余量，落在这个范围外的就从账本里清掉，玩家走回来时会重新下发。
+        int keepX0 = sess.CenterCx - ViewChunks - 2;
+        int keepX1 = sess.CenterCx + ViewChunks + 2;
+        int keepZ0 = sess.CenterCz - ViewChunks - 2;
+        int keepZ1 = sess.CenterCz + ViewChunks + 2;
+        var stale = new List<long>();
+        foreach (long key in sess.Sent)
+        {
+            int cx = (int)(key >> 32);
+            int cz = (int)(key & 0xFFFFFFFFL);
+            if (cx < keepX0 || cx > keepX1 || cz < keepZ0 || cz > keepZ1)
+            {
+                stale.Add(key);
+            }
+        }
+        foreach (long key in stale)
+        {
+            sess.Sent.Remove(key);
+            sess.Hashes.Remove(key);
+        }
+
+        var batch = new List<long>();
+        for (int cx = loX; cx <= hiX; cx++)
+        {
+            for (int cz = loZ; cz <= hiZ; cz++)
+            {
+                long key = Key(cx, cz);
+                if (sess.Sent.Contains(key))
+                {
+                    continue;
+                }
+                batch.Add(key);
+            }
+        }
+        if (batch.Count == 0)
+        {
+            return 0;
+        }
+
+        McWire.Send(sess.S, McWire.Frame(PlayChunkBatchStart, null));
+        foreach (long key in batch)
+        {
+            int cx = (int)(key >> 32);
+            int cz = (int)(key & 0xFFFFFFFFL);
+            byte[] chunk = McChunkBody.Build(cx, cz, sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, BlocksPerTile);
+            McWire.Send(sess.S, McWire.Frame(PlayChunkData, b => b.Write(chunk, 0, chunk.Length)));
+            sess.Sent.Add(key);
+            sess.Hashes[key] = ChunkHash(cx, cz, sess);
+        }
+        McWire.Send(sess.S, McWire.Frame(PlayChunkBatchFinished, b => McWire.WriteVarInt(b, batch.Count)));
+
+        WbMcBridge.Main.Log(string.Format(
+            "[mc] {0}: pushed {1} chunks around ({2},{3}) | total {4} | map {5}x{6} tiles = {7}x{8} chunks",
+            sess.Who, batch.Count, sess.CenterCx, sess.CenterCz, sess.Sent.Count,
+            sess.MapW, sess.MapH, maxCx, maxCz));
+
+        DumpDebug(sess);
+        return batch.Count;    }
+
+    /// <summary>
+    /// 逐个比对已推送给客户端的区块，渲染结果变了的重发。
+    /// 哈希覆盖每个区块的完整渲染依赖范围（本区块外扩 2 格 tile + 平滑后的 yGrid），
+    /// 所以边界格变化引起的“隔壁区块渲染变化”也会被抓到。
+    /// </summary>
+    private static void ResendChanged(Session sess)
+    {
+        var dirty = new List<int>();
+        foreach (long key in sess.Sent)
+        {
+            int cx = (int)(key >> 32);
+            int cz = (int)(key & 0xFFFFFFFFL);
+            long h = ChunkHash(cx, cz, sess);
+            long prev;
+            if (sess.Hashes.TryGetValue(key, out prev) && prev == h)
+            {
+                continue;
+            }
+            sess.Hashes[key] = h;
+            dirty.Add(cx);
+            dirty.Add(cz);
+        }
+        if (dirty.Count == 0)
+        {
+            return;
+        }
+
+        McWire.Send(sess.S, McWire.Frame(PlayChunkBatchStart, null));
+        for (int i = 0; i < dirty.Count; i += 2)
+        {
+            int cx = dirty[i];
+            int cz = dirty[i + 1];
+            byte[] chunk = McChunkBody.Build(cx, cz, sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, BlocksPerTile);
+            McWire.Send(sess.S, McWire.Frame(PlayChunkData, b => b.Write(chunk, 0, chunk.Length)));
+        }
+        McWire.Send(sess.S, McWire.Frame(PlayChunkBatchFinished, b => McWire.WriteVarInt(b, dirty.Count / 2)));
+
+        WbMcBridge.Main.Log("[mc] " + sess.Who + ": resent " + (dirty.Count / 2) + " changed chunks (seq=" + sess.FrameSeq + ")");
+    }
+
+    private static long Key(int cx, int cz)
+    {
+        return ((long)cx << 32) | (uint)cz;
+    }
+
+    /// <summary>每个区块覆盖多少格 tile（16 方块 ÷ 每格方块数）</summary>
+    private const int ChunkTileSpan = 16 / BlocksPerTile;
+
+    /// <summary>
+    /// 采样依赖的外扩格数。`SampleY` 用 Catmull–Rom 双三次采样，会读到
+    /// `x1-1 .. x1+2`；而 `x1` 的取值范围本身还要跨出区块边界，所以每边至少外扩 2 格。
+    /// 平滑/坡度限制带来的间接影响会传播得更远 —— 那些影响已经落在 yGrid 里，
+    /// 所以把 yGrid 也纳入哈希，就能保证「渲染结果变了」必然导致「哈希变了」。
+    /// </summary>
+    private const int HashPad = 2;
+
+    /// <summary>
+    /// 一个区块的**渲染依赖**哈希：覆盖本区块外扩 HashPad 格的范围，
+    /// 同时包含 tile 类型、类型段位、以及平滑后的地表高度 yGrid。
+    ///
+    /// 之前只哈希本区块自己的格子，导致边界格变化时隔壁区块虽然渲染会变、哈希却不变，
+    /// 于是永远不重发，留下一条陈旧接缝。
+    /// </summary>
+    private static long ChunkHash(int cx, int cz, Session sess)
+    {
+        unchecked
+        {
+            long h = 1469598103934665603L;
+            int b0x = cx * ChunkTileSpan - HashPad;
+            int b1x = cx * ChunkTileSpan + ChunkTileSpan + HashPad;
+            int b0z = cz * ChunkTileSpan - HashPad;
+            int b1z = cz * ChunkTileSpan + ChunkTileSpan + HashPad;
+            for (int tz = b0z; tz <= b1z; tz++)
+            {
+                if (tz < 0 || tz >= sess.MapH)
+                {
+                    continue;
+                }
+                int row = tz * sess.MapW;
+                for (int tx = b0x; tx <= b1x; tx++)
+                {
+                    if (tx < 0 || tx >= sess.MapW)
+                    {
+                        continue;
+                    }
+                    int i = row + tx;
+                    h = (h ^ sess.Tiles[i]) * 1099511628211L;
+                    if (sess.Bases != null)
+                    {
+                        h = (h ^ sess.Bases[i]) * 1099511628211L;
+                    }
+                    if (sess.Props != null)
+                    {
+                        h = (h ^ sess.Props[i]) * 1099511628211L;
+                    }
+                    if (sess.YGrid != null)
+                    {
+                        // 量化到 1/64 方块：比抖动幅度细得多，能抓到“只动一点”的变化
+                        h = (h ^ (int)(sess.YGrid[i] * 64f)) * 1099511628211L;
+                    }
+                }
+            }
+            return h;
+        }
+    }
+
+    private static void DumpDebug(Session sess)
+    {
+        if (sess.Dumped)
+        {
+            return;
+        }
+        sess.Dumped = true;
+        try
+        {
+            byte[] sample = McChunkBody.Build(0, 0, sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, BlocksPerTile);
+            string dir = WbMcBridge.Main.ModFolder;
+            File.WriteAllBytes(Path.Combine(dir, "chunk_0_0.bin"), sample);
+
+            var hist = new int[256];
+            for (int i = 0; i < sess.Heights.Length; i++)
+            {
+                hist[sess.Heights[i]]++;
+            }
+            var sb = new StringBuilder();
+            sb.AppendLine("frame " + sess.MapW + "x" + sess.MapH + " kinds=" + sess.Kinds.Length
+                + " blocksPerTile=" + BlocksPerTile);
+            sb.AppendLine("kinds: " + string.Join(",", sess.Kinds));
+            sb.AppendLine("chunk0x0 body bytes: " + sample.Length);
+            sb.AppendLine();
+            sb.AppendLine("=== WorldBox 高度直方图（按 TileLibrary 分段） ===");
+            int[] bandEdges = { 0, 30, 70, 98, 108, 128, 199, 210, 230, 256 };
+            string[] bandNames = { "deep_ocean(0-29)", "close_ocean(30-69)", "shallow(70-97)", "sand(98-107)",
+                                   "soil_low(108-127)", "soil_high(128-198)", "hills(199-209)",
+                                   "mountains(210-229)", "summit(230-255)" };
+            int minH = 255, maxH = 0;
+            for (int b = 0; b < bandNames.Length; b++)
+            {
+                int sum = 0;
+                for (int h = bandEdges[b]; h < bandEdges[b + 1]; h++)
+                {
+                    sum += hist[h];
+                }
+                if (sum > 0)
+                {
+                    minH = Math.Min(minH, bandEdges[b]);
+                    maxH = Math.Max(maxH, bandEdges[b + 1] - 1);
+                }
+                sb.AppendLine(string.Format("  {0,-20} tiles={1,7}  -> MC y {2}..{3}",
+                    bandNames[b], sum,
+                    McChunkBody.HeightToYInt(bandEdges[b]),
+                    McChunkBody.HeightToYInt(bandEdges[b + 1] - 1)));
+            }
+            sb.AppendLine("  height range observed: " + minH + ".." + maxH);
+
+            // ---- MC 侧：平滑后的 y 网格统计，用来看落差是否连续 ----
+            float minY = float.MaxValue, maxY = float.MinValue;
+            float maxStepX = 0f, maxStepZ = 0f;
+            double sumStep = 0;
+            int nStep = 0;
+            float[] g = sess.YGrid;
+            for (int z = 0; z < sess.MapH; z++)
+            {
+                for (int x = 0; x < sess.MapW; x++)
+                {
+                    float v = g[z * sess.MapW + x];
+                    if (v < minY) minY = v;
+                    if (v > maxY) maxY = v;
+                    if (x + 1 < sess.MapW)
+                    {
+                        float d = Math.Abs(g[z * sess.MapW + x + 1] - v);
+                        if (d > maxStepX) maxStepX = d;
+                        sumStep += d;
+                        nStep++;
+                    }
+                    if (z + 1 < sess.MapH)
+                    {
+                        float d = Math.Abs(g[(z + 1) * sess.MapW + x] - v);
+                        if (d > maxStepZ) maxStepZ = d;
+                        sumStep += d;
+                        nStep++;
+                    }
+                }
+            }
+            sb.AppendLine();
+            sb.AppendLine("=== MC 地表 y（" + McChunkBody.SmoothPasses + " 遍平滑后，逐格） ===");
+            sb.AppendLine(string.Format("  y range: {0:0.0}..{1:0.0}", minY, maxY));
+            sb.AppendLine(string.Format("  max slope per tile: X={0:0.00} Z={1:0.00}  (1 格 = {2} 方块)",
+                maxStepX, maxStepZ, BlocksPerTile));
+            sb.AppendLine(string.Format("  mean slope per tile: {0:0.000}", nStep > 0 ? sumStep / nStep : 0));
+            File.WriteAllText(Path.Combine(dir, "chunk_debug.txt"), sb.ToString());
+            WbMcBridge.Main.Log("[mc] wrote chunk_0_0.bin (" + sample.Length + " B) + chunk_debug.txt");
+        }
+        catch (Exception e)
+        {
+            WbMcBridge.Main.Log("[mc] debug dump failed: " + e.Message);
+        }
+    }
+
+    private void SendDisconnect(NetworkStream s, string reason)
+    {
+        try
+        {
+            McWire.Send(s, McWire.Frame(0, b => McWire.WriteString(b, "{\"text\":\"" + reason + "\"}")));
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    private static int FloorDiv(int a, int b)
+    {
+        int q = a / b;
+        if ((a % b != 0) && ((a < 0) != (b < 0))) q--;
+        return q;
+    }
+
+    /// <summary>读一整帧，返回包 id 和剩余字段（body 读完即空）</summary>
+    private static bool ReadPacket(Stream s, out int id, out MemoryStream body)
+    {
+        id = -1;
+        body = null;
+        int len;
+        try
+        {
+            len = McWire.ReadVarInt(s);
+        }
+        catch
+        {
+            return false;
+        }
+        if (len <= 0 || len > 8 * 1024 * 1024)
+        {
+            return false;
+        }
+
+        byte[] buf = new byte[len];
+        int read = 0;
+        while (read < len)
+        {
+            int n = s.Read(buf, read, len - read);
+            if (n <= 0)
+            {
+                return false;
+            }
+            read += n;
+        }
+
+        body = new MemoryStream(buf);
+        id = McWire.ReadVarInt(body);
+        return true;
+    }
+}
