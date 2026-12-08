@@ -58,19 +58,6 @@ namespace WbMcBridge
                 Log("[main] cannot resolve mod folder, using cwd: " + e.Message);
             }
 
-            try
-            {
-                var decl = GetDeclaration();
-                Log("[main] mod.json: version=" + decl.Version
-                    + " uid=" + decl.UID
-                    + " repo=" + (string.IsNullOrEmpty(decl.RepoUrl) ? "<空>" : decl.RepoUrl)
-                    + " modType=" + decl.ModType);
-            }
-            catch (Exception e)
-            {
-                Log("[main] cannot read declaration: " + e.Message);
-            }
-
             DirtyTiles.Install();
 
             _mc = new McServer(_modFolder);
