@@ -153,8 +153,8 @@ public static class WbSnapshot
         var frame = new WbFrame();
         frame.w = w;
         frame.h = h;
-        frame.paused = world.isPaused();
-        frame.tick = (long)world.map_stats.year;
+        frame.paused = WbAccess.IsPaused(world);
+        frame.tick = WbAccess.Year(world);
 
         bool needPublish = false;
 
@@ -289,12 +289,11 @@ public static class WbSnapshot
         {
             return 0;
         }
-        Building b = t.building;
-        if (b == null || b.asset == null || b.asset.id == null)
+        string id = WbAccess.BuildingAssetId(t.building);
+        if (id == null)
         {
             return 0;
         }
-        string id = b.asset.id;
         if (id == "volcano")
         {
             return 2;
@@ -363,12 +362,7 @@ public static class WbSnapshot
         {
             return null;
         }
-        Building b = t.building;
-        if (b == null || b.asset == null)
-        {
-            return null;
-        }
-        return b.asset.id;
+        return WbAccess.BuildingAssetId(t.building);
     }
 
     /// <summary>是不是岩浆类型（看标志位，其次看 id 前缀）</summary>
@@ -605,7 +599,8 @@ public static class WbSnapshot
             int r = Math.Max(8, FocusRadiusTiles);
             foreach (Actor actor in units)
             {
-                if (actor == null || actor.data == null)
+                ActorData ad = WbAccess.Data(actor);
+                if (actor == null || ad == null)
                 {
                     continue;
                 }
@@ -625,7 +620,7 @@ public static class WbSnapshot
                 int kingdomId = actor.kingdom != null ? (int)actor.kingdom.id : 0;
                 var dto = new WbActor
                 {
-                    id = actor.data.id,
+                    id = ad.id,
                     race = actor.asset != null ? actor.asset.id : "unknown",
                     x = at != null ? at.pos.x + 0.5f : 0f,
                     y = at != null ? at.pos.y + 0.5f : 0f,

@@ -127,7 +127,7 @@ namespace WbMcBridge
                     e.Unit = made;
                     try
                     {
-                        made.data.name = e.Name;
+                        WbAccess.Data(made).name = e.Name;
                     }
                     catch (Exception ex)
                     {
@@ -137,7 +137,7 @@ namespace WbMcBridge
                 else
                 {
                     // 每帧强行落位：WorldBox 的 AI 会自己走开，这里以 MC 的位置为准
-                    e.Unit.spawnOn(tile);
+                    WbAccess.ForceSpawnOn(e.Unit, tile);
                 }
 
                 // 给他一个真实的王国：kingdom.setKing(actor) 之后 isKing() 为真，
