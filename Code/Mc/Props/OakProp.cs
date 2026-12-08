@@ -57,6 +57,12 @@ internal sealed class OakPropBuilder : IPropBuilder
             w.Add(trunkX, y, trunkZ, c.LogBlock);
         }
 
+        // 原版 FoliageAttachment 在**树顶上一格**：
+        //   StraightTrunkPlacer.placeTrunk 返回 new FoliageAttachment(pos.above(height), ...)
+        // 树叶行从这一格往下排，所以最顶上一格原木会被树冠盖住。
+        // 之前按 topY 对齐，顶上那格原木就露在外面。
+        int crownY = topY + 1;
+
         // BlobFoliagePlacer(radius 2, offset 0, height 3)
         const int radius = 2;
         const int offset = 0;
@@ -75,7 +81,7 @@ internal sealed class OakPropBuilder : IPropBuilder
                         // shouldSkipLocation: 随机裁角，底行必裁
                         if (rnd.NextInt(2) == 0 || i == 0) continue;
                     }
-                    w.Add(trunkX + dx, topY + i, trunkZ + dz, c.LeafBlock);
+                    w.AddIfAir(trunkX + dx, crownY + i, trunkZ + dz, c.LeafBlock);
                 }
             }
         }
@@ -186,7 +192,7 @@ internal sealed class OakPropBuilder : IPropBuilder
                         double sq = (Math.Abs(dx) + 0.5) * (Math.Abs(dx) + 0.5)
                                   + (Math.Abs(dz) + 0.5) * (Math.Abs(dz) + 0.5);
                         if (sq > (double)(r * r)) continue;      // shouldSkipLocation
-                        w.Add(p[0] + dx, p[1] + i, p[2] + dz, c.LeafBlock);
+                        w.AddIfAir(p[0] + dx, p[1] + i, p[2] + dz, c.LeafBlock);
                     }
                 }
             }

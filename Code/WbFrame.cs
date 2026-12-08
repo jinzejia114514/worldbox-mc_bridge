@@ -346,8 +346,9 @@ public static class WbSnapshot
         // 但 tile.Type 仍然要用来判断“表层是不是雪/冰”（冻结只改 Type，不写 top_type）。
         TileTypeBase ground = t.main_type != null ? t.main_type : t.Type;
         TileTypeBase top = t.top_type;
+        string building = BuildingId(t);
 
-        _tiles[i] = KindIndex(Material(ground, top, t.Type));
+        _tiles[i] = KindIndex(Material(ground, top, t.Type, building));
         _props[i] = PropCode(t);
         int hh = t.Height;
         _heights[i] = (byte)(hh < 0 ? 0 : (hh > 255 ? 255 : hh));
@@ -355,9 +356,23 @@ public static class WbSnapshot
         _bases[i] = (byte)(hm < 0 ? 255 : (hm > 255 ? 255 : hm));
     }
 
-    /// <summary>是不是岩浆类型（看标志位，其次看 id 前缀）</summary>
-    private static bool IsLava(TileTypeBase t)
+    /// <summary>格子上建筑的材质 id（没有建筑则为 null）</summary>
+    private static string BuildingId(WorldTile t)
     {
+        if (t == null)
+        {
+            return null;
+        }
+        Building b = t.building;
+        if (b == null || b.asset == null)
+        {
+            return null;
+        }
+        return b.asset.id;
+    }
+
+    /// <summary>是不是岩浆类型（看标志位，其次看 id 前缀）</summary>
+    private static bool IsLava(TileTypeBase t)    {
         if (t == null)
         {
             return false;
@@ -376,6 +391,29 @@ public static class WbSnapshot
 
     public static string Material(TileTypeBase ground, TileTypeBase top, TileTypeBase render)
     {
+        return Material(ground, top, render, null);
+    }
+
+    /// <summary>
+    /// <paramref name="buildingId"/> 是该格上的建筑材质 id。
+    /// 世界盒子的火山是**建筑**，它画的岩浆/黑曜石并不写进 tile 的类型，
+    /// 所以火山格必须按建筑 id 覆盖成火山岩，否则会照地面材质渲染成沙子。
+    /// </summary>
+    public static string Material(TileTypeBase ground, TileTypeBase top, TileTypeBase render, string buildingId)
+    {
+        if (!string.IsNullOrEmpty(buildingId))
+        {
+            if (IsLava(ground) || IsLava(top) || IsLava(render)
+                || buildingId.IndexOf("lava", StringComparison.Ordinal) >= 0
+                || buildingId.IndexOf("magma", StringComparison.Ordinal) >= 0)
+            {
+                return "lava";
+            }
+            if (buildingId == "volcano")
+            {
+                return "volcano";
+            }
+        }
         // 岩浆在世界盒子里是**叠加层**：底下的 ground 可能还是 sand（lava0 的
         // decrease_to_id 就是 sand），真正标着 lava 的是 top_type / Type。
         // 只查 ground.lava 会让整片岩浆渲染成沙子。
@@ -526,7 +564,7 @@ public static class WbSnapshot
                 }
                 TileTypeBase ground = t.main_type != null ? t.main_type : t.Type;
                 TileTypeBase top = t.top_type;
-                string mat = Material(ground, top, t.Type);
+                string mat = Material(ground, top, t.Type, BuildingId(t));
                 int hh = t.Height;
                 if (hh < 0) hh = 0; else if (hh > 255) hh = 255;
                 int hm = ground != null ? ground.height_min : -1;

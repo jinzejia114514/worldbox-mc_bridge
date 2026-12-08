@@ -606,9 +606,14 @@ public static class McChunkBody
     public static int BlockFor(string kind)
     {
         string k = (kind ?? "").ToLowerInvariant();
+
         switch (k)
         {
             case "lava": return Blocks.Lava;
+            case "volcano": return Blocks.Basalt;
+            case "basalt": return Blocks.Basalt;
+            case "blackstone": return Blocks.Blackstone;
+            case "magma": return Blocks.Magma;
             case "water": return Blocks.Water;
             case "snow": return Blocks.Snow;
             case "ice": return Blocks.Ice;
@@ -760,12 +765,17 @@ public static class McChunkBody
                 }
                 else
                 {
-                    if (surfaceBlock == Blocks.Water || surfaceBlock == Blocks.Lava)
+                    // 只有“水面露头”的过渡带才换成沙滩；**岩浆必须保持岩浆**，
+                    // 之前把 Lava 也一并换成 Sand，导致喷出来的熔岩在世界里全是沙子。
+                    if (surfaceBlock == Blocks.Water)
                     {
-                        surfaceBlock = Blocks.Sand;     // 过渡带露出水面：沙
+                        surfaceBlock = Blocks.Sand;
                     }
-                    if (surface <= SeaLevel + 2 && !IsRock(surfaceBlock)
-                        && surfaceBlock != Blocks.Snow && surfaceBlock != Blocks.Ice)
+                    else if (surfaceBlock != Blocks.Lava
+                             && surface <= SeaLevel + 2
+                             && !IsRock(surfaceBlock)
+                             && surfaceBlock != Blocks.Snow
+                             && surfaceBlock != Blocks.Ice)
                     {
                         surfaceBlock = Blocks.Sand;     // 海岸沙滩带
                     }
@@ -778,7 +788,9 @@ public static class McChunkBody
                     {
                         Set(sections, y, lx, lz, Blocks.Stone);
                     }
-                    Set(sections, surface, lx, lz, surface >= 55 ? Blocks.Sand : Blocks.Stone);
+                    Set(sections, surface, lx, lz,
+                        surfaceBlock == Blocks.Lava ? Blocks.Basalt
+                        : surface >= 55 ? Blocks.Sand : Blocks.Stone);
                     for (int y = surface + 1; y <= SeaLevel; y++)
                     {
                         Set(sections, y, lx, lz, surfaceBlock);
@@ -787,10 +799,11 @@ public static class McChunkBody
                 else
                 {
                     // 岩石材质整列都用石头（山体断面不该露出土层）；
-                    // 土质才是“表层 + 4 层土层 + 石头”
+                    // 土质才是“表层 + 4 层土层 + 石头”；岩浆下面是玄武岩
                     bool rock = IsRock(surfaceBlock);
                     int liner = rock ? Blocks.Stone
                               : surfaceBlock == Blocks.Sand ? Blocks.Sand
+                              : surfaceBlock == Blocks.Lava ? Blocks.Basalt
                               : Blocks.Dirt;
                     int soilTop = Math.Max(MinY + 1, surface - 4);
                     for (int y = MinY + 1; y < soilTop; y++)
@@ -848,6 +861,24 @@ public static class McChunkBody
     /// 每个方块列独立计算，所以只用「本列在格子里的偏移」决定它是树干、树冠还是火山锥。
     /// </summary>
     /// <summary>按世界坐标写方块（供地物模块使用），越界自动丢弃</summary>
+    /// <summary>读世界坐标处的方块；越界返回 -1</summary>
+    internal static int GetWorld(Section[] sections, int cx, int cz, int wx, int y, int wz)
+    {
+        int lx = wx - cx * 16;
+        int lz = wz - cz * 16;
+        if (lx < 0 || lx > 15 || lz < 0 || lz > 15)
+        {
+            return -1;
+        }
+        if (y < MinY || y >= MinY + Height)
+        {
+            return -1;
+        }
+        int si = (y - MinY) / 16;
+        int ly = (y - MinY) % 16;
+        return sections[si].Blocks[(ly * 16 + lz) * 16 + lx];
+    }
+
     internal static void SetWorld(Section[] sections, int cx, int cz, int wx, int y, int wz, int block)
     {
         int lx = wx - cx * 16;

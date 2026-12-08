@@ -18,6 +18,21 @@ internal sealed class PropWriter
     {
         McChunkBody.SetWorld(_sections, _cx, _cz, wx, y, wz, block);
     }
+
+    /// <summary>
+    /// 只有原本是空气才写。
+    ///
+    /// 树叶必须走这个口：原版 `FoliagePlacer.tryPlaceLeaf` 只在
+    /// `validTreePos`（空气或可替换方块）上放叶子，所以树冠永远不会吃掉树干；
+    /// 我们之前无条件覆盖，树叶就把树干抹掉了。
+    /// </summary>
+    public void AddIfAir(int wx, int y, int wz, int block)
+    {
+        if (McChunkBody.GetWorld(_sections, _cx, _cz, wx, y, wz) == 0)
+        {
+            McChunkBody.SetWorld(_sections, _cx, _cz, wx, y, wz, block);
+        }
+    }
 }
 
 /// <summary>一次地物生成需要的全部上下文</summary>

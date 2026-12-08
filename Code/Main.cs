@@ -42,6 +42,18 @@ namespace WbMcBridge
             try
             {
                 _modFolder = GetDeclaration().FolderPath;
+                // 每次启动重写日志，避免越滚越大
+                try
+                {
+                    string p0 = System.IO.Path.Combine(_modFolder, "mod.log");
+                    if (System.IO.File.Exists(p0))
+                    {
+                        System.IO.File.Delete(p0);
+                    }
+                }
+                catch
+                {
+                }
             }
             catch (Exception e)
             {
@@ -115,9 +127,24 @@ namespace WbMcBridge
             }
         }
 
+        private static readonly object _logLock = new object();
+
         public static void Log(string message)
         {
             UnityEngine.Debug.Log("[WbMcBridge] " + message);
+            // 同时落盘：Unity 的 Player.log 在这台机器上不刷新，只能自己写
+            try
+            {
+                lock (_logLock)
+                {
+                    string path = System.IO.Path.Combine(_modFolder, "mod.log");
+                    System.IO.File.AppendAllText(path, message + "\n");
+                }
+            }
+            catch
+            {
+                // 写不了就算了，别让日志害死模组
+            }
         }
     }
 }

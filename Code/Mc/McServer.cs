@@ -497,6 +497,7 @@ public sealed class McServer
                 sess.PY = y;
                 sess.PZ = z;
                 sess.HasPos = true;
+
                 // 告诉 WorldBox 侧该采哪一带的单位，避免全图几千个单位每帧都去取名
                 WbSnapshot.FocusTileX = (int)Math.Floor(x / BlocksPerTile);
                 WbSnapshot.FocusTileZ = (int)Math.Floor(z / BlocksPerTile);
@@ -886,8 +887,6 @@ public sealed class McServer
                     }
                 }
             }
-            sb.AppendLine();
-            sb.AppendLine("=== MC 地表 y（" + McChunkBody.SmoothPasses + " 遍平滑后，逐格） ===");
             sb.AppendLine(string.Format("  y range: {0:0.0}..{1:0.0}", minY, maxY));
             sb.AppendLine(string.Format("  max slope per tile: X={0:0.00} Z={1:0.00}  (1 格 = {2} 方块)",
                 maxStepX, maxStepZ, BlocksPerTile));
