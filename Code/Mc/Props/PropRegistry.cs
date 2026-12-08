@@ -2,39 +2,23 @@ using System;
 using System.Collections.Generic;
 
 /// <summary>
-/// 地物注册表：编号 → 生成器。新增一种地物只需
-///   1) 在 PropIds 里加常量
-///   2) 写一个 IPropBuilder
-///   3) 在 _map 里加一行
+/// 地物铺设入口：把本区块范围内的地物交给对应的 <see cref="IPropBuilder"/>。
+/// 编号 → 生成器的映射在 <see cref="PropCatalog"/> 里，这里只管遍历和上下文。
 /// </summary>
 internal static class PropRegistry
 {
-    private sealed class Entry
-    {
-        public IPropBuilder Builder;
-        public bool Exotic;          // 用深板岩 / 苔藓这类异化材质
-    }
-
-    private static readonly Dictionary<byte, Entry> _map = new Dictionary<byte, Entry>
-    {
-        { PropIds.Oak,     new Entry { Builder = new OakPropBuilder() } },
-        { PropIds.Pine,    new Entry { Builder = new OakPropBuilder() } },
-        { PropIds.Palm,    new Entry { Builder = new OakPropBuilder() } },
-        { PropIds.Exotic,  new Entry { Builder = new OakPropBuilder(), Exotic = true } },
-        { PropIds.Volcano, new Entry { Builder = new VolcanoPropBuilder() } },
-    };
-
-    public static bool IsProp(byte code)
-    {
-        return _map.ContainsKey(code);
-    }
-
     /// <summary>
-    /// 砌出落在本区块里的所有地物。每棵树只调用一次，跨出区块的方块由 PropWriter 裁掉，
-    /// 所以一格地物不会被相邻区块重复生成。
+    /// 砌出落在这个区块里的所有地物。每格地物只调用一次，跨出区块的方块由
+    /// PropWriter 裁掉，所以同一格不会被相邻区块重复生成。
     /// </summary>
     public static void StampChunk(McChunkBody.Section[] sections, int cx, int cz,
         int mapW, int mapH, byte[] props, float[] yGrid, int scale)
+    {
+        StampChunk(sections, cx, cz, mapW, mapH, props, null, null, yGrid, scale);
+    }
+
+    public static void StampChunk(McChunkBody.Section[] sections, int cx, int cz,
+        int mapW, int mapH, byte[] props, byte[] tileBiomeIdx, string[] biomeNames, float[] yGrid, int scale)
     {
         if (props == null || sections == null || scale < 1)
         {
@@ -59,10 +43,20 @@ internal static class PropRegistry
                 {
                     continue;
                 }
-                Entry e;
-                if (!_map.TryGetValue(code, out e))
+                PropCatalog.Entry e;
+                if (!PropCatalog.TryGet(code, out e))
                 {
-                    continue;          // 未注册的编号直接忽略，不影响地形
+                    continue;          // 未登记的编号直接忽略，不影响地形
+                }
+
+                string biome = null;
+                if (tileBiomeIdx != null && biomeNames != null)
+                {
+                    int bi = tileBiomeIdx[row + tx];
+                    if (bi >= 0 && bi < biomeNames.Length)
+                    {
+                        biome = biomeNames[bi];
+                    }
                 }
 
                 int centerX = tx * scale + scale / 2;
@@ -77,8 +71,8 @@ internal static class PropRegistry
                     Seed = ((uint)(McChunkBody.Hash(tx, tz) & 0x7FFFFFFF)) | 1u,
                     GroundY = McChunkBody.SurfaceAt(yGrid, mapW, mapH, centerX, centerZ, scale),
                     YGrid = yGrid,
-                    LogBlock = e.Exotic ? McChunkBody.Blocks.Deepslate : McChunkBody.Blocks.OakLog,
-                    LeafBlock = e.Exotic ? McChunkBody.Blocks.Moss : McChunkBody.Blocks.OakLeaves,
+                    Tree = e.Tree,
+                    Biome = biome,
                 };
                 e.Builder.Build(writer, c);
             }

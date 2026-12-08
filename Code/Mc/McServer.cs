@@ -30,6 +30,9 @@ public sealed class McServer
     /// <summary>同一时刻最多同步多少个单位</summary>
     public const int EntityMaxCount = 64;
 
+    /// <summary>空群系名表：老帧 / 反序列化出 null 时用它兜底，别让采集端少给字段把服务端线程炸了</summary>
+    private static readonly string[] BiomeNamesEmpty = new string[0];
+
     // ---- clientbound play 包 id（取自 ferrumc assets/data/packets.json）----
     const int PlayKeepAlive = 38;
     const int PlayChunkData = 39;               // level_chunk_with_light
@@ -236,6 +239,8 @@ public sealed class McServer
         public byte[] Heights;
         public byte[] Bases;           // 每格当前 TileType.height_min（255 = 不参与分段）
         public byte[] Props;           // 每格地物编号（0 无 / 1 树 / 2 火山）
+        public byte[] Biomes;          // 每格群系下标（指向 BiomeNames）
+        public string[] BiomeNames;    // 群系名表（WorldBox 的 BiomeAsset.id）
         public float[] YGrid;          // 已做高度分段 + 平滑的 MC 地表 y 网格
         public string[] Kinds;
         public int MapW;
@@ -570,6 +575,8 @@ public sealed class McServer
         sess.Props = frame.propsBytes;
         sess.YGrid = McChunkBody.BuildYGrid(sess.Heights, sess.Bases, sess.MapW, sess.MapH, sess.YGrid);
         sess.Kinds = frame.kinds.ToArray();
+        sess.Biomes = frame.biomesBytes;
+        sess.BiomeNames = frame.biomes != null ? frame.biomes.ToArray() : BiomeNamesEmpty;
         sess.FrameSeq = frame.seq;
         return true;
     }
@@ -590,10 +597,15 @@ public sealed class McServer
         if (frame.heightsBytes != null) sess.Heights = frame.heightsBytes;
         if (frame.basesBytes != null) sess.Bases = frame.basesBytes;
         if (frame.propsBytes != null) sess.Props = frame.propsBytes;
+        if (frame.biomesBytes != null) sess.Biomes = frame.biomesBytes;
         sess.YGrid = McChunkBody.BuildYGrid(sess.Heights, sess.Bases, sess.MapW, sess.MapH, sess.YGrid);
         if (frame.kinds != null)
         {
             sess.Kinds = frame.kinds.ToArray();
+        }
+        if (frame.biomes != null && frame.biomes.Count > 0)
+        {
+            sess.BiomeNames = frame.biomes.ToArray();
         }
         sess.FrameSeq = frame.seq;
     }
@@ -688,7 +700,7 @@ public sealed class McServer
         {
             int cx = (int)(key >> 32);
             int cz = (int)(key & 0xFFFFFFFFL);
-            byte[] chunk = McChunkBody.Build(cx, cz, sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, BlocksPerTile);
+            byte[] chunk = McChunkBody.Build(cx, cz, sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, sess.Biomes, sess.BiomeNames, BlocksPerTile);
             McWire.Send(sess.S, McWire.Frame(PlayChunkData, b => b.Write(chunk, 0, chunk.Length)));
             sess.Sent.Add(key);
             sess.Hashes[key] = ChunkHash(cx, cz, sess);
@@ -735,7 +747,7 @@ public sealed class McServer
         {
             int cx = dirty[i];
             int cz = dirty[i + 1];
-            byte[] chunk = McChunkBody.Build(cx, cz, sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, BlocksPerTile);
+            byte[] chunk = McChunkBody.Build(cx, cz, sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, sess.Biomes, sess.BiomeNames, BlocksPerTile);
             McWire.Send(sess.S, McWire.Frame(PlayChunkData, b => b.Write(chunk, 0, chunk.Length)));
         }
         McWire.Send(sess.S, McWire.Frame(PlayChunkBatchFinished, b => McWire.WriteVarInt(b, dirty.Count / 2)));
@@ -798,6 +810,10 @@ public sealed class McServer
                     {
                         h = (h ^ sess.Props[i]) * 1099511628211L;
                     }
+                    if (sess.Biomes != null)
+                    {
+                        h = (h ^ sess.Biomes[i]) * 1099511628211L;
+                    }
                     if (sess.YGrid != null)
                     {
                         // 量化到 1/64 方块：比抖动幅度细得多，能抓到“只动一点”的变化
@@ -818,7 +834,7 @@ public sealed class McServer
         sess.Dumped = true;
         try
         {
-            byte[] sample = McChunkBody.Build(0, 0, sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, BlocksPerTile);
+            byte[] sample = McChunkBody.Build(0, 0, sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, sess.Biomes, sess.BiomeNames, BlocksPerTile);
             string dir = WbMcBridge.Main.ModFolder;
             File.WriteAllBytes(Path.Combine(dir, "chunk_0_0.bin"), sample);
 

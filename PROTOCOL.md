@@ -68,5 +68,17 @@ i32 x │ i32 z │ NBT heightmaps │ buffer chunkData │ array blockEntities
 段内调色板容器：`byte bits` → 调色板 → `VarInt longCount` + longs。
 **bits == 0 时调色板只有值、没有 count**（`SingleValuePalette.write`）。
 
+每个 section 是「方块容器 + 群系容器」两段，群系容器同样格式但索引序和位宽不同：
+
+```
+群系：4×4×4，索引 ((y*4 + z)*4 + x)
+bits 0     单值      → VarInt 1 │ VarInt id │ VarInt 0
+bits 1/2/3 2/4/8 个  → 调色板 │ VarInt n │ longs = ceil(64 / (64/bits))
+bits 6     全局      → **没有调色板** │ longs = 7（数组里直接是注册表下标）
+```
+
+`PalettedContainer.read` 是拿 bits 反推存储的（`Strategy.SECTION_BIOMES.getConfiguration`），
+所以 4、5 这种值会被当成全局调色板 —— 只允许 0/1/2/3/6。
+
 网络 NBT（`NbtIo.writeAnyTag`）**没有长度前缀**，但数组长度是定长 `int` 不是 VarInt。
 这两点都踩过。

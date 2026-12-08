@@ -3,6 +3,16 @@ using System.Reflection;
 
 namespace WbMcBridge
 {
+    /// <summary>建筑大类，只关心和地物生成有关的那几个（数值同原版 `BuildingType`）</summary>
+    public enum WbBuildingKind
+    {
+        None = 0,
+        Tree = 1,
+        Fruits = 2,
+        Plant = 6,
+        Other = 99,
+    }
+
     /// <summary>
     /// 少数几个成员在原版程序集里是 internal，必须走反射。
     ///
@@ -35,24 +45,41 @@ namespace WbMcBridge
             return v is bool && (bool)v;
         }
 
-        /// <summary>建筑素材 id（Building.asset 是 non-public 字段）</summary>
-        public static string BuildingAssetId(Building b)
+        /// <summary>取 Building.asset（字段本身是 non-public，只反射这一层）</summary>
+        public static BuildingAsset AssetOf(Building b)
         {
             if (b == null || BuildingAssetField == null)
             {
                 return null;
             }
-            object asset = BuildingAssetField.GetValue(b);
-            if (asset == null)
+            return BuildingAssetField.GetValue(b) as BuildingAsset;
+        }
+
+        /// <summary>建筑素材 id</summary>
+        public static string BuildingAssetId(Building b)
+        {
+            BuildingAsset a = AssetOf(b);
+            return a != null ? a.id : null;
+        }
+
+        /// <summary>
+        /// 这个建筑是树还是花草。树、浆果丛、小花小草都是 `WorldTile.building`，
+        /// 靠 `BuildingAsset.building_type` 区分；只按 id 判断会把小草当整棵树。
+        /// </summary>
+        public static WbBuildingKind BuildingKind(Building b)
+        {
+            BuildingAsset a = AssetOf(b);
+            if (a == null)
             {
-                return null;
+                return WbBuildingKind.None;
             }
-            FieldInfo idField = asset.GetType().GetField("id", Any);
-            if (idField == null)
+            switch (a.building_type)
             {
-                return null;
+                case BuildingType.Building_Tree: return WbBuildingKind.Tree;
+                case BuildingType.Building_Fruits: return WbBuildingKind.Fruits;
+                case BuildingType.Building_Plant: return WbBuildingKind.Plant;
+                default: return WbBuildingKind.Other;
             }
-            return idField.GetValue(asset) as string;
         }
 
         /// <summary>Actor.spawnOn(WorldTile, float)（原版是 protected）</summary>

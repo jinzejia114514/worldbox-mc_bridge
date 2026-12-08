@@ -33,6 +33,12 @@ internal sealed class PropWriter
             McChunkBody.SetWorld(_sections, _cx, _cz, wx, y, wz, block);
         }
     }
+
+    /// <summary>这个位置已经写过非空气方块了吗（垂叶判断用）</summary>
+    public bool Has(int wx, int y, int wz)
+    {
+        return McChunkBody.GetWorld(_sections, _cx, _cz, wx, y, wz) > 0;
+    }
 }
 
 /// <summary>一次地物生成需要的全部上下文</summary>
@@ -57,8 +63,11 @@ internal struct PropContext
     /// <summary>整张图的地表高度栅格（<see cref="McChunkBody.BuildYGrid"/> 的产物）</summary>
     public float[] YGrid;
 
-    public int LogBlock;
-    public int LeafBlock;
+    /// <summary>这个地物的树种参数（非树地物是 default）</summary>
+    public TreeProfile Tree;
+
+    /// <summary>这一格的 WorldBox 群系 id（花草原按它挑品种）</summary>
+    public string Biome;
 
     /// <summary>
     /// 取**任意世界坐标那一列**的地表 y。

@@ -38,6 +38,12 @@ public class WbFrame
     /// <summary>w*h 字节：地物编号（0 无 / 1 树 / 2 火山），由建筑资产 id 判定</summary>
     public byte[] propsBytes;
 
+    /// <summary>群系名表（WorldBox 的 BiomeAsset.id）；biomesBytes 里存这里的下标</summary>
+    public List<string> biomes = new List<string>();
+
+    /// <summary>w*h 字节：群系下标（索引 = y*w + x）</summary>
+    public byte[] biomesBytes;
+
     public List<WbActor> actors = new List<WbActor>();
     public List<WbKingdom> kingdoms = new List<WbKingdom>();
 
@@ -82,12 +88,17 @@ public static class WbSnapshot
     private static readonly List<string> _kindList = new List<string>();
     private static readonly Dictionary<string, byte> _kindMap = new Dictionary<string, byte>(StringComparer.Ordinal);
 
+    /// <summary>进程级的“群系 id → 下标”表：只增不改，和服务端那边保持同一份下标空间</summary>
+    private static readonly List<string> _biomeList = new List<string>();
+    private static readonly Dictionary<string, byte> _biomeMap = new Dictionary<string, byte>(StringComparer.Ordinal);
+
     private static int _w;
     private static int _h;
     private static byte[] _tiles;
     private static byte[] _heights;
     private static byte[] _bases;
     private static byte[] _props;
+    private static byte[] _biomes;
 
     // 发布用的轮转缓冲：服务端线程读第 N 个槽，主线程写第 N+1 个，不会互相踩。
     private const int Slots = 3;
@@ -95,6 +106,7 @@ public static class WbSnapshot
     private static readonly byte[][] _slotHeights = new byte[Slots][];
     private static readonly byte[][] _slotBases = new byte[Slots][];
     private static readonly byte[][] _slotProps = new byte[Slots][];
+    private static readonly byte[][] _slotBiomes = new byte[Slots][];
     private static int _slot;
 
     private static readonly List<int> _dirtyScratch = new List<int>(4096);
@@ -167,12 +179,14 @@ public static class WbSnapshot
             _heights = new byte[n];
             _bases = new byte[n];
             _props = new byte[n];
+            _biomes = new byte[n];
             for (int s = 0; s < Slots; s++)
             {
                 _slotTiles[s] = new byte[n];
                 _slotHeights[s] = new byte[n];
                 _slotBases[s] = new byte[n];
                 _slotProps[s] = new byte[n];
+                _slotBiomes[s] = new byte[n];
             }
             _dirtyScratch.Clear();
             DirtyTiles.Take(_dirtyScratch, out _);      // 丢掉旧世界的脏记录
@@ -239,13 +253,17 @@ public static class WbSnapshot
         Buffer.BlockCopy(_heights, 0, _slotHeights[slot], 0, _heights.Length);
         Buffer.BlockCopy(_bases, 0, _slotBases[slot], 0, _bases.Length);
         Buffer.BlockCopy(_props, 0, _slotProps[slot], 0, _props.Length);
+        Buffer.BlockCopy(_biomes, 0, _slotBiomes[slot], 0, _biomes.Length);
         frame.propsBytes = _slotProps[slot];
         frame.tilesBytes = _slotTiles[slot];
         frame.heightsBytes = _slotHeights[slot];
         frame.basesBytes = _slotBases[slot];
+        frame.biomesBytes = _slotBiomes[slot];
 
         frame.kinds.Clear();
         frame.kinds.AddRange(_kindList);
+        frame.biomes.Clear();
+        frame.biomes.AddRange(_biomeList);
 
         // 单位/国家：没有客户端就直接给空表，别浪费主线程
         float now2 = Time.realtimeSinceStartup;
@@ -279,9 +297,8 @@ public static class WbSnapshot
 
     /// <summary>
     /// 地物编号。WorldBox 的建筑都挂在 <c>WorldTile.building</c> 上，
-    /// 资产 id 见 BuildingLibrary：树是 <c>*_tree</c> 一族（tree_green_1 / pine_tree /
-    /// palm_tree / jungle_tree …），火山是 <c>volcano</c>。
-    /// 0 = 无，1 = 树，2 = 火山。
+    /// 但树、浆果丛、小花小草都是建筑，**必须先看 building_type**：
+    /// 只按 id 子串判断的话，一株小草会被当成整棵树。
     /// </summary>
     public static byte PropCode(WorldTile t)
     {
@@ -289,44 +306,62 @@ public static class WbSnapshot
         {
             return 0;
         }
-        string id = WbAccess.BuildingAssetId(t.building);
-        if (id == null)
-        {
-            return 0;
-        }
-        if (id == "volcano")
-        {
-            return 2;
-        }
-        if (id.IndexOf("tree", StringComparison.Ordinal) < 0)
-        {
-            return 0;
-        }
-        // 按 WorldBox 自己的树种分形状
-        if (id.IndexOf("pine", StringComparison.Ordinal) >= 0) return 3;
-        if (id.IndexOf("palm", StringComparison.Ordinal) >= 0) return 4;
-        if (id.IndexOf("crystal", StringComparison.Ordinal) >= 0
-            || id.IndexOf("infernal", StringComparison.Ordinal) >= 0
-            || id.IndexOf("corrupted", StringComparison.Ordinal) >= 0
-            || id.IndexOf("wasteland", StringComparison.Ordinal) >= 0) return 5;
-        return 1;
+        Building b = t.building;
+        return PropCatalog.CodeOf(WbAccess.BuildingAssetId(b), WbAccess.BuildingKind(b));
     }
 
     private static byte KindIndex(string typeId)
     {
+        return IndexOf(_kindList, _kindMap, typeId);
+    }
+
+    private static byte IndexOf(List<string> list, Dictionary<string, byte> map, string name)
+    {
+        if (name == null)
+        {
+            name = "";
+        }
         byte idx;
-        if (_kindMap.TryGetValue(typeId, out idx))
+        if (map.TryGetValue(name, out idx))
         {
             return idx;
         }
-        if (_kindList.Count >= 255)
+        if (list.Count >= 255)
         {
             return 0;
         }
-        idx = (byte)_kindList.Count;
-        _kindList.Add(typeId);
-        _kindMap[typeId] = idx;
+        idx = (byte)list.Count;
+        list.Add(name);
+        map[name] = idx;
         return idx;
+    }
+
+    private static byte BiomeIndex(string biomeId)
+    {
+        return IndexOf(_biomeList, _biomeMap, biomeId);
+    }
+
+    /// <summary>
+    /// 一格的群系。WorldBox 把群系挂在**可见的那层 tile 类型**上
+    /// （`TopTileLibrary` 里每个 top tile 都 `setBiome("biome_xxx")`），
+    /// 所以先看 <c>t.Type</c>（= top_type ?? main_type），再看 top/main 兜底。
+    /// 石头、海水这类没有群系的格子返回空串，由 MC 侧按材质给默认群系。
+    /// </summary>
+    private static string BiomeOf(WorldTile t, TileTypeBase ground, TileTypeBase top)
+    {
+        if (t != null && t.Type != null && !string.IsNullOrEmpty(t.Type.biome_id))
+        {
+            return t.Type.biome_id;
+        }
+        if (top != null && !string.IsNullOrEmpty(top.biome_id))
+        {
+            return top.biome_id;
+        }
+        if (ground != null && !string.IsNullOrEmpty(ground.biome_id))
+        {
+            return ground.biome_id;
+        }
+        return "";
     }
 
     private static void WriteCell(int i, WorldTile t)
@@ -336,6 +371,7 @@ public static class WbSnapshot
             _tiles[i] = 0;
             _heights[i] = 0;
             _bases[i] = 255;
+            _biomes[i] = 0;
             return;
         }
 
@@ -349,6 +385,7 @@ public static class WbSnapshot
 
         _tiles[i] = KindIndex(Material(ground, top, t.Type, building));
         _props[i] = PropCode(t);
+        _biomes[i] = BiomeIndex(BiomeOf(t, ground, top));
         int hh = t.Height;
         _heights[i] = (byte)(hh < 0 ? 0 : (hh > 255 ? 255 : hh));
         int hm = ground != null ? ground.height_min : -1;
@@ -567,7 +604,8 @@ public static class WbSnapshot
                 byte ti = _tiles[i];
                 byte prop = PropCode(t);
                 if (_heights[i] == (byte)hh && _bases[i] == (byte)hm && _props[i] == prop
-                    && ti < _kindList.Count && _kindList[ti] == mat)
+                    && ti < _kindList.Count && _kindList[ti] == mat
+                    && _biomes[i] < _biomeList.Count && _biomeList[_biomes[i]] == BiomeOf(t, ground, top))
                 {
                     continue;
                 }

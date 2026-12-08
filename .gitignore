@@ -14,6 +14,9 @@ chunk_*.bin
 # ---- 停用的配置副本 ----
 mod.json.close
 
+# ---- 只在本地留着的笔记 ----
+/INTERNALS.md
+
 # ---- 编辑器 / 系统 ----
 .vs/
 .idea/

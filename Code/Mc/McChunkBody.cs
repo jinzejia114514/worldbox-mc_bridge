@@ -581,7 +581,6 @@ public static class McChunkBody
         public const int Lava = 96;
         public const int OakLog = 131;
         public const int OakLeaves = 264;
-        public const int ShortGrass = 2005;
         public const int Snow = 5781;
         public const int Ice = 5780;
         public const int Moss = 24843;
@@ -596,6 +595,48 @@ public static class McChunkBody
         public const int CoarseDirt = 11;
         public const int Clay = 5798;
         public const int DirtPath = 12513;
+        public const int Netherrack = 5849;
+
+        // ---- 树种用的木头 / 树叶（id 取自 1.21.1 blocks 注册表，default state）----
+        public const int SpruceLog = 134;
+        public const int SpruceLeaves = 292;
+        public const int BirchLog = 137;
+        public const int BirchLeaves = 320;
+        public const int JungleLog = 140;
+        public const int JungleLeaves = 348;
+        public const int AcaciaLog = 143;
+        public const int AcaciaLeaves = 376;
+        public const int CherryLog = 146;
+        public const int CherryLeaves = 404;
+        public const int DarkOakLog = 149;
+        public const int DarkOakLeaves = 432;
+        public const int MangroveLog = 152;
+        public const int MangroveLeaves = 460;
+        public const int MushroomStem = 6677;
+        public const int RedMushroomBlock = 6613;
+        public const int BrownMushroomBlock = 6549;
+        public const int AmethystBlock = 21031;
+        public const int QuartzBlock = 9235;
+        public const int NetherWartBlock = 12544;
+        public const int CrimsonStem = 18597;
+        public const int WarpedStem = 18580;
+        public const int Shroomlight = 18610;
+
+        // ---- 小花小草（1.21.1 default state）----
+        public const int ShortGrass = 2005;
+        public const int Fern = 2006;
+        public const int DeadBush = 2007;
+        public const int Torchflower = 2076;
+        public const int Dandelion = 2075;
+        public const int Poppy = 2077;
+        public const int BlueOrchid = 2078;
+        public const int Allium = 2079;
+        public const int AzureBluet = 2080;
+        public const int OxeyeDaisy = 2085;
+        public const int Cornflower = 2086;
+        public const int LilyOfTheValley = 2088;
+        public const int BrownMushroom = 2089;
+        public const int RedMushroom = 2090;
     }
 
     /// <summary>
@@ -650,6 +691,13 @@ public static class McChunkBody
     }
 
     // ------------------------------------------------------------------
+    // 生物群系
+    //
+    // 群系决定草方块/树叶/水的颜色（客户端按方块所在群系取 tint），
+    // 也决定特殊群系的特殊地面。映射表全在 Code/Mc/WbBiome.cs 里，这里只做查询。
+    // ------------------------------------------------------------------
+
+    // ------------------------------------------------------------------
     // 区块包体
     // ------------------------------------------------------------------
 
@@ -661,7 +709,7 @@ public static class McChunkBody
         float[] yGrid,
         int blocksPerTile)
     {
-        return Build(cx, cz, mapW, mapH, tileKindIdx, kinds, yGrid, null, blocksPerTile);
+        return Build(cx, cz, mapW, mapH, tileKindIdx, kinds, yGrid, null, null, null, blocksPerTile);
     }
 
     public static byte[] Build(
@@ -673,6 +721,21 @@ public static class McChunkBody
         byte[] props,
         int blocksPerTile)
     {
+        return Build(cx, cz, mapW, mapH, tileKindIdx, kinds, yGrid, props, null, null, blocksPerTile);
+    }
+
+    /// <summary><paramref name="tileBiomeIdx"/> 是每格群系下标，<paramref name="biomeNames"/> 是名字表</summary>
+    public static byte[] Build(
+        int cx, int cz,
+        int mapW, int mapH,
+        byte[] tileKindIdx,
+        string[] kinds,
+        float[] yGrid,
+        byte[] props,
+        byte[] tileBiomeIdx,
+        string[] biomeNames,
+        int blocksPerTile)
+    {
         var b = new MemoryStream(64 * 1024);
 
         McWire.WriteInt(b, cx);
@@ -681,7 +744,7 @@ public static class McChunkBody
         long[] heightsPacked = BuildHeightmap(cx, cz, mapW, mapH, yGrid, blocksPerTile);
         WriteHeightmapsNbt(b, heightsPacked);
 
-        var sections = BuildSections(cx, cz, mapW, mapH, tileKindIdx, kinds, yGrid, props, blocksPerTile);
+        var sections = BuildSections(cx, cz, mapW, mapH, tileKindIdx, kinds, yGrid, props, tileBiomeIdx, biomeNames, blocksPerTile);
         var chunkData = new MemoryStream(32 * 1024);
         foreach (var sec in sections)
         {
@@ -722,7 +785,8 @@ public static class McChunkBody
     }
 
     private static Section[] BuildSections(
-        int cx, int cz, int mapW, int mapH, byte[] tileIdx, string[] kinds, float[] yGrid, byte[] props, int scale)
+        int cx, int cz, int mapW, int mapH, byte[] tileIdx, string[] kinds, float[] yGrid,
+        byte[] props, byte[] tileBiomeIdx, string[] biomeNames, int scale)
     {
         scale = Math.Max(1, scale);
         var sections = new Section[SectionCount];
@@ -746,12 +810,22 @@ public static class McChunkBody
                 int tx = FloorDiv(wx, scale);
                 int tz = FloorDiv(wz, scale);
                 string kind = null;
+                string biome = null;
                 if (tileIdx != null && tx >= 0 && tz >= 0 && tx < mapW && tz < mapH)
                 {
-                    int ti = tileIdx[tz * mapW + tx];
+                    int ci = tz * mapW + tx;
+                    int ti = tileIdx[ci];
                     if (kinds != null && ti >= 0 && ti < kinds.Length)
                     {
                         kind = kinds[ti];
+                    }
+                    if (tileBiomeIdx != null && biomeNames != null)
+                    {
+                        int bi = tileBiomeIdx[ci];
+                        if (bi >= 0 && bi < biomeNames.Length)
+                        {
+                            biome = biomeNames[bi];
+                        }
                     }
                 }
 
@@ -781,6 +855,25 @@ public static class McChunkBody
                     }
                 }
 
+                // ---- 群系：一格 WorldBox 决定它底下 4×4 方块的群系 ----
+                // 群系容器是 4×4×4，索引 = ((ly*4 + z/4)*4 + x/4)，见 PalettedContainer.Strategy。
+                // 这里把一整列（四个 y 单元、24 个 section）都填成地表群系：
+                // 草/树叶/水的 tint 只看方块所在位置那一格，而天空和迷雾看的是玩家所在格，两者要一致。
+                int biomeId = WbBiome.McId(biome, surfaceBlock);
+
+                // 特殊群系不铺草（冻土→雪、炼狱→黑石、腐化→深板岩…），映射见 WbBiome.Surface
+                surfaceBlock = WbBiome.Surface(biome, surfaceBlock);
+
+                int biomeCell = (lz >> 2) * 4 + (lx >> 2);
+                for (int s = 0; s < SectionCount; s++)
+                {
+                    int[] bs = sections[s].Biome;
+                    bs[biomeCell] = biomeId;
+                    bs[biomeCell + 16] = biomeId;
+                    bs[biomeCell + 32] = biomeId;
+                    bs[biomeCell + 48] = biomeId;
+                }
+
                 Set(sections, MinY, lx, lz, Blocks.Bedrock);
                 if (liquid)
                 {
@@ -803,6 +896,7 @@ public static class McChunkBody
                     bool rock = IsRock(surfaceBlock);
                     int liner = rock ? Blocks.Stone
                               : surfaceBlock == Blocks.Sand ? Blocks.Sand
+                              : surfaceBlock == Blocks.Netherrack ? Blocks.Netherrack
                               : surfaceBlock == Blocks.Lava ? Blocks.Basalt
                               : Blocks.Dirt;
                     int soilTop = Math.Max(MinY + 1, surface - 4);
@@ -816,7 +910,7 @@ public static class McChunkBody
                     }
                     Set(sections, surface, lx, lz, surfaceBlock);
 
-                    if (surfaceBlock == Blocks.Grass && Hash2(wx, wz, 0x1234) % 11 == 0)
+                    if (WbBiome.GreenGround(surfaceBlock) && Hash2(wx, wz, 0x1234) % 11 == 0)
                     {
                         Set(sections, surface + 1, lx, lz, Blocks.ShortGrass);
                     }
@@ -824,17 +918,11 @@ public static class McChunkBody
                     // ---- 地物（WorldBox 的建筑）砌成纯方块结构 ----
 
                 }
-
-                int biomeIndex = (lz / 4) * 4 + (lx / 4);
-                for (int i = 0; i < SectionCount; i++)
-                {
-                    sections[i].Biome[biomeIndex] = 0;
-                }
             }
         }
 
         // 地形铺完之后，一次性砌出本区块范围内的地物（树/火山…）
-        PropRegistry.StampChunk(sections, cx, cz, mapW, mapH, props, yGrid, scale);
+        PropRegistry.StampChunk(sections, cx, cz, mapW, mapH, props, tileBiomeIdx, biomeNames, yGrid, scale);
 
         return sections;
     }
@@ -842,7 +930,14 @@ public static class McChunkBody
     public static int[] DebugSectionCounts(
         int cx, int cz, int mapW, int mapH, byte[] tileIdx, string[] kinds, float[] yGrid, byte[] props, int scale)
     {
-        var sections = BuildSections(cx, cz, mapW, mapH, tileIdx, kinds, yGrid, props, scale);
+        return DebugSectionCounts(cx, cz, mapW, mapH, tileIdx, kinds, yGrid, props, null, null, scale);
+    }
+
+    public static int[] DebugSectionCounts(
+        int cx, int cz, int mapW, int mapH, byte[] tileIdx, string[] kinds, float[] yGrid,
+        byte[] props, byte[] tileBiomeIdx, string[] biomeNames, int scale)
+    {
+        var sections = BuildSections(cx, cz, mapW, mapH, tileIdx, kinds, yGrid, props, tileBiomeIdx, biomeNames, scale);
         var counts = new int[SectionCount];
         for (int s = 0; s < SectionCount; s++)
         {
@@ -991,27 +1086,16 @@ public static class McChunkBody
         }
     }
 
+    /// <summary>
+    /// 群系调色板容器，严格照原版 <c>PalettedContainer.Strategy.SECTION_BIOMES</c> 的写法：
+    ///   bits=0            单值调色板（LinearPalette 家族之外），写 varint 1 + varint id + 0 个 long
+    ///   bits=1,2,3        最多 2/4/8 个群系，写 count + ids + long[]
+    ///   bits=6（>8 个）    全局调色板：**不写 ids**，数组里直接存注册表下标
+    /// 客户端 <c>PalettedContainer.read</c> 用 <c>createOrReuseData(bits)</c> 反推存储位数，
+    /// 所以位宽必须是上面这几个值之一（4、5 会被当成全局调色板）。
+    /// </summary>
     private static void WriteBiomeContainer(Stream s, int[] data, int count)
     {
-        bool single = true;
-        for (int i = 1; i < count; i++)
-        {
-            if (data[i] != data[0])
-            {
-                single = false;
-                break;
-            }
-        }
-        if (single)
-        {
-            s.WriteByte(0);
-            McWire.WriteVarInt(s, data[0]);
-            McWire.WriteVarInt(s, 0);
-            return;
-        }
-
-        const int bits = 4;
-        s.WriteByte(bits);
         var palette = new List<int>();
         var map = new Dictionary<int, int>();
         var indices = new int[count];
@@ -1027,19 +1111,47 @@ public static class McChunkBody
             }
             indices[i] = p;
         }
-        McWire.WriteVarInt(s, palette.Count);
-        foreach (int p in palette)
+
+        int n = palette.Count;
+        if (n == 1)
         {
-            McWire.WriteVarInt(s, p);
+            // SingleValuePalette.write 只写 id，**没有 count**（和方块容器同一条规矩）。
+            // 这里多写一个 count 会让每个 section 多 1 字节，客户端从第二个 section 起全部错位，
+            // 表现为 chunk 包解析失败 + LinearPalette 越界 + Sodium 建模时 MissingPaletteEntry。
+            s.WriteByte(0);
+            McWire.WriteVarInt(s, palette[0]);
+            McWire.WriteVarInt(s, 0);
+            return;
         }
+
+        int bits = n <= 2 ? 1 : n <= 4 ? 2 : n <= 8 ? 3 : 6;
+        s.WriteByte((byte)bits);
+        if (bits != 6)
+        {
+            McWire.WriteVarInt(s, n);
+            for (int i = 0; i < n; i++)
+            {
+                McWire.WriteVarInt(s, palette[i]);
+            }
+        }
+        else
+        {
+            // GlobalPalette：数组里的值就是注册表下标，不再写调色板
+            for (int i = 0; i < count; i++)
+            {
+                indices[i] = data[i];
+            }
+        }
+
         int perLong = 64 / bits;
         int longs = (count + perLong - 1) / perLong;
+        long mask = (1L << bits) - 1;
         var outLongs = new long[longs];
         for (int i = 0; i < count; i++)
         {
             int li = i / perLong;
             int shift = (i % perLong) * bits;
-            outLongs[li] |= ((long)indices[i] & 0xF) << shift;
+            outLongs[li] |= ((long)indices[i] & mask) << shift;
         }
         McWire.WriteVarInt(s, longs);
         for (int i = 0; i < longs; i++)
