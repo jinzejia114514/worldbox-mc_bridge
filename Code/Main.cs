@@ -1,6 +1,5 @@
 using System;
 using System.Reflection;
-using NCMS;
 using NeoModLoader.api;
 using UnityEngine;
 
@@ -15,7 +14,6 @@ namespace WbMcBridge
     /// 采集是**增量**的：靠 <see cref="DirtyTiles"/> 在 <c>MapBox.setTileDirty</c> 上挂的钩子，
     /// 只重算真正被改过的格子；没有改动时这一帧几乎零开销。
     /// </summary>
-    [ModEntry]
     public class Main : BasicMod<Main>
     {
         /// <summary>采集间隔。脏格子驱动，所以可以设得很短（50 ms ≈ 20 Hz）。</summary>
