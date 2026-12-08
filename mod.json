@@ -9,5 +9,6 @@
   "targetGameBuild": 719,
   "Dependencies": [],
   "OptionalDependencies": [],
-  "UsePublicizedAssembly": true
+  "UsePublicizedAssembly": true,
+  "modType": 1
 }
