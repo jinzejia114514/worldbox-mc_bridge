@@ -16,10 +16,19 @@ configuration:
         clientbound 回放 Resources/registry_blob.bin（49164 B，11 帧，原样字节流）
         serverbound finish_configuration(3)
 play:   clientbound login(43) → game_event(34, 13) → set_chunk_cache_center(84)
+        → update_view_distance(85) → initialize_world_border(37)
         → chunk_batch_start(13) → level_chunk_with_light(39) × N → chunk_batch_finished(12)
-        → player_position(64)
-        之后：keep_alive(38) 每 2~3 s；地形变化时重发区块
+        → player_position(64) → 出生点 3×3 区块再发一次
+        之后：keep_alive(38) 每 2~3 s；地形变化时重发区块；
+              玩家跨区块时先发 set_chunk_cache_center，再推新区块
 ```
+
+**顺序是有讲究的**：客户端的区块存储是个「观察区中心 ± 半径」的窗口
+（`ClientChunkCache.Storage`，半径 = `max(2, viewDistance) + 3`），窗口外的
+`level_chunk_with_light` 会被直接丢掉，日志里就是
+`Ignoring chunk since it's not in the view range`。所以 **先发中心、再推区块**；
+先推再告诉中心，那批区块会石沉大海，而我们这边又已经记账成「发过」，那片地就再也不下发了。
+不申请 `update_view_distance` 的话窗口大小由登录包里的值决定，可能小于我们推的半径。
 
 ## 包 id 速查（1.21.1）
 
@@ -36,8 +45,10 @@ play:   clientbound login(43) → game_event(34, 13) → set_chunk_cache_center(
 | cb | set_entity_data | 88 |
 | cb | teleport_entity | 112 |
 | cb | game_event | 34 |
+| cb | initialize_world_border | 37 |
 | cb | player_position | 64 |
 | cb | set_chunk_cache_center | 84 |
+| cb | update_view_distance | 85 |
 | sb | accept_teleportation | 0 |
 | sb | chunk_batch_received | 8 |
 | sb | keep_alive | 24 |

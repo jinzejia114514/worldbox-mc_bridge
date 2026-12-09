@@ -5,7 +5,8 @@ using UnityEngine;
 namespace WbMcBridge
 {
     /// <summary>
-    /// 把一个 Minecraft 玩家在 WorldBox 的地图上显示成一个人类单位，并周期性闪一下作「定位提示」。
+    /// 把一个 Minecraft 玩家在 WorldBox 的地图上显示成一个自定义生物
+    /// （见 <see cref="McPlayerAsset"/>），并周期性闪一下作「定位提示」。
     ///
     /// <para>源码依据（.decompiled_sources）：</para>
     /// <list type="bullet">
@@ -19,15 +20,16 @@ namespace WbMcBridge
     /// 这里用 <c>KingdomManager.makeNewCivKingdom(actor, null, false)</c> 给他建一个真实王国：
     /// 该方法内部会做 <c>actor.joinKingdom(kingdom)</c> + <c>kingdom.setKing(actor)</c>，
     /// 于是 <c>isKing()</c> 为真，君主旗标自动出现。</item>
+    /// <item>断开连接时必须把化身从世界里抹掉：<c>Actor.dieAndDestroy(AttackType)</c> 走
+    /// <c>die(pDestroy: true)</c>，会从 units 池里移除；王国没人了就跟着删，免得
+    /// 每次上下线都留一个空王国。</item>
     /// </list>
     /// </summary>
     public static class McPlayerActor
     {
-        /// <summary>人类单位的 actor asset id</summary>
-        public const string HumanAssetId = "human";
-
         private sealed class Entry
         {
+            public int ConnId;
             public string Name;
             public int TileX;
             public int TileZ;
@@ -39,7 +41,25 @@ namespace WbMcBridge
         }
 
         private static readonly Dictionary<int, Entry> _entries = new Dictionary<int, Entry>();
+        private static readonly List<Entry> _doomed = new List<Entry>();
         private static readonly object _lock = new object();
+
+        /// <summary>
+        /// 每个连接当前化身单位的 `ActorData.id`。服务端线程要用它把自己那具化身
+        /// 从 MC 生物同步里排掉（那是玩家本人，不该再长出一个兔子）。
+        /// 只在主线程写，服务端线程读，读写都在 `_lock` 里。
+        /// </summary>
+        private static readonly Dictionary<int, long> _avatarIds = new Dictionary<int, long>();
+
+        /// <summary>服务端线程调用：这个连接对应的化身单位 id，没有就返回 -1</summary>
+        public static long AvatarIdOf(int connId)
+        {
+            lock (_lock)
+            {
+                long id;
+                return _avatarIds.TryGetValue(connId, out id) ? id : -1L;
+            }
+        }
 
         /// <summary>服务端线程调用：更新某个连接对应的玩家位置</summary>
         public static void Set(int connId, string name, int tileX, int tileZ, bool present)
@@ -50,6 +70,7 @@ namespace WbMcBridge
                 if (!_entries.TryGetValue(connId, out e))
                 {
                     e = new Entry();
+                    e.ConnId = connId;
                     _entries[connId] = e;
                 }
                 e.Name = name;
@@ -59,11 +80,25 @@ namespace WbMcBridge
             }
         }
 
+        /// <summary>
+        /// 服务端线程调用：连接结束。这里只把条目摘下来，真正杀单位在主线程
+        /// （Unity 对象不能跨线程碰）。
+        /// </summary>
         public static void Remove(int connId)
         {
             lock (_lock)
             {
+                Entry e;
+                if (!_entries.TryGetValue(connId, out e))
+                {
+                    return;
+                }
                 _entries.Remove(connId);
+                _avatarIds.Remove(connId);
+                if (e.Unit != null)
+                {
+                    _doomed.Add(e);
+                }
             }
         }
 
@@ -76,8 +111,9 @@ namespace WbMcBridge
                 return;
             }
 
+            KillDoomed(world);
+
             Entry[] list;
-            int[] ids;
             lock (_lock)
             {
                 if (_entries.Count == 0)
@@ -85,11 +121,9 @@ namespace WbMcBridge
                     return;
                 }
                 list = new Entry[_entries.Count];
-                ids = new int[_entries.Count];
                 int i = 0;
                 foreach (var kv in _entries)
                 {
-                    ids[i] = kv.Key;
                     list[i] = kv.Value;
                     i++;
                 }
@@ -117,14 +151,31 @@ namespace WbMcBridge
                     {
                         continue;
                     }
-                    Actor made = world.units.spawnNewUnit(HumanAssetId, tile, false, false, 0f, null, false, true);
+                    string assetId = McPlayerAsset.Ensure();
+                    Actor made = world.units.spawnNewUnit(assetId, tile, false, false, 0f, null, false, true);
                     if (made == null)
                     {
                         e.SpawnFailed = true;
-                        Main.Log("[player] spawnNewUnit('" + HumanAssetId + "') 返回 null，检查 actor asset id");
+                        Main.Log("[player] spawnNewUnit('" + assetId + "') 返回 null，检查 actor asset id");
                         continue;
                     }
                     e.Unit = made;
+                    try
+                    {
+                        ActorData data = WbAccess.Data(made);
+                        if (data != null)
+                        {
+                            long unitId = data.id;
+                            lock (_lock)
+                            {
+                                _avatarIds[e.ConnId] = unitId;
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Main.Log("[player] 记录化身单位 id 失败: " + ex.Message);
+                    }
                     try
                     {
                         WbAccess.Data(made).name = e.Name;
@@ -171,6 +222,49 @@ namespace WbMcBridge
                     {
                         e.Realm = null;
                     }
+                }
+            }
+        }
+
+        /// <summary>玩家下线：单位消失，空王国一并收掉</summary>
+        private static void KillDoomed(MapBox world)
+        {
+            Entry[] gone;
+            lock (_lock)
+            {
+                if (_doomed.Count == 0)
+                {
+                    return;
+                }
+                gone = _doomed.ToArray();
+                _doomed.Clear();
+            }
+
+            for (int i = 0; i < gone.Length; i++)
+            {
+                Actor actor = gone[i].Unit;
+                Kingdom realm = gone[i].Realm;
+                try
+                {
+                    if (actor != null && !actor.isRekt())
+                    {
+                        actor.dieAndDestroy(AttackType.None);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Main.Log("[player] 下线清理单位失败: " + ex.Message);
+                }
+                try
+                {
+                    if (realm != null && (realm.king == null || realm.king.isRekt()) && realm.countUnits() <= 0)
+                    {
+                        world.kingdoms.removeObject(realm);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Main.Log("[player] 下线清理王国失败: " + ex.Message);
                 }
             }
         }

@@ -41,7 +41,9 @@ public sealed class McServer
     const int PlayGameEvent = 34;
     const int PlayLogin = 43;
     const int PlayPlayerPosition = 64;
-    const int PlayChunkCacheCenter = 84;
+    const int PlayChunkCacheCenter = 84;        // update_view_position
+    const int PlayViewDistance = 85;            // update_view_distance
+    const int PlayWorldBorderInit = 37;         // initialize_world_border
 
     // ---- serverbound login/configuration ----
     const int LoginSuccessOut = 2;              // login clientbound game_profile
@@ -357,24 +359,32 @@ public sealed class McServer
             McWire.WriteVarInt(b, sess.CenterCx);
             McWire.WriteVarInt(b, sess.CenterCz);
         }));
+        // 告诉客户端「服务端视野就是 ViewChunks」：客户端按这个值算自己的区块存储窗口
+        // （ClientChunkCache.Storage 的半径 = max(2, viewDistance) + 3）。
+        // 不发的话窗口由登录包里的值决定，一旦小于我们的推送半径，超出的区块就会被丢掉。
+        McWire.Send(s, McWire.Frame(PlayViewDistance, b => McWire.WriteVarInt(b, ViewChunks)));
 
-        // 先把区块推下去，再传送玩家（顺序反了会踩进未加载区块里掉下去）
+        // 世界边界：蓝白条纹的边境墙，同时挡住玩家走出地图
+        SendWorldBorder(sess);
+
+        // 先落位、再推区块：客户端靠 location 把观察区搬到出生点（新 section 标脏），
+        // 区块紧随其后到达，网格就是用真数据建的。
+        // 落位后不会掉下去——LocalPlayer.tick 只有在 level.hasChunkAt(脚下) 成立时才跑物理。
+        SendPosition(s, spawnBx + 0.5, spawnY, spawnBz + 0.5);
+
         int sentFirst = SyncChunks(sess);
 
-        McWire.Send(s, McWire.Frame(PlayPlayerPosition, b =>
-        {
-            McWire.WriteDouble(b, spawnBx + 0.5);
-            McWire.WriteDouble(b, spawnY);
-            McWire.WriteDouble(b, spawnBz + 0.5);
-            McWire.WriteFloat(b, 0f);
-            McWire.WriteFloat(b, 0f);
-            McWire.WriteVarInt(b, 0);
-            McWire.WriteVarInt(b, 1);
-        }));
+        // 再来一次落位：确认玩家稳稳站在 yGrid 给出的地表上（区块已就位）。
+        SendPosition(s, spawnBx + 0.5, spawnY, spawnBz + 0.5);
+
+        // 客户端此时把观察区里的 section 重新标脏重建成网格，这里补一遍出生点周围的区块，
+        // 免得出现「能踩、看不见、挖一格才刷出来」。
+        DropSentAround(sess, sess.CenterCx, sess.CenterCz, 1);
+        int sentAgain = SyncChunks(sess);
         WbMcBridge.Main.Log(string.Format(
-            "[mc] {0}: spawn at ({1},{2},{3}) tile({4},{5}) map {6}x{7} — {8} chunks pushed",
+            "[mc] {0}: spawn at ({1},{2},{3}) tile({4},{5}) map {6}x{7} — {8} chunks pushed (+{9} again after teleport)",
             who, spawnBx + 0.5, spawnY, spawnBz + 0.5, spawnTileX, spawnTileZ,
-            sess.MapW, sess.MapH, sentFirst));
+            sess.MapW, sess.MapH, sentFirst, sentAgain));
 
         Interlocked.Increment(ref _active);
         try
@@ -455,7 +465,8 @@ public sealed class McServer
                     sess.EntTick = 0;
                     sess.Entities.Update(s, cur, sess.PX, sess.PY, sess.PZ,
                         sess.YGrid, sess.MapW, sess.MapH, BlocksPerTile,
-                        EntityRadiusBlocks, EntityMaxCount);
+                        EntityRadiusBlocks, EntityMaxCount,
+                        WbMcBridge.McPlayerActor.AvatarIdOf(sess.SelfId));
                 }
 
                 if (cur.seq == sess.FrameSeq)
@@ -506,7 +517,7 @@ public sealed class McServer
                 // 告诉 WorldBox 侧该采哪一带的单位，避免全图几千个单位每帧都去取名
                 WbSnapshot.FocusTileX = (int)Math.Floor(x / BlocksPerTile);
                 WbSnapshot.FocusTileZ = (int)Math.Floor(z / BlocksPerTile);
-                // 在 WorldBox 的地图上把玩家显示成一个人类
+                // 在 WorldBox 的地图上把玩家显示成自定义生物（McPlayerAsset）
                 WbMcBridge.McPlayerActor.Set(sess.SelfId, sess.Name,
                     WbSnapshot.FocusTileX, WbSnapshot.FocusTileZ, true);
                 int ncx = FloorDiv((int)Math.Floor(x), 16);
@@ -515,14 +526,15 @@ public sealed class McServer
                 {
                     sess.CenterCx = ncx;
                     sess.CenterCz = ncz;
+                    // 顺序不能反：客户端只接受「观察区中心 ± 半径」内的区块，
+                    // 先推区块再告诉它新中心，那些区块会被当成视野外直接丢掉
+                    // （日志里就是满屏 "Ignoring chunk since it's not in the view range"），
+                    // 而且我们这边已经记账成“发过了”，那片地就永远不再下发。
+                    SendViewCenter(sess);
                     int n = SyncChunks(sess);
                     if (n > 0)
                     {
-                        McWire.Send(sess.S, McWire.Frame(PlayChunkCacheCenter, b =>
-                        {
-                            McWire.WriteVarInt(b, ncx);
-                            McWire.WriteVarInt(b, ncz);
-                        }));
+                        WbMcBridge.Main.Log("[mc] " + sess.Who + " moved to chunk (" + ncx + "," + ncz + "), pushed " + n);
                     }
                 }
                 return true;
@@ -636,6 +648,82 @@ public sealed class McServer
                     tx = x;
                     tz = z;
                 }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 客户端状态包
+    // ------------------------------------------------------------------
+
+    /// <summary>告诉客户端观察区中心（区块坐标）。必须在推区块之前发。</summary>
+    private static void SendViewCenter(Session sess)
+    {
+        McWire.Send(sess.S, McWire.Frame(PlayChunkCacheCenter, b =>
+        {
+            McWire.WriteVarInt(b, sess.CenterCx);
+            McWire.WriteVarInt(b, sess.CenterCz);
+        }));
+    }
+
+    /// <summary>把玩家放到指定坐标（绝对坐标，teleport id 复用 0）</summary>
+    private static void SendPosition(System.Net.Sockets.NetworkStream s, double x, double y, double z)
+    {
+        McWire.Send(s, McWire.Frame(PlayPlayerPosition, b =>
+        {
+            McWire.WriteDouble(b, x);
+            McWire.WriteDouble(b, y);
+            McWire.WriteDouble(b, z);
+            McWire.WriteFloat(b, 0f);          // yaw
+            McWire.WriteFloat(b, 0f);          // pitch
+            McWire.WriteVarInt(b, 0);          // flags: 全部绝对坐标
+            McWire.WriteVarInt(b, 0);          // teleport id
+        }));
+    }
+
+    /// <summary>
+    /// 世界边界 = 地图外框（`initialize_world_border`）。
+    /// 字段：中心 x/z、旧直径、新直径、速度（0 = 直接就位）、absoluteMaxSize、警告距离、警告时间。
+    ///
+    /// <para>**absoluteMaxSize 不能填 0**：`WorldBorder.StaticBorderExtent.updateBox()`
+    /// 会把 min/max 夹到 ±absoluteMaxSize，填 0 就把整块边界压成 (0,0) 一个点，
+    /// 于是全世界都跑到边界外（满屏红色边框）。这里用原版的 29999984。</para>
+    ///
+    /// 警告都填 0，只留蓝白条纹那面墙，同时客户端会用它挡住走出地图。
+    /// </summary>
+    private static void SendWorldBorder(Session sess)
+    {
+        double cx = sess.MapW / 2.0 * BlocksPerTile;
+        double cz = sess.MapH / 2.0 * BlocksPerTile;
+
+        // 边界要落在地图外面一点，并且对齐到区块整数：正好压着最后一块区块的边时，
+        // 客户端会把那片区块当成边界外的区域不画（站在边界上看得最明显）。
+        int span = Math.Max(sess.MapW, sess.MapH) * BlocksPerTile;
+        double diameter = ((span + 15) / 16 + 1) * 16;
+
+        McWire.Send(sess.S, McWire.Frame(PlayWorldBorderInit, b =>
+        {
+            McWire.WriteDouble(b, cx);
+            McWire.WriteDouble(b, cz);
+            McWire.WriteDouble(b, diameter);
+            McWire.WriteDouble(b, diameter);
+            McWire.WriteVarInt(b, 0);          // speed (lerpTime)
+            McWire.WriteVarInt(b, 29999984);   // absoluteMaxSize（原版值，别改成 0）
+            McWire.WriteVarInt(b, 0);          // warning blocks
+            McWire.WriteVarInt(b, 0);          // warning time
+        }));
+    }
+
+    /// <summary>把发送账本里某块区域清掉，让 SyncChunks 再发一遍</summary>
+    private static void DropSentAround(Session sess, int cx, int cz, int r)
+    {
+        for (int x = cx - r; x <= cx + r; x++)
+        {
+            for (int z = cz - r; z <= cz + r; z++)
+            {
+                long key = Key(x, z);
+                sess.Sent.Remove(key);
+                sess.Hashes.Remove(key);
             }
         }
     }

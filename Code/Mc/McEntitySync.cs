@@ -41,12 +41,14 @@ public sealed class McEntitySync
 
     /// <summary>
     /// 按当前帧同步。返回 "spawn/move/remove" 计数，供日志用。
+    /// <para><paramref name="selfUnitId"/> 是发起同步那个玩家自己的化身单位 id：
+    /// 那是玩家本人，不能再变成一只兔子出现在他自己眼前。</para>
     /// </summary>
     public void Update(
         NetworkStream s, WbFrame frame,
         double px, double py, double pz,
         float[] yGrid, int mapW, int mapH, int blocksPerTile,
-        double radiusBlocks, int maxEntities)
+        double radiusBlocks, int maxEntities, long selfUnitId)
     {
         if (frame == null || frame.actors == null || yGrid == null)
         {
@@ -64,6 +66,10 @@ public sealed class McEntitySync
             if (a == null || !a.alive)
             {
                 continue;
+            }
+            if (selfUnitId >= 0L && a.id == selfUnitId)
+            {
+                continue;       // 自己的化身：不同步成生物
             }
 
             double bx = a.x * blocksPerTile;

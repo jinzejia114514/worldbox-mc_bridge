@@ -1,6 +1,6 @@
 # WorldBox MC Bridge
 
-WorldBox 里直接开一个 Minecraft 1.21.1 服务端，把世界铺成方块同步过去；MC 玩家反过来在 WorldBox 里有一个人类化身和一个王国。
+WorldBox 里直接开一个 Minecraft 1.21.1 服务端，把世界铺成方块同步过去；MC 玩家反过来在 WorldBox 里有一个自定义生物化身（asset id `mc_player`）和一个王国，下线就消失。
 
 只有一个进程。不用额外程序，不用 Java，服务端线程就跑在 `worldbox.exe` 里面，监听 25565。
 
@@ -25,7 +25,8 @@ Main.Update()                       McServer 主循环
 - `Code/WbFrame.cs`：`WbFrame` + 采集器 `WbSnapshot`。素材分类、增量、发布用的轮转槽
 - `Code/DirtyTiles.cs`：`MapBox.setTileDirty` 的 Harmony postfix，记下改过的格子
 - `Code/WbAccess.cs`：需要反射才能拿到的游戏字段，集中缓存
-- `Code/McPlayerActor.cs`：MC 玩家 → WorldBox 人类单位，顺便给他建个真王国
+- `Code/McPlayerAsset.cs`：玩家化身那个自定义生物（克隆人类 + 自带一套贴图帧）
+- `Code/McPlayerActor.cs`：MC 玩家 → 自定义生物，给他建个真王国，下线就抹掉
 - `Code/Mc/McServer.cs`：握手、登录、configuration、play，区块推送与重发，主循环
 - `Code/Mc/McChunkBody.cs`：区块包体，地形、调色板、光照、heightmap
 - `Code/Mc/WbBiome.cs`：群系 → 生物群系 / 地表方块
