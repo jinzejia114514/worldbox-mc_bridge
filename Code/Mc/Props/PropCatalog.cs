@@ -220,6 +220,40 @@ public static class PropCatalog
         return new Entry(new TreePropBuilder(), profile);
     }
 
+    /// <summary>
+    /// 房屋 / 道路 / 耕地 / 井这些编号是按规则批量生成的（编号空间见 <see cref="PropIds"/>），
+    /// 所以在这里一次性登记，而不是一条条手写。
+    /// </summary>
+    static PropCatalog()
+    {
+        for (int race = 0; race < StructCatalog.Races.Length; race++)
+        {
+            for (int cls = 0; cls <= StructCatalog.ClassHall; cls++)
+            {
+                for (int ruin = 0; ruin < 2; ruin++)
+                {
+                    _byCode[StructCatalog.Encode(race, cls, ruin == 1)] = new Entry(new HousePropBuilder());
+                }
+            }
+            _byCode[(byte)(PropIds.TentBase + race * 2)] = new Entry(new TentPropBuilder());
+            _byCode[(byte)(PropIds.TentBase + race * 2 + 1)] = new Entry(new TentPropBuilder());
+        }
+        _byCode[PropIds.Road] = new Entry(new RoadPropBuilder());
+        _byCode[PropIds.Farm] = new Entry(new FarmPropBuilder("prop_farm_norm"));
+        _byCode[PropIds.FarmEmpty] = new Entry(new FarmPropBuilder("prop_farm_empty_norm"));
+        _byCode[PropIds.Plaza] = new Entry(new PlacePropBuilder("prop_plaza_norm"));
+        _byCode[PropIds.Well] = new Entry(new PlacePropBuilder("prop_well_norm"));
+        _byCode[PropIds.Bonfire] = new Entry(new PlacePropBuilder("prop_bonfire_norm"));
+        _byCode[PropIds.Windmill] = new Entry(new PlacePropBuilder("prop_windmill_norm"));
+        // 码头按海平面放：水面那格当 y=0，桩子扎在水里，甲板刚好在水平面上方
+        _byCode[PropIds.Docks] = new Entry(new PlacePropBuilder("prop_docks_norm", true));
+        _byCode[PropIds.Penned] = new Entry(new PlacePropBuilder("prop_pen_norm"));
+        _byCode[PropIds.Temple] = new Entry(new PlacePropBuilder("prop_temple_norm"));
+        _byCode[PropIds.Market] = new Entry(new PlacePropBuilder("prop_market_norm"));
+        _byCode[PropIds.Mine] = new Entry(new PlacePropBuilder("prop_mine_norm"));
+        _byCode[PropIds.Statue] = new Entry(new PlacePropBuilder("prop_statue_norm"));
+    }
+
     /// <summary>WorldBox 资产 id → 地物编号（精确表）</summary>
     private static readonly Dictionary<string, byte> _byAssetId = new Dictionary<string, byte>(StringComparer.Ordinal)
     {
@@ -332,6 +366,17 @@ public static class PropCatalog
     /// </summary>
     public static byte CodeOf(string buildingAssetId, WbMcBridge.WbBuildingKind kind)
     {
+        return CodeOf(buildingAssetId, kind, 0, false, 1);
+    }
+
+    /// <summary>
+    /// <paramref name="level"/> 是房子升级等级（0..5），<paramref name="ruin"/> 是「已成废墟」，
+    /// <paramref name="wheatLevel"/> 是麦田长到第几级（0 = 空耕地）。
+    /// 普通树/花草不看这几个参数。
+    /// </summary>
+    public static byte CodeOf(string buildingAssetId, WbMcBridge.WbBuildingKind kind, int level, bool ruin,
+        int wheatLevel = 1)
+    {
         switch (kind)
         {
             case WbMcBridge.WbBuildingKind.Tree:
@@ -340,9 +385,70 @@ public static class PropCatalog
                 return PropIds.Bush;
             case WbMcBridge.WbBuildingKind.Plant:
                 return IsBushId(buildingAssetId) ? PropIds.Bush : PropIds.Plant;
+            case WbMcBridge.WbBuildingKind.Wheat:
+                return wheatLevel > 0 ? PropIds.Farm : PropIds.FarmEmpty;
+            case WbMcBridge.WbBuildingKind.Civ:
+                return CodeOfCiv(buildingAssetId, level, ruin);
             default:
                 return PropIds.None;
         }
+    }
+
+    /// <summary>城市建筑：房子 / 帐篷 / 井，其余先不管</summary>
+    private static byte CodeOfCiv(string id, int level, bool ruin)
+    {
+        if (string.IsNullOrEmpty(id))
+        {
+            return PropIds.None;
+        }
+        int race = StructCatalog.RaceOf(id);
+        if (StructCatalog.IsTentId(id))
+        {
+            return (byte)(PropIds.TentBase + race * 2 + (ruin ? 1 : 0));
+        }
+        if (StructCatalog.IsHouseId(id))
+        {
+            int cls = StructCatalog.ClassForLevel(level, StructCatalog.IsHallId(id));
+            return StructCatalog.Encode(race, cls, ruin);
+        }
+        if (id == "well")
+        {
+            return PropIds.Well;
+        }
+        if (id == "bonfire")
+        {
+            return PropIds.Bonfire;
+        }
+        if (id.IndexOf("windmill", StringComparison.Ordinal) >= 0)
+        {
+            return PropIds.Windmill;
+        }
+        if (id.IndexOf("dock", StringComparison.Ordinal) >= 0)
+        {
+            return PropIds.Docks;
+        }
+        if (id.IndexOf("stockpile", StringComparison.Ordinal) >= 0
+            || id.IndexOf("animal_pen", StringComparison.Ordinal) >= 0)
+        {
+            return PropIds.Penned;
+        }
+        if (id.IndexOf("temple", StringComparison.Ordinal) >= 0)
+        {
+            return PropIds.Temple;
+        }
+        if (id.IndexOf("market", StringComparison.Ordinal) >= 0)
+        {
+            return PropIds.Market;
+        }
+        if (id == "mine" || id.StartsWith("mine_", StringComparison.Ordinal))
+        {
+            return PropIds.Mine;
+        }
+        if (id.IndexOf("statue", StringComparison.Ordinal) >= 0)
+        {
+            return PropIds.Statue;
+        }
+        return PropIds.None;
     }
 
     /// <summary>老签名：没有类型信息时按树处理（只给工具/测试用）</summary>

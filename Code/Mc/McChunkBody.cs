@@ -660,6 +660,7 @@ public static class McChunkBody
             case "ice": return Blocks.Ice;
             case "sand": return Blocks.Sand;
             case "road": return Blocks.DirtPath;
+            case "farm": return StructBlocks.Farmland;      // 「field」地形：翻好的耕地
             case "wall": return Blocks.Stone;
             case "goo": return Blocks.Moss;
             case "pit": return Blocks.Stone;
@@ -829,6 +830,10 @@ public static class McChunkBody
                     }
                 }
 
+                // 道路格：地上不长草，路也由 PropRegistry 铺（见 RoadPropBuilder）
+                bool roadTile = props != null && tx >= 0 && tz >= 0 && tx < mapW && tz < mapH
+                    && props[tz * mapW + tx] == PropIds.Road;
+
                 int surfaceBlock = BlockFor(kind);
                 if (liquid)
                 {
@@ -910,7 +915,7 @@ public static class McChunkBody
                     }
                     Set(sections, surface, lx, lz, surfaceBlock);
 
-                    if (WbBiome.GreenGround(surfaceBlock) && Hash2(wx, wz, 0x1234) % 11 == 0)
+                    if (!roadTile && WbBiome.GreenGround(surfaceBlock) && Hash2(wx, wz, 0x1234) % 11 == 0)
                     {
                         Set(sections, surface + 1, lx, lz, Blocks.ShortGrass);
                     }

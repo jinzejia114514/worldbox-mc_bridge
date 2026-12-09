@@ -26,10 +26,14 @@ internal static class PropRegistry
         }
 
         int span = Math.Max(1, 16 / scale);
-        int t0x = Math.Max(0, cx * span - 3);
-        int t1x = Math.Min(mapW - 1, cx * span + span + 3);
-        int t0z = Math.Max(0, cz * span - 3);
-        int t1z = Math.Min(mapH - 1, cz * span + span + 3);
+
+        // 结构最大 17 格（房子），一格 scale 个方块，所以按 ±5 格扫，保证跨区块的
+        // 房子 / 街道在相邻区块里也能被完整砌一遍（SetWorld 自己裁掉区块外的方块）。
+        const int Pad = 5;
+        int t0x = Math.Max(0, cx * span - Pad);
+        int t1x = Math.Min(mapW - 1, cx * span + span + Pad);
+        int t0z = Math.Max(0, cz * span - Pad);
+        int t1z = Math.Min(mapH - 1, cz * span + span + Pad);
 
         var writer = new PropWriter(sections, cx, cz);
 
@@ -73,7 +77,10 @@ internal static class PropRegistry
                     YGrid = yGrid,
                     Tree = e.Tree,
                     Biome = biome,
+                    Code = code,
+                    Props = props,
                 };
+                writer.SetOwner(c);
                 e.Builder.Build(writer, c);
             }
         }

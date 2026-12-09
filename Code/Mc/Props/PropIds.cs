@@ -40,4 +40,30 @@ public static class PropIds
 
     /// <summary>小花小草：一格高的小植物，具体品种按群系和随机数挑</summary>
     public const byte Plant = 27;
+
+    // ---- 房屋：36 起 ----
+    //
+    // 帐篷：TentBase + race*2 + ruin      （8 个）
+    // 房屋：HouseBase + race*10 + cls*2 + ruin  （40 个，cls 0..4）
+    //
+    // race: 0 人类 1 兽人 2 精灵 3 矮人
+    // cls : 0 茅屋 1 小屋 2 中屋 3 大屋 4 厅
+
+    public const byte TentBase = 36;
+    public const byte HouseBase = 44;
+
+    // ---- 道路 / 耕地 / 零碎建筑：90 起 ----
+    public const byte Road = 90;
+    public const byte Farm = 91;
+    public const byte Plaza = 92;
+    public const byte Well = 93;
+    public const byte Bonfire = 94;
+    public const byte Windmill = 95;
+    public const byte Docks = 96;
+    public const byte Penned = 97;      // 库存/畜栏围栏
+    public const byte FarmEmpty = 98;   // 有田没长作物：空耕地
+    public const byte Temple = 99;      // 教堂 / 神殿
+    public const byte Market = 100;     // 市场
+    public const byte Mine = 101;       // 矿洞
+    public const byte Statue = 102;     // 雕塑 / 纪念碑
 }

@@ -297,8 +297,10 @@ public static class WbSnapshot
 
     /// <summary>
     /// 地物编号。WorldBox 的建筑都挂在 <c>WorldTile.building</c> 上，
-    /// 但树、浆果丛、小花小草都是建筑，**必须先看 building_type**：
+    /// 但树、浆果丛、小花小草、房子、麦田都是建筑，**必须先看 building_type**：
     /// 只按 id 子串判断的话，一株小草会被当成整棵树。
+    ///
+    /// 道路没有建筑，是格子自身的 `road` 标记，所以这里最后兜一层。
     /// </summary>
     public static byte PropCode(WorldTile t)
     {
@@ -307,7 +309,43 @@ public static class WbSnapshot
             return 0;
         }
         Building b = t.building;
-        return PropCatalog.CodeOf(WbAccess.BuildingAssetId(b), WbAccess.BuildingKind(b));
+        if (b != null)
+        {
+            // 一栋建筑的地块（BuildingFundament：房子是 3×3 ~ 7×7 格）上每一格都挂着同一个
+            // building，只在主格 current_tile 出编号，其余格给空 ——
+            // 否则一栋 3×3 的房子会被当成 9 栋房子，在 MC 里挤成一堆。
+            WorldTile main = b.current_tile;
+            if (main != null && main != t)
+            {
+                return 0;
+            }
+            return PropCatalog.CodeOf(
+                WbAccess.BuildingAssetId(b),
+                WbAccess.BuildingKind(b),
+                WbAccess.BuildingLevel(b),
+                WbAccess.BuildingRuin(b),
+                WbAccess.WheatLevel(b));
+        }
+        // 道路和耕地一样，是**地形叠加层**（TopTileLibrary 里 id="road"、road=true），
+        // 不在 main_type 上。所以这里统一看 t.Type（= top_type ?? main_type）。
+        TileTypeBase ground = t.main_type != null ? t.main_type : t.Type;
+        TileTypeBase render = t.Type;
+        if (ground != null && ground.road)
+        {
+            return PropIds.Road;
+        }
+        if (render != null && render.road)
+        {
+            return PropIds.Road;
+        }
+        // 「field」是 WorldBox 的耕地地形（TopTileLibrary 里 id="field"、farm_field=true）：
+        // 城市翻好地、还没种东西时就是这种格子 —— 这里必须铺空耕地，
+        // 只靠麦田建筑的成长等级是不够的（没建筑时根本没人给编号）。
+        if (render != null && render.farm_field)
+        {
+            return PropIds.FarmEmpty;
+        }
+        return 0;
     }
 
     private static byte KindIndex(string typeId)
@@ -451,6 +489,16 @@ public static class WbSnapshot
         if (IsLava(ground) || IsLava(top) || IsLava(render))
         {
             return "lava";
+        }
+        // 耕地地形（top tile "field"）：铺耕地，别照底下那层土渲染成草地
+        if (render != null && render.farm_field)
+        {
+            return "farm";
+        }
+        // 道路地形（top tile "road"）：同样在叠加层上，不在 main_type
+        if (render != null && render.road)
+        {
+            return "road";
         }
         return MaterialFrom(
             ground != null && ground.liquid,

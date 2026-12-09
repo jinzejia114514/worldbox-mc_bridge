@@ -32,14 +32,45 @@ Main.Update()                       McServer 主循环
 - `Code/Mc/WbBiome.cs`：群系 → 生物群系 / 地表方块
 - `Code/Mc/McEntityBody.cs` / `McEntitySync.cs`：附近单位 → 兔子 + 头顶命名牌
 - `Code/Mc/McWire.cs`：VarInt、String、UUID、帧封装
-- `Code/Mc/Props/`：地物（树、火山）
+- `Code/Mc/Props/`：地物生成器
+  - `TreeShapes.cs` / `TreeProfile.cs` / `TreePropBuilder.cs`：树（按原版生成算法）
+  - `PlantTable.cs` / `PlantProp.cs`：小花小草
+  - `VolcanoProp.cs`：火山
+  - `HousePropBuilder.cs`：房子 / 帐篷 / 井 / 耕地 / 道路，全部按 `.nbt` 结构砌
+  - `StructStamp.cs`：把一份结构贴到世界里（对齐、只写自己那几格、斜坡补地基）
+  - `PropCatalog.cs` / `PropIds.cs`：地物编号总表（编号 → 生成器）
+  - `PropRegistry.cs` / `PropWriter.cs`：按区块遍历地物、往区块里写方块
+- `Code/Mc/Struct/`：Minecraft 结构（`.nbt`）的读取与登记
+  - `StructNbt.cs`：gzip + NBT 解析（只认 size / palette / blocks）
+  - `StructLibrary.cs`：按 id 从 `Resources/structures/*.nbt` 按需加载并缓存
+  - `StructCatalog.cs`：编号 ↔ 种族/档位/废墟，道路贴片按邻接掩码选件
+  - `StructBlocks.cs` + `StructBlockTable.cs`：方块状态 → MC 全局 state id（**自动生成**）
+
+## 房屋 / 道路 / 耕地的结构文件
+
+`Resources/structures/*.nbt` 是原版 structure 格式（gzip NBT），**全部由工具从客户端 jar
+里的原版村庄件加工出来**，不手搓：
+
+```
+_projects/tools/housenbt/          # 结构生产线（Python，用 nbtlib + minecraft-data）
+  recipes/house_<race>.py          # 每种族的档位 → 原版件映射 + 换材质
+  recipes/streets.py               # 道路 / 广场 / 耕地 / 井
+  gen.py --all                     # 生成 out/*.nbt + 预览图 + 索引
+  install.py                       # 拷进 mod、重生成 StructBlockTable.cs、自检
+  README.md                        # 完整用法
+```
+
+- 正常版和废墟版出自**同一份蓝图**（`edit.derive_ruin`），占地/墙位一致，屋顶拆光、墙头塌一截
+- `StructBlockTable.cs` 是生成物，加了新结构一定要重跑 `python install.py`，否则新方块在游戏里会变空气
+- `_projects/tools/structcheck` 是离线验证器：不启动游戏就能确认每个 `.nbt` 都能被 mod 侧读出方块
 
 ## 改代码时
 
 1. 改完 `.cs` 先删 `NML/CompiledMods/<UID>.dll` 和同名 `.pdb`，不然 NML 用旧 DLL，测到的是上一版
-2. 区块 / 实体包体动过之后，跑一遍 `_projects/tools` 下的离线自检（`biomecheck`、`heightcheck`、`treecheck`），少一个字节都要报错
-3. 主线程别超 1ms；`WbSnapshot` 里任何全图循环都必须走脏格子
-4. 不留调试开关、一次性日志、临时文件
+2. 区块 / 实体包体动过之后，跑一遍 `_projects/tools` 下的离线自检（`biomecheck`、`heightcheck`、`treecheck`、`structcheck`），少一个字节都要报错
+3. 动了地物（房子/道路/耕地）就跑 `python gen.py --all` + `python install.py`，让产物和 `StructBlockTable.cs` 一起更新
+4. 主线程别超 1ms；`WbSnapshot` 里任何全图循环都必须走脏格子
+5. 不留调试开关、一次性日志、临时文件
 
 ## 再细一层
 

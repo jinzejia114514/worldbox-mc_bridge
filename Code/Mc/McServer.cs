@@ -79,6 +79,7 @@ public sealed class McServer
         string blobPath = Path.Combine(modFolder, "Resources", "registry_blob.bin");
         _configBlob = File.ReadAllBytes(blobPath);
         WbMcBridge.Main.Log("[mc] loaded registry blob: " + _configBlob.Length + " bytes");
+        StructLibrary.Init(modFolder);
     }
 
     public bool Start()
@@ -253,6 +254,8 @@ public sealed class McServer
         public readonly HashSet<long> Sent = new HashSet<long>();
         public readonly McEntitySync Entities = new McEntitySync();
         public double PX;
+    /// <summary>上一次「拎回地表」的时间（Environment.TickCount，毫秒），防止连续刷传</summary>
+    public long LastLiftMs;
         public double PY;
         public double PZ;
         public bool HasPos;
@@ -513,6 +516,21 @@ public sealed class McServer
                 sess.PY = y;
                 sess.PZ = z;
                 sess.HasPos = true;
+
+                // 掉地兜底：我们的地形是实心的（没有天然洞穴），所以人要是跑到地表以下
+                // 好几格，就是客户端区块还没到、先掉下去了。直接把ta拎回地表。
+                int gx = (int)Math.Floor(x);
+                int gz = (int)Math.Floor(z);
+                int groundY = McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, gx, gz, BlocksPerTile);
+                long nowMs = Environment.TickCount;
+                if (y < groundY - 3 && nowMs - sess.LastLiftMs > 600)
+                {
+                    sess.LastLiftMs = nowMs;
+                    SendPosition(sess.S, x, groundY + 1, z);
+                    sess.PY = groundY + 1;
+                    WbMcBridge.Main.Log("[mc] " + sess.Who + " fell to y=" + y.ToString("0.0")
+                        + " (ground " + groundY + "), pulled back up");
+                }
 
                 // 告诉 WorldBox 侧该采哪一带的单位，避免全图几千个单位每帧都去取名
                 WbSnapshot.FocusTileX = (int)Math.Floor(x / BlocksPerTile);
