@@ -71,6 +71,8 @@ _projects/tools/housenbt/          # 结构生产线（Python，用 nbtlib + min
 3. 动了地物（房子/道路/耕地）就跑 `python gen.py --all` + `python install.py`，让产物和 `StructBlockTable.cs` 一起更新
 4. 主线程别超 1ms；`WbSnapshot` 里任何全图循环都必须走脏格子
 5. 不留调试开关、一次性日志、临时文件
+6. 改动按主题**本地提交**（一个主题一个 commit，信息写「做了什么 + 为什么」）；
+   **不要主动 push、不要主动发 release**，等明确要求再推
 
 ## 再细一层
 
