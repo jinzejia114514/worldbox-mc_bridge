@@ -287,11 +287,16 @@ namespace WbMcBridge
             int biomeId = WbBiome.McId(biome, block);
             block = WbBiome.Surface(biome, block);
 
+            // 水：区块包体是「湖底 + 一层石头 + 水柱到海平面」，LOD 一列只有一个盒子，
+            // 所以把盒子顶部抬到水面 —— 否则远海会比原版水面低十几格，接缝处一个台阶。
+            int topY = liquid ? Math.Max(surfaceY, McChunkBody.SeaLevel) : surfaceY;
+
             point.Id = (MaterialOf(block, kind) * BiomeCount) + BiomeSlot(biomeId);
             point.Height = Thickness;
-            // 数据点顶部 = 地表方块 y：relMinY + height = 地表 y（PROTOCOL-DH §6），
-            // 盒子从地表往下铺 Thickness 格
-            point.RelMinY = (surfaceY - Thickness) - DhLodEncoder.WorldMinY;
+            // 数据点顶部 = 地表方块 y（水面就取海平面）：relMinY + height = 顶部 y（PROTOCOL-DH §6），
+            // 盒子从顶部往下铺 Thickness 格
+            point.RelMinY = (topY - Thickness) - DhLodEncoder.WorldMinY;
+
             point.SkyLight = 15;                     // 远景当露天处理，免得远处一片黑
             point.BlockLight = 0;
             return true;
