@@ -94,6 +94,38 @@ worldfall/                 # WorldFall 模型解包与体素化（目前没接�
 - 尺寸上限在 `check.py` 的 `CLASS_LIMITS`：房子按 WorldBox 地块大小定（hut 9 / small 10 / mid 12 / large 14 / hall 18），
   附属建筑 `prop` 是 16×20
 
+## 群系对照
+
+WorldBox 的群系（`t.Type.biome_id`，形如 `biome_grass`）到 MC 的映射全在 **`Code/Mc/WbBiome.cs`**，
+分四段：
+
+| 位置 | 作用 |
+|---|---|
+| `WbBiome.Mc`（`:23`） | MC 群系注册表 id 常量（Plains / Meadow / CherryGrove / DeepDark …） |
+| `LookupMc()`（`:56`~`:96`） | `biome_xxx` → MC 群系，按温带 / 干旱 / 湿热 / 寒冷 / 特殊 / 生物污染分组 |
+| `McId()`（`:109`） | 查上表；查不到按地表方块 `ByBlock()` 兜底；再不行给 Plains |
+| `ByBlock()`（`:124`） | 没有群系标记时按方块材质给群系：水→ocean、冰→frozen_ocean、雪→snowy_plains、岩浆→basalt_deltas、沙/黏土→beach、岩石→stony_peaks、其余→plains |
+| `Surface()`（`:148`） | **群系 → 地表方块**：permafrost/celestial→雪、desert→沙、rocklands→石、wasteland/tumor/pumpkin→粗土、infernal→下界岩、corrupted/paradox→深板岩、singularity→黑石、crystal/candy→方解石、cybertile→平滑玄武岩、mushroom/enchanted/biomass→苔藓 |
+
+上下游：
+
+- 采集端：`WbSnapshot.BiomeOf()`（`WbFrame.cs:384`）读 `t.Type.biome_id`（先 top 再 main），
+  `BiomeIndex()` 压成 1 字节下标，`frame.biomes` 是名字表
+- 服务端：`McChunkBody.BuildSections`（`McChunkBody.cs:862-869`）每列算 `McId()` 写群系容器，
+  再用 `Surface()` 改地表方块
+- 花草品种：`Code/Mc/Props/PlantTable.cs` 也按群系挑
+- 离线自检：`_projects/tools/biomecheck/`
+
+两条硬约定：
+
+- **地表方块的主来源不是群系**，是 `WbSnapshot.Material()` → `McChunkBody.BlockFor()`
+  （草 / 沙 / 石 / 土径 / 耕地…）。群系只负责「特殊群系把草换成别的」
+- `Surface()` 只允许改**本来是草**的格子（函数第一行就把非草的材质原样返回），
+  所以沙地、岩石、雪、冰、水、岩浆、道路永远不会被群系写成泥土；
+  **没有群系标记的裸地方块铺泥土**
+
+加一个新群系：`Mc` 加 id → `LookupMc` 加 case →（可选）`Surface` 加地表覆盖 → 跑 `biomecheck`
+
 ## 改代码时
 
 1. 改完 `.cs` 先删 `NML/CompiledMods/<UID>.dll` 和同名 `.pdb`，不然 NML 用旧 DLL，测到的是上一版
