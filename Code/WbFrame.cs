@@ -26,7 +26,11 @@ public class WbFrame
     /// <summary>地形类型名表；tiles 里存的是这里的下标</summary>
     public List<string> kinds = new List<string>();
 
-    /// <summary>w*h 字节：类型下标（索引 = y*w + x）</summary>
+    /// <summary>
+    /// w*h 字节：类型下标。**行号按 MC 的方向存**：索引 = (h-1-y)*w + x，
+    /// 也就是行 0 = MC 的 z=0（北）。世界盒子的 tile y 朝屏幕上方（北），
+    /// MC 的 +z 朝南，两边差一个翻转，在采集时翻一次，后面 MC 侧全部按 z 直接用。
+    /// </summary>
     public byte[] tilesBytes;
 
     /// <summary>w*h 字节：WorldBox 原始 Height（开图后不再变化）</summary>
@@ -600,14 +604,25 @@ public static class WbSnapshot
 
     private static void UpdateCell(MapBox world, int x, int y)
     {
-        WriteCell(y * _w + x, world.GetTileSimple(x, y));
+        // 行号翻转：世界盒子的 tile y 朝上（北），MC 的 z 朝下（南），见 FrameRow
+        WriteCell(FrameRow(y) * _w + x, world.GetTileSimple(x, y));
+    }
+
+    /// <summary>
+    /// 世界盒子 tile y → 帧行号（= MC 的 z 行）。
+    /// 世界盒子的 tile y 越大越靠屏幕上方（北，`WorldTile.posV = (x, y)`，Unity y 朝上），
+    /// 而 MC 的 +z 是南（俯视朝下），所以这里必须翻一次；不翻整张地图就上下镜像了。
+    /// </summary>
+    public static int FrameRow(int tileY)
+    {
+        return _h - 1 - tileY;
     }
 
     private static void ScanAll(MapBox world, int w, int h)
     {
         for (int y = 0; y < h; y++)
         {
-            int row = y * w;
+            int row = FrameRow(y) * w;
             for (int x = 0; x < w; x++)
             {
                 WriteCell(row + x, world.GetTileSimple(x, y));
@@ -624,7 +639,7 @@ public static class WbSnapshot
         int fixedCount = 0;
         for (int y = 0; y < h; y++)
         {
-            int row = y * w;
+            int row = FrameRow(y) * w;
             for (int x = 0; x < w; x++)
             {
                 int i = row + x;

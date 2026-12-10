@@ -24,6 +24,16 @@ public sealed class McEntitySync
 
     private int _nextId = 1_000_000;
 
+    /// <summary>
+    /// 世界盒子 tile y → MC 方块 z。
+    /// 世界盒子的 tile y 越大越靠屏幕上方（北，`WorldTile.posV` 用的是 Unity 朝上的 y），
+    /// MC 的 +z 是南，所以这里要翻一次：y=0（最南一行的格子）落在 MC 最后一行。
+    /// </summary>
+    private static double BlockZFromTileY(double tileY, int mapH, int blocksPerTile)
+    {
+        return (mapH - tileY) * blocksPerTile;
+    }
+
     public int Count { get { return _byUnit.Count; } }
 
     /// <summary>清空（换图/退出时把已生成的生物都去掉）</summary>
@@ -73,7 +83,7 @@ public sealed class McEntitySync
             }
 
             double bx = a.x * blocksPerTile;
-            double bz = a.y * blocksPerTile;
+            double bz = BlockZFromTileY(a.y, mapH, blocksPerTile);
             double dx = bx - px;
             double dz = bz - pz;
             if (dx * dx + dz * dz > r2)
@@ -133,7 +143,7 @@ public sealed class McEntitySync
             WbActor a = toSpawn[i];
             int eid = _nextId++;
             double bx = a.x * blocksPerTile + 0.0;
-            double bz = a.y * blocksPerTile + 0.0;
+            double bz = BlockZFromTileY(a.y, mapH, blocksPerTile);
             double by = GroundY(yGrid, mapW, mapH, bx, bz, blocksPerTile);
 
             byte[] add = McEntityBody.AddEntity(eid, GuidFor(a.id), McEntityBody.EntityTypeRabbit,
@@ -157,7 +167,7 @@ public sealed class McEntitySync
                 continue;
             }
             double bx = a.x * blocksPerTile;
-            double bz = a.y * blocksPerTile;
+            double bz = BlockZFromTileY(a.y, mapH, blocksPerTile);
             double by = GroundY(yGrid, mapW, mapH, bx, bz, blocksPerTile);
             byte[] tp = McEntityBody.Teleport(sp.EntityId, bx, by, bz, 0f, 0f);
             McWire.Send(s, McWire.Frame(McEntityBody.PlayTeleportEntity, b => b.Write(tp, 0, tp.Length)));

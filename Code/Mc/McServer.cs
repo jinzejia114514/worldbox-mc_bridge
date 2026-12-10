@@ -345,7 +345,8 @@ public sealed class McServer
         int spawnTileX, spawnTileZ;
         FindSpawn(sess, out spawnTileX, out spawnTileZ);
         int spawnBx = spawnTileX * BlocksPerTile + BlocksPerTile / 2;
-        int spawnBz = spawnTileZ * BlocksPerTile + BlocksPerTile / 2;
+        // 帧行号已经翻成 MC 方向，所以 tile y → MC z 也要翻（见 WbSnapshot.FrameRow）
+        int spawnBz = (sess.MapH - 1 - spawnTileZ) * BlocksPerTile + BlocksPerTile / 2;
         int spawnY = McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, spawnBx, spawnBz, BlocksPerTile) + 1;
 
         sess.CenterCx = FloorDiv(spawnBx, 16);
@@ -532,9 +533,11 @@ public sealed class McServer
                         + " (ground " + groundY + "), pulled back up");
                 }
 
-                // 告诉 WorldBox 侧该采哪一带的单位，避免全图几千个单位每帧都去取名
+                // 告诉 WorldBox 侧该采哪一带的单位，避免全图几千个单位每帧都去取名。
+                // 注意缩放：帧是 MC 方向（行 = z），而 WorldBox 的 tile y 跟它反向，
+                // 所以这里把 z 翻回去，否则化身在地图上会上下颠倒。
                 WbSnapshot.FocusTileX = (int)Math.Floor(x / BlocksPerTile);
-                WbSnapshot.FocusTileZ = (int)Math.Floor(z / BlocksPerTile);
+                WbSnapshot.FocusTileZ = sess.MapH - 1 - (int)Math.Floor(z / BlocksPerTile);
                 // 在 WorldBox 的地图上把玩家显示成自定义生物（McPlayerAsset）
                 WbMcBridge.McPlayerActor.Set(sess.SelfId, sess.Name,
                     WbSnapshot.FocusTileX, WbSnapshot.FocusTileZ, true);

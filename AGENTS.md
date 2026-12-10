@@ -80,6 +80,10 @@ worldfall/                 # WorldFall 模型解包与体素化（目前没接�
 几条硬约定：
 
 - 一个 WorldBox 建筑**只砌一栋**：地块（`BuildingFundament`，3×3 ~ 7×7 格）里只有 `current_tile` 出编号
+- **坐标朝向**：世界盒子的 tile y 越**大**越靠屏幕上方（北，`WorldTile.posV` 用的是 Unity 朝上的 y），
+  MC 的 +z 是南。帧里统一按 MC 方向存（`WbSnapshot.FrameRow` = `h-1-y`，行号 = MC 的 z），
+  反向换算（出生点、`FocusTileZ`、单位方块位置）也要翻。少翻一次，整张地图就上下镜像 ——
+  「往左走、世界盒子里看着像往右」
 - 房子的正常版和废墟版**同占地同墙位**（废墟是 `edit.derive_ruin` 从同一份蓝图派生的）
 - 导入的房屋按门朝向自动旋转；旋转**只改 `facing`**，`shape`/`hinge` 是相对朝向定义的，不能动
 - 耕地是**地形叠加层**（`TileType.farm_field`），必须看 `t.Type`（`top_type ?? main_type`）
