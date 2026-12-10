@@ -99,6 +99,17 @@ worldfall/                 # WorldFall 模型解包与体素化（目前没接�
 5. 不留调试开关、一次性日志、临时文件
 6. 改动按主题**本地提交**（一个主题一个 commit，信息写「做了什么 + 为什么」）；
    **不要主动 push、不要主动发 release**，等明确要求再推
+7. 发版打包（只有明确要求发版时才做）：
+   1. `mod.json` 版本号 +1
+   2. `wbmod-check`、`wbmc-dist -c Release` 都要 0 错误
+   3. 包结构和大包路径照旧：`_projects/dist-package/WorldBoxMcBridge/` 里放
+      `mod.json` / `icon.png` / `LICENSE` / `KANAZAWA_WORLDBOX_MCBRIDGE.dll`+`.pdb` /
+      `GameResources/` / `Resources/`（含 `structures/*.nbt`），压缩成
+      `dist/KANAZAWA_WorldBoxMcBridge_<版本>.zip`，zip 内根目录是 `WorldBoxMcBridge/`
+   4. **打包目录那份 `mod.json` 必须补 `"modType": 1`**（编译版标记）。
+      开发目录是源码模式，没有这一项；直接照抄会让 NML 认不出编译包，0.4.1 首次发版就漏了这个
+   5. release 用仓库里存的 GitHub token（`git credential fill` 能取到）走 REST API 建，
+      资源名 `KANAZAWA_WorldBoxMcBridge_<版本>.zip`，发完把包下回来验一遍 zip 内容和 `modType`
 
 ## 再细一层
 
