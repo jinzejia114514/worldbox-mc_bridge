@@ -16,6 +16,7 @@ mod.json.close
 
 # ---- 只在本地留着的笔记 ----
 /INTERNALS.md
+/未来.md
 
 # ---- 编辑器 / 系统 ----
 .vs/
