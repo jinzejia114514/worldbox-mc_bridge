@@ -54,7 +54,7 @@ S→C  LevelInitMessage          { string dimension, string serverKey, string le
 C→S  SessionConfigMessage      { 客户端自己的 12 个值 }        // 服务端可忽略
 S→C  SessionConfigMessage      { 服务端定下的 12 个值 }        // 发了这个客户端才进 FULL
 C→S  FullDataSourceRequestMessage { string levelName, long sectionPos, optional long clientTimestamp }
-S→C  FullDataSplitMessage × N   { int bufferId, bytes slice(≤1_048_000), bool isFirst }
+S→C  FullDataSplitMessage × N   { int bufferId, int len, bytes slice(≤1_048_000), bool isFirst }
 S→C  FullDataSourceResponseMessage { int futureId, optional payload{ int dtoBufferId, int beaconCount=0 } }
 ```
 
@@ -63,6 +63,12 @@ S→C  FullDataSourceResponseMessage { int futureId, optional payload{ int dtoBu
 - 数据体**不在** response 里，走 `FullDataSplitMessage` 分片；客户端按 `bufferId` 拼，
   收到 response 时才解码。所以顺序必须是「先所有分片（第一片 `isFirst=true`），再 response」。
 - 单条 MC 包 ≤ 1 MiB，DH 自己按 `FULL_DATA_SPLIT_SIZE_IN_BYTES = 1_048_000` 切。
+- **分片前面有一个 `int` 长度**，不是裸字节数组：`FullDataSplitMessage.encode` 是
+  `writeInt(bufferId)`、`writeInt(buffer.writerIndex())`、`writeBytes(buffer)`、`writeBoolean(isFirst)`，
+  decode 先 `readInt()` 再 `readSlice(len)`。少了这 4 字节，客户端会把分片头当成长度，
+  整条消息错位（`Buffer has not been fully read` → 协议错误）。
+- 头部固定 `short 协议号 + short 消息 id`；`AbstractTrackableMessage`（5~8）的 `futureId`
+  在线上是 **int**（`encode` 里 `writeInt((int) futureId)`），不是 long。
 
 字符串一律 `ushort 长度 + UTF-8`（`INetworkObject.writeString`），**不是** MC 的 VarInt 字符串。
 
@@ -179,9 +185,10 @@ count × { ushort len; bytes `"<群系>_DH-BSW_<方块状态>"` }   // Java writ
 
 ## 11. 出错怎么优雅地拒绝
 
-对某个请求不能给数据时，回 `ExceptionMessage`（id 6，`int futureId` + 异常编码），
+对某个请求不能给数据时，回 `ExceptionMessage`（id 6，`int futureId` + **`int` 异常下标** + string 消息），
 白名单异常只有 `RateLimitedException` / `RequestOutOfRangeException` / `RequestRejectedException` /
-`SectionRequiresSplittingException`。**不要**回垃圾字节：解码异常会让客户端关掉整条 DH 会话，
+`SectionRequiresSplittingException`（`EXCEPTION_LIST` 的下标 0~3 就是上面这个顺序；
+`encodeInternal` 用 `writeInt` 写下标，不是字节）。**不要**回垃圾字节：解码异常会让客户端关掉整条 DH 会话，
 之后这条连接所有 DH 报文都被忽略，直到重连。
 
 ## 12. 客户端侧的两个额外事实

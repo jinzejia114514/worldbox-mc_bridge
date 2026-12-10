@@ -212,12 +212,20 @@ namespace WbMcBridge
             });
         }
 
-        /// <summary>FullDataSplitMessage：bufferId + 分片 + 是否首片。</summary>
+        /// <summary>
+        /// FullDataSplitMessage：bufferId + **int 载荷长度** + 分片 + 是否首片。
+        ///
+        /// 长度前缀不能省：`FullDataSplitMessage.encode` 是
+        /// `writeInt(bufferId); writeInt(buffer.writerIndex()); writeBytes(buffer); writeBoolean(isFirst)`，
+        /// 对应的 decode 先 readInt 再 readSlice(len)。少了这 4 个字节，客户端会把分片头当成
+        /// 长度，整条消息错位（Buffer has not been fully read → 协议错误）。
+        /// </summary>
         public static byte[] Split(int bufferId, byte[] slice, int offset, int length, bool isFirst)
         {
             return Frame(MsgFullDataSplit, s =>
             {
                 WriteInt(s, bufferId);
+                WriteInt(s, length);          // 载荷长度（FullDataSplitMessage.encode 第二个 int）
                 s.Write(slice, offset, length);
                 WriteBool(s, isFirst);
             });
@@ -239,7 +247,10 @@ namespace WbMcBridge
         }
 
         /// <summary>
-        /// ExceptionMessage：futureId + 异常。EXCEPTION_LIST 里只有 4 种，按下标编码：
+        /// ExceptionMessage：futureId + 异常下标 + 消息。
+        /// 下标是 **int**（`ExceptionMessage.encodeInternal` 先 `writeInt(EXCEPTION_LIST.indexOf(...))`
+        /// 再 `writeString(getMessage())`），不是字节。
+        /// EXCEPTION_LIST 的顺序（静态初始化 Arrays.asList）：
         /// 0 = RateLimitedException, 1 = RequestOutOfRangeException,
         /// 2 = RequestRejectedException, 3 = SectionRequiresSplittingException。
         /// </summary>
@@ -248,7 +259,7 @@ namespace WbMcBridge
             return Frame(MsgException, s =>
             {
                 WriteInt(s, futureId);
-                s.WriteByte((byte)exceptionIndex);
+                WriteInt(s, exceptionIndex);
                 WriteString(s, message ?? string.Empty);
             });
         }
