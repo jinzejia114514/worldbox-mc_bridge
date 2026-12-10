@@ -153,7 +153,10 @@ public static class WbBiome
         }
         if (string.IsNullOrEmpty(wbBiome))
         {
-            return current;
+            // 没有生物群系的裸地铺泥土：草皮是「这里有群系」的标志，
+            // 无群系还长草等于凭空塞了一片草地。
+            // 走到这里 current 必然是草，沙地 / 岩石 / 雪 / 水早在上面的判断原样返回了。
+            return McChunkBody.Blocks.Dirt;
         }
         switch (wbBiome)
         {
