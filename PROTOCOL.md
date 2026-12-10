@@ -13,7 +13,8 @@
 handshake(0) → status(1) 或 login(2)
 login:  serverbound hello(0) → clientbound game_profile(2) → serverbound login_acknowledged(3)
 configuration:
-        clientbound 回放 Resources/registry_blob.bin（49164 B，11 帧，原样字节流）
+        clientbound 回放 Resources/registry_blob.bin（73384 B，12 帧，原样字节流）：
+          select_known_packs → registry_data × 9 → update_tags → finish_configuration
         serverbound finish_configuration(3)
 play:   clientbound login(43) → game_event(34, 13) → set_chunk_cache_center(84)
         → update_view_distance(85) → initialize_world_border(37)
@@ -22,6 +23,13 @@ play:   clientbound login(43) → game_event(34, 13) → set_chunk_cache_center(
         之后：keep_alive(38) 每 2~3 s；地形变化时重发区块；
               玩家跨区块时先发 set_chunk_cache_center，再推新区块
 ```
+
+**标签必须下发**：客户端的方块 / 物品 / 流体 / 实体标签全部来自配置阶段的 `update_tags`，
+不发就全是空的。原版流体渲染按 `#minecraft:lava` 挑贴图和染色（`LiquidBlockRenderer.tesselate`），
+标签为空时岩浆会被画成水；水里的浮力、梯子和藤蔓的攀爬也按标签判定，同样失效。
+装了 Fabric API 的客户端按流体对象挑贴图，所以只有原版客户端看得出来。
+blob 里的 `update_tags` 是从原版服务端抓的，重新生成用 `tools/add_vanilla_tags.py`（用法见文件头）；
+动态注册表的标签按条目下标引用，脚本只保留条目顺序和 blob 一致的注册表。
 
 **顺序是有讲究的**：客户端的区块存储是个「观察区中心 ± 半径」的窗口
 （`ClientChunkCache.Storage`，半径 = `max(2, viewDistance) + 3`），窗口外的
