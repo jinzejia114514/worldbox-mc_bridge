@@ -50,6 +50,22 @@ public sealed class McServer
     const int SbLoginAck = 3;
     const int SbFinishConfiguration = 3;
 
+    // ---- custom_payload（Distant Horizons 的插件通道 distanthorizons:msg 走这个）----
+    //
+    // 1.21.1（协议 767）的 id，按包顺序核对过（sb 的锚点：accept_teleportation=0、
+    // chunk_batch_received=8、keep_alive=24、move_player_pos=26 全都对得上）：
+    //   play sb：… cookie_response=17、**custom_payload=18**、debug_sample_subscription=19、
+    //            … keep_alive=24、move_player_pos=26、move_player_pos_rot=27、swing=54
+    //            —— 19 是 debug_sample_subscription，18 才是 custom_payload；
+    //            发错 id 客户端按「Bad packet id」直接掉线。
+    //   play cb：chunk_batch_finished=12、chunk_batch_start=13、**custom_payload=25**、
+    //            keep_alive=38、level_chunk_with_light=39（和 PROTOCOL.md 那张表一致）
+    //   configuration：sb custom_payload=2、cb custom_payload=1
+    const int PlayCustomPayload = 25;           // clientbound play
+    const int SbPlayCustomPayload = 18;         // serverbound play
+    const int ConfigCustomPayload = 1;          // clientbound configuration
+    const int SbConfigCustomPayload = 2;        // serverbound configuration
+
     // ---- serverbound play 包 id（同一张表）----
     const int SbAcceptTeleportation = 0;
     const int SbChunkBatchReceived = 8;
@@ -253,6 +269,8 @@ public sealed class McServer
         public int CenterCz;
         public readonly HashSet<long> Sent = new HashSet<long>();
         public readonly McEntitySync Entities = new McEntitySync();
+        /// <summary>这条连接的 Distant Horizons 会话（DH 客户端自己发起，所以无状态也能跑）</summary>
+        public WbMcBridge.DhSession Dh;
         public double PX;
     /// <summary>上一次「拎回地表」的时间（Environment.TickCount，毫秒），防止连续刷传</summary>
     public long LastLiftMs;
@@ -292,6 +310,13 @@ public sealed class McServer
             WbMcBridge.Main.Log("[mc] " + who + ": login acknowledged");
         }
 
+        // ---- Distant Horizons 会话 ----
+        // 客户端在 configuration 阶段就可能来握手，所以先建会话；
+        // `inPlay` 决定 DH 载荷封成 configuration 还是 play 的 custom_payload。
+        bool inPlay = false;
+        var dh = new WbMcBridge.DhSession(
+            payload => SendCustomPayload(s, inPlay ? PlayCustomPayload : ConfigCustomPayload, payload), who);
+
         // ---- configuration：原样回放预生成的注册表字节流 ----
         s.Write(_configBlob, 0, _configBlob.Length);
         s.Flush();
@@ -308,6 +333,14 @@ public sealed class McServer
             {
                 finished = true;
             }
+            else if (id == SbConfigCustomPayload)
+            {
+                byte[] dhPayload;
+                if (TryReadDhPayload(body, out dhPayload))
+                {
+                    dh.TryHandle(dhPayload);
+                }
+            }
         }
         if (!finished)
         {
@@ -317,6 +350,7 @@ public sealed class McServer
         WbMcBridge.Main.Log("[mc] " + who + ": configuration done, entering play");
 
         // ---- play ----
+        inPlay = true;
         int entityId = (int)(Connections & 0x7FFFFFFF);
         McWire.Send(s, McWire.Frame(PlayLogin, b =>
         {
@@ -324,7 +358,7 @@ public sealed class McServer
             b.Write(lb, 0, lb.Length);
         }));
 
-        var sess = new Session { S = s, Who = who, SelfId = entityId, Name = username };
+        var sess = new Session { S = s, Who = who, SelfId = entityId, Name = username, Dh = dh };
         // 世界还没加载完就先等一会儿（最多 15 秒），别直接把人踢掉
         WbFrame first = null;
         for (int i = 0; i < 150 && first == null; i++)
@@ -566,9 +600,76 @@ public sealed class McServer
             case SbMoveRot:
             case SbSwing:
                 return true;
+            case SbPlayCustomPayload:
+            {
+                // 只认 distanthorizons:msg；其它插件通道（Fabric API 的 register 之类）原样忽略，
+                // 和以前「当未知包跳过」的行为一致
+                byte[] dhPayload;
+                if (TryReadDhPayload(body, out dhPayload) && sess.Dh != null)
+                {
+                    sess.Dh.TryHandle(dhPayload);
+                }
+
+                return true;
+            }
             default:
                 return true;
         }
+    }
+
+    /// <summary>
+    /// 从 `custom_payload` 的 body 里取出（通道名 → 剩余载荷）。
+    /// 通道不是 DH 的、或者载荷为空，返回 false —— 调用方照旧当没看见。
+    /// </summary>
+    private static bool TryReadDhPayload(MemoryStream body, out byte[] payload)
+    {
+        payload = null;
+        try
+        {
+            string channel = McWire.ReadString(body);
+            if (channel != WbMcBridge.DhWire.Channel)
+            {
+                return false;
+            }
+
+            long left = body.Length - body.Position;
+            if (left <= 0 || left > int.MaxValue)
+            {
+                return false;
+            }
+
+            payload = new byte[left];
+            int read = 0;
+            while (read < payload.Length)
+            {
+                int n = body.Read(payload, read, payload.Length - read);
+                if (n <= 0)
+                {
+                    return false;
+                }
+
+                read += n;
+            }
+
+            return true;
+        }
+        catch (EndOfStreamException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 把一条 DH 载荷封成 `custom_payload` 发出去：Identifier 通道名 + 剩余字节。
+    /// 走的是该连接自己的流和现有的发送路径（McWire.Send），单包 ≤1 MiB 由 DhWire.Split 保证。
+    /// </summary>
+    private static void SendCustomPayload(NetworkStream s, int packetId, byte[] payload)
+    {
+        McWire.Send(s, McWire.Frame(packetId, b =>
+        {
+            McWire.WriteString(b, WbMcBridge.DhWire.Channel);
+            b.Write(payload, 0, payload.Length);
+        }));
     }
 
     private static double ReadDouble(Stream s)
@@ -611,6 +712,7 @@ public sealed class McServer
         sess.Biomes = frame.biomesBytes;
         sess.BiomeNames = frame.biomes != null ? frame.biomes.ToArray() : BiomeNamesEmpty;
         sess.FrameSeq = frame.seq;
+        RefreshDh(sess);
         return true;
     }
 
@@ -641,6 +743,23 @@ public sealed class McServer
             sess.BiomeNames = frame.biomes.ToArray();
         }
         sess.FrameSeq = frame.seq;
+        RefreshDh(sess);
+    }
+
+    /// <summary>
+    /// 把这一帧的只读数组交给 DH 会话（不拷贝）。
+    /// 只传 `WbFrame` 里的 `byte[]` 和本会话自己那份平滑后的 yGrid —— 采样时不碰 Unity。
+    /// </summary>
+    private static void RefreshDh(Session sess)
+    {
+        if (sess.Dh == null)
+        {
+            return;
+        }
+
+        sess.Dh.Refresh(WbMcBridge.DhLodSource.MakeView(
+            sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.Biomes, sess.BiomeNames,
+            sess.Heights, sess.YGrid, sess.FrameSeq));
     }
 
     /// <summary>从地图中心向外找最近的一块陆地格子作为出生点</summary>
