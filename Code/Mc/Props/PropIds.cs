@@ -43,17 +43,20 @@ public static class PropIds
 
     // ---- 房屋：36 起 ----
     //
-    // 帐篷：TentBase + race*2 + ruin      （8 个）
-    // 房屋：HouseBase + race*10 + cls*2 + ruin  （40 个，cls 0..4）
+    // 帐篷：TentBase + race*2 + ruin      （36..43）
+    // 房屋：HouseBase + race*10 + cls*2 + ruin  （44..83，上界见 HouseEnd）
     //
     // race: 0 人类 1 兽人 2 精灵 3 矮人
     // cls : 0 茅屋 1 小屋 2 中屋 3 大屋 4 厅
+    //
+    // **道路不在这个编号空间里**：世界盒子的道路是地形叠加层（`TileType.road`），
+    // 地表直接铺 `dirt_path`，它不是建筑、不占格子，也就不会跟房子抢地方。
 
     public const byte TentBase = 36;
     public const byte HouseBase = 44;
+    public const byte HouseEnd = 84;
 
-    // ---- 道路 / 耕地 / 零碎建筑：90 起 ----
-    public const byte Road = 90;
+    // ---- 耕地 / 零碎建筑：90 起 ----
     public const byte Farm = 91;
     public const byte Plaza = 92;
     public const byte Well = 93;

@@ -830,9 +830,8 @@ public static class McChunkBody
                     }
                 }
 
-                // 道路格：地上不长草，路也由 PropRegistry 铺（见 RoadPropBuilder）
-                bool roadTile = props != null && tx >= 0 && tz >= 0 && tx < mapW && tz < mapH
-                    && props[tz * mapW + tx] == PropIds.Road;
+                // 道路格：地表就是土径（BlockFor("road")），地上别长草
+                bool roadTile = kind != null && kind == "road";
 
                 int surfaceBlock = BlockFor(kind);
                 if (liquid)

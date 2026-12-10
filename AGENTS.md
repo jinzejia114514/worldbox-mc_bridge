@@ -36,14 +36,14 @@ Main.Update()                       McServer 主循环
   - `TreeShapes.cs` / `TreeProfile.cs` / `TreePropBuilder.cs`：树（按原版生成算法）
   - `PlantTable.cs` / `PlantProp.cs`：小花小草
   - `VolcanoProp.cs`：火山
-  - `HousePropBuilder.cs`：房子 / 帐篷 / 井 / 篝火 / 风车 / 码头 / 围栏 / 教堂 / 市场 / 矿洞 / 雕塑 / 耕地 / 道路
+  - `HousePropBuilder.cs`：房子 / 帐篷 / 井 / 篝火 / 风车 / 码头 / 围栏 / 教堂 / 市场 / 矿洞 / 雕塑 / 耕地
   - `StructStamp.cs`：把一份结构贴到世界里（对齐、只写自己那几格、斜坡补地基、水面/陆地锚点）
   - `PropCatalog.cs` / `PropIds.cs`：地物编号总表（编号 → 生成器）
   - `PropRegistry.cs` / `PropWriter.cs`：按区块遍历地物、往区块里写方块
 - `Code/Mc/Struct/`：Minecraft 结构（`.nbt`）的读取与登记
   - `StructNbt.cs`：gzip + NBT 解析（只认 size / palette / blocks）
   - `StructLibrary.cs`：按 id 从 `Resources/structures/*.nbt` 按需加载并缓存
-  - `StructCatalog.cs`：编号 ↔ 种族 / 档位 / 废墟；道路是单块纯色贴片
+  - `StructCatalog.cs`：编号 ↔ 种族 / 档位 / 废墟
   - `StructBlocks.cs` + `StructBlockTable.cs`：方块状态 → MC 全局 state id（**自动生成**）
 
 ## 结构文件（房子 / 道路 / 耕地 / 市政建筑）
@@ -56,7 +56,7 @@ Main.Update()                       McServer 主循环
 | 房子（人类五档 + 帐篷） | Repurposed Structures `villages/oak/houses/*`、`outposts/*/tent1` | LGPL-3.0 |
 | 教堂 | Repurposed Structures `villages/birch/houses/temple_4` | LGPL-3.0 |
 | 市场 / 雕塑 / 矿洞 | Moog's Voyager Structures（`stall/red_stall`、`villager_statue`、`mine_with_campsite` 裁坑口） | MIT |
-| 道路 / 耕地 / 篝火 / 风车 / 码头 / 围栏畜栏 / 井 | 自己生成（`props_build.py`、`recipes/roads.py`） | 本项目 |
+| 耕地 / 篝火 / 风车 / 码头 / 围栏畜栏 / 井 | 自己生成（`props_build.py`） | 本项目 |
 
 **不允许**用 CC-BY-NC-ND / CC-BY-NC-SA 的件（CTOV、Towns and Towers 就是）：ND 禁止分发改编物，
 SA 与本项目的 GPL-3 互斥。现在的组合是 LGPL-3 + MIT，都能随 GPL-3 一起发。
@@ -82,7 +82,10 @@ worldfall/                 # WorldFall 模型解包与体素化（目前没接�
 - 一个 WorldBox 建筑**只砌一栋**：地块（`BuildingFundament`，3×3 ~ 7×7 格）里只有 `current_tile` 出编号
 - 房子的正常版和废墟版**同占地同墙位**（废墟是 `edit.derive_ruin` 从同一份蓝图派生的）
 - 导入的房屋按门朝向自动旋转；旋转**只改 `facing`**，`shape`/`hinge` 是相对朝向定义的，不能动
-- 道路和耕地都是**地形叠加层**（`TileType.road` / `farm_field`），必须看 `t.Type`（`top_type ?? main_type`）
+- 耕地是**地形叠加层**（`TileType.farm_field`），必须看 `t.Type`（`top_type ?? main_type`）
+- 道路**不进地物编号空间**：它也是地形叠加层（`TileType.road`），地表直接铺 `dirt_path`
+  （`Material` → `McChunkBody.BlockFor("road")`）。道路一旦占编号就跟房子抢同一层格子，
+  房子会算不出空地、整栋不砌 —— 这就是「路把房子顶没」
 - `StructBlockTable.cs` 是生成物，加了新结构一定要重跑 `python emit_table.py`，否则新方块在游戏里会变空气
 - 尺寸上限在 `check.py` 的 `CLASS_LIMITS`：房子按 WorldBox 地块大小定（hut 9 / small 10 / mid 12 / large 14 / hall 18），
   附属建筑 `prop` 是 16×20

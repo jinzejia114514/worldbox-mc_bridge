@@ -300,7 +300,9 @@ public static class WbSnapshot
     /// 但树、浆果丛、小花小草、房子、麦田都是建筑，**必须先看 building_type**：
     /// 只按 id 子串判断的话，一株小草会被当成整棵树。
     ///
-    /// 道路没有建筑，是格子自身的 `road` 标记，所以这里最后兜一层。
+    /// 道路不在这里：它是地形叠加层，地表方块由 <see cref="Material"/> 铺成 `dirt_path`。
+    /// 早先给道路发过地物编号，结果它跟房子抢同一层格子 —— 一格 4×4 的贴片压下来，
+    /// 房子算不出空地，整栋不砌，看着就像「路把房子顶没了」。
     /// </summary>
     public static byte PropCode(WorldTile t)
     {
@@ -326,21 +328,11 @@ public static class WbSnapshot
                 WbAccess.BuildingRuin(b),
                 WbAccess.WheatLevel(b));
         }
-        // 道路和耕地一样，是**地形叠加层**（TopTileLibrary 里 id="road"、road=true），
-        // 不在 main_type 上。所以这里统一看 t.Type（= top_type ?? main_type）。
-        TileTypeBase ground = t.main_type != null ? t.main_type : t.Type;
-        TileTypeBase render = t.Type;
-        if (ground != null && ground.road)
-        {
-            return PropIds.Road;
-        }
-        if (render != null && render.road)
-        {
-            return PropIds.Road;
-        }
         // 「field」是 WorldBox 的耕地地形（TopTileLibrary 里 id="field"、farm_field=true）：
         // 城市翻好地、还没种东西时就是这种格子 —— 这里必须铺空耕地，
         // 只靠麦田建筑的成长等级是不够的（没建筑时根本没人给编号）。
+        // 它在**叠加层**上，不在 main_type，所以要读 t.Type（= top_type ?? main_type）。
+        TileTypeBase render = t.Type;
         if (render != null && render.farm_field)
         {
             return PropIds.FarmEmpty;

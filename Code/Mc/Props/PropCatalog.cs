@@ -238,7 +238,6 @@ public static class PropCatalog
             _byCode[(byte)(PropIds.TentBase + race * 2)] = new Entry(new TentPropBuilder());
             _byCode[(byte)(PropIds.TentBase + race * 2 + 1)] = new Entry(new TentPropBuilder());
         }
-        _byCode[PropIds.Road] = new Entry(new RoadPropBuilder());
         _byCode[PropIds.Farm] = new Entry(new FarmPropBuilder("prop_farm_norm"));
         _byCode[PropIds.FarmEmpty] = new Entry(new FarmPropBuilder("prop_farm_empty_norm"));
         _byCode[PropIds.Plaza] = new Entry(new PlacePropBuilder("prop_plaza_norm"));

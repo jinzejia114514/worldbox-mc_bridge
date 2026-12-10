@@ -121,34 +121,3 @@ internal sealed class FarmPropBuilder : IPropBuilder
         StructStamp.Centered(w, c, def, false, false, true);
     }
 }
-
-/// <summary>道路：按四邻是不是道路挑直/拐/丁/十字/端头贴片，边对边无缝</summary>
-internal sealed class RoadPropBuilder : IPropBuilder
-{
-    public void Build(PropWriter w, PropContext c)
-    {
-        int mask = 0;
-        if (c.NeighbourIs(0, -1, PropIds.Road))
-        {
-            mask |= 1;      // 北
-        }
-        if (c.NeighbourIs(0, 1, PropIds.Road))
-        {
-            mask |= 2;      // 南
-        }
-        if (c.NeighbourIs(-1, 0, PropIds.Road))
-        {
-            mask |= 4;      // 西
-        }
-        if (c.NeighbourIs(1, 0, PropIds.Road))
-        {
-            mask |= 8;      // 东
-        }
-        StructDef def = StructLibrary.Get(StructCatalog.RoadId(mask));
-        if (def == null)
-        {
-            return;
-        }
-        StructStamp.Centered(w, c, def, false, false, true);
-    }
-}

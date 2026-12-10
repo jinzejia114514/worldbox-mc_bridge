@@ -132,18 +132,6 @@ internal static class StructCatalog
 
     public static bool IsHouse(byte code)
     {
-        return code >= PropIds.HouseBase && code < PropIds.Road;
-    }
-
-    /// <summary>
-    /// 道路贴片：一块纯色 4×4（`dirt_path`）。
-    ///
-    /// 早先按四邻掩码挑「直/拐/丁/十字/端头」，但 mod 侧不能在运行时旋转贴片 ——
-    /// 东西向的路拿到南北向的件就成了一列列竖条纹。纯色没有朝向，四个方向接起来都对，
-    /// 掩码也就不需要了（参数留着，将来若要做带花纹的路面再用）。
-    /// </summary>
-    public static string RoadId(int mask)
-    {
-        return "prop_road_norm";
+        return code >= PropIds.HouseBase && code < PropIds.HouseEnd;
     }
 }
