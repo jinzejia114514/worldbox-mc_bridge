@@ -252,6 +252,7 @@ public static class PropCatalog
         _byCode[PropIds.Market] = new Entry(new PlacePropBuilder("prop_market_norm"));
         _byCode[PropIds.Mine] = new Entry(new PlacePropBuilder("prop_mine_norm"));
         _byCode[PropIds.Statue] = new Entry(new PlacePropBuilder("prop_statue_norm"));
+        _byCode[PropIds.Tower] = new Entry(new PlacePropBuilder("prop_tower_norm"));
     }
 
     /// <summary>WorldBox 资产 id → 地物编号（精确表）</summary>
@@ -447,6 +448,11 @@ public static class PropCatalog
         if (id.IndexOf("statue", StringComparison.Ordinal) >= 0)
         {
             return PropIds.Statue;
+        }
+        // watch_tower_human / _orc / _elf / _dwarf 都是同一座塔，不分种族
+        if (id.IndexOf("watch_tower", StringComparison.Ordinal) >= 0)
+        {
+            return PropIds.Tower;
         }
         return PropIds.None;
     }

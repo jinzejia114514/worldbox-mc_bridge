@@ -4,7 +4,7 @@
 /// 由 `_projects/tools/housenbt/emit_table.py` 生成：把 mod 里所有 `.nbt` 用到的
 /// 方块状态（名字 + 属性）映射到 MC 1.21.1 的全局 state id。**不要手改。**
 ///
-/// 共 329 个状态，来自 61 个结构文件。重新生成：
+/// 共 334 个状态，来自 62 个结构文件。重新生成：
 ///     python emit_table.py
 /// </summary>
 internal static class StructBlockTable
@@ -137,6 +137,7 @@ internal static class StructBlockTable
         "jungle_leaves|distance=1,persistent=true,waterlogged=false",
         "jungle_leaves|distance=7,persistent=true,waterlogged=false",
         "ladder|facing=north,waterlogged=false",
+        "ladder|facing=south,waterlogged=false",
         "ladder|facing=west,waterlogged=false",
         "lantern|hanging=false,waterlogged=false",
         "lantern|hanging=true,waterlogged=false",
@@ -265,6 +266,7 @@ internal static class StructBlockTable
         "spruce_door|facing=south,half=upper,hinge=left,open=false,powered=false",
         "spruce_door|facing=south,half=upper,hinge=left,open=true,powered=false",
         "spruce_door|facing=south,half=upper,hinge=right,open=false,powered=false",
+        "spruce_fence|east=false,north=false,south=false,waterlogged=false,west=false",
         "spruce_fence|east=false,north=true,south=false,waterlogged=false,west=true",
         "spruce_fence|east=true,north=false,south=false,waterlogged=false,west=false",
         "spruce_fence|east=true,north=false,south=false,waterlogged=false,west=true",
@@ -273,8 +275,11 @@ internal static class StructBlockTable
         "spruce_fence|east=true,north=true,south=false,waterlogged=false,west=false",
         "spruce_fence|east=true,north=true,south=false,waterlogged=false,west=true",
         "spruce_fence|east=true,north=true,south=true,waterlogged=false,west=false",
+        "spruce_log|axis=y",
         "spruce_log|axis=z",
+        "spruce_planks",
         "spruce_pressure_plate|powered=false",
+        "spruce_slab|type=bottom,waterlogged=false",
         "spruce_slab|type=double,waterlogged=false",
         "spruce_stairs|facing=south,half=bottom,shape=straight,waterlogged=false",
         "spruce_stairs|facing=south,half=top,shape=straight,waterlogged=false",
@@ -470,6 +475,7 @@ internal static class StructBlockTable
         322,
         346,
         4655,
+        4657,
         4659,
         18506,
         18504,
@@ -598,6 +604,7 @@ internal static class StructBlockTable
         11841,
         11839,
         11845,
+        11597,
         11588,
         11581,
         11580,
@@ -606,8 +613,11 @@ internal static class StructBlockTable
         11573,
         11572,
         11569,
+        134,
         135,
+        16,
         5719,
+        11171,
         11173,
         7697,
         7687,

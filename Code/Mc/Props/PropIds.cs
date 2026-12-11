@@ -69,4 +69,5 @@ public static class PropIds
     public const byte Market = 100;     // 市场
     public const byte Mine = 101;       // 矿洞
     public const byte Statue = 102;     // 雕塑 / 纪念碑
+    public const byte Tower = 103;      // 哨塔
 }
