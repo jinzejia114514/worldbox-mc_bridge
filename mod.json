@@ -1,7 +1,7 @@
 {
   "name": "WorldBox MC Bridge",
   "author": "kanazawa",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "把当前 WorldBox 世界以 Minecraft 1.21.1 协议（767）实时暴露为本地服务器，可在 Minecraft 里进入 WorldBox 的世界。",
   "iconPath": "icon.png",
   "GUID": "yg.worldbox.mcbridge",
