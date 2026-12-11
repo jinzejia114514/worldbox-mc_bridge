@@ -51,6 +51,13 @@ public class WbFrame
     public List<WbActor> actors = new List<WbActor>();
     public List<WbKingdom> kingdoms = new List<WbKingdom>();
 
+    /// <summary>
+    /// 这一帧采到的单位事件（受击 / 死亡）。MC 侧拿它播受伤和死亡动画，
+    /// 所以**不是**只为玩家攻击准备的：WorldBox 里单位互相打、被雷劈、饿死，
+    /// 只要血量掉了或者人没了，都会进这里。
+    /// </summary>
+    public List<WbEvent> events = new List<WbEvent>();
+
     /// <summary>base64 形式（只在需要走 JSON 的旧路径时才有值）</summary>
     public string tiles;
     public string heights;
@@ -69,6 +76,16 @@ public class WbActor
     public string name;
     public string job;
     public bool alive;
+}
+
+/// <summary>单位事件（受击 / 死亡），见 <see cref="WbFrame.events"/></summary>
+public class WbEvent
+{
+    /// <summary>单位 id（`ActorData.id`）</summary>
+    public long id;
+
+    /// <summary>1 = 掉了血（受击），2 = 人没了（死亡）</summary>
+    public byte kind;
 }
 
 public class WbKingdom
@@ -121,6 +138,12 @@ public static class WbSnapshot
     private static float _nextActorAt;
     private static List<WbActor> _lastActors = _noActors;
     private static List<WbKingdom> _lastKingdoms = _noKingdoms;
+
+    // 受击/死亡检测用的上一帧快照（只在主线程读写）
+    private static readonly Dictionary<long, int> _prevHp = new Dictionary<long, int>();
+    private static readonly Dictionary<long, float> _prevX = new Dictionary<long, float>();
+    private static readonly Dictionary<long, float> _prevY = new Dictionary<long, float>();
+    private static readonly HashSet<long> _seen = new HashSet<long>();
 
     /// <summary>最近一次采集到的单位/国家（地形没变时也要能拿到最新的）</summary>
     public static List<WbActor> LastActors { get { return _lastActors; } }
@@ -686,10 +709,10 @@ public static class WbSnapshot
         var kingdomUnits = new Dictionary<int, int>();
 
         var units = world.units != null ? world.units.getSimpleList() : null;
+        bool filter = FocusTileX >= 0 && FocusTileZ >= 0;
+        int r = Math.Max(8, FocusRadiusTiles);
         if (units != null)
         {
-            bool filter = FocusTileX >= 0 && FocusTileZ >= 0;
-            int r = Math.Max(8, FocusRadiusTiles);
             foreach (Actor actor in units)
             {
                 ActorData ad = WbAccess.Data(actor);
@@ -747,6 +770,17 @@ public static class WbSnapshot
                 }
                 frame.actors.Add(dto);
 
+                // 掉血了就是受击：比上一帧的血量低
+                _seen.Add(ad.id);
+                int prevHp;
+                if (_prevHp.TryGetValue(ad.id, out prevHp) && dto.hp < prevHp)
+                {
+                    frame.events.Add(new WbEvent { id = ad.id, kind = 1 });
+                }
+                _prevHp[ad.id] = dto.hp;
+                _prevX[ad.id] = ax;
+                _prevY[ad.id] = ay;
+
                 if (kingdomId != 0 && actor.kingdom != null)
                 {
                     kingdomsSeen[kingdomId] = actor.kingdom;
@@ -756,6 +790,37 @@ public static class WbSnapshot
                 }
             }
         }
+
+        // 人没了：上一帧还在、这一帧没见到。
+        // 但要排除「只是走出采集半径」的情况 —— 上一帧位置贴着采样边缘的，算离开视野，不报死亡。
+        {
+            var gone = new List<long>();
+            foreach (var kv in _prevHp)
+            {
+                if (_seen.Contains(kv.Key))
+                {
+                    continue;
+                }
+                gone.Add(kv.Key);
+                if (filter && _prevX.ContainsKey(kv.Key))
+                {
+                    float px = _prevX[kv.Key];
+                    float py = _prevY[kv.Key];
+                    if (Math.Abs(px - FocusTileX) > r - 1 || Math.Abs(py - FocusTileZ) > r - 1)
+                    {
+                        continue;       // 贴边的：当它走出了视野
+                    }
+                }
+                frame.events.Add(new WbEvent { id = kv.Key, kind = 2 });
+            }
+            for (int i = 0; i < gone.Count; i++)
+            {
+                _prevHp.Remove(gone[i]);
+                _prevX.Remove(gone[i]);
+                _prevY.Remove(gone[i]);
+            }
+        }
+        _seen.Clear();
 
         foreach (var kv in kingdomsSeen)
         {

@@ -31,7 +31,13 @@ public sealed class McEntitySync
         public double SampleY;
         public double SampleZ;
         public bool HasSample;
+
+        /// <summary>死亡动画放完之前先别删实体（Environment.TickCount 时间点，0 = 没在死）</summary>
+        public long DyingUntil;
     }
+
+    /// <summary>死亡动画在客户端留多久（毫秒）。原版死亡姿态 20 tick ≈ 1 秒</summary>
+    private const int DyingMs = 1000;
 
     /// <summary>
     /// 位置平滑系数：每 tick 朝采样点走掉差距的百分之多少。
@@ -143,10 +149,16 @@ public sealed class McEntitySync
 
         // 消失的：死亡 / 走远 / 从帧里掉了
         List<int> removed = null;
+        long nowMs = Environment.TickCount;
         foreach (var kv in _byUnit)
         {
             if (!alive.Contains(kv.Key))
             {
+                // 正在播死亡动画：等它演完再删
+                if (kv.Value.DyingUntil > nowMs)
+                {
+                    continue;
+                }
                 if (removed == null) removed = new List<int>();
                 removed.Add(kv.Value.EntityId);
             }
@@ -328,6 +340,46 @@ public sealed class McEntitySync
                 McWire.Send(s, McWire.Frame(McEntityBody.PlayRotateHead, b => b.Write(hd, 0, hd.Length)));
             }
         }
+
+        // 受击 / 死亡：不是只为玩家攻击准备的 —— WorldBox 里单位互相打、被雷劈、
+        // 饿死都会让血量掉或者人消失，这些都从帧里的 events 来。
+        if (frame.events != null && frame.events.Count > 0)
+        {
+            for (int i = 0; i < frame.events.Count; i++)
+            {
+                WbEvent ev = frame.events[i];
+                if (ev == null)
+                {
+                    continue;
+                }
+                Spawned sp;
+                if (!_byUnit.TryGetValue(ev.id, out sp))
+                {
+                    continue;       // 没同步过这只（太远 / 已删）
+                }
+                if (ev.kind == 2)
+                {
+                    // 死亡：客户端收到 entity_status(3) 会自己播死亡音效 + 倒地姿态，
+                    // 实体留一会儿再删，不然动画还没开始就没了
+                    byte[] st = McEntityBody.EntityEvent(sp.EntityId, 3);
+                    McWire.Send(s, McWire.Frame(McEntityBody.PlayEntityEvent, b => b.Write(st, 0, st.Length)));
+                    sp.DyingUntil = nowMs + DyingMs;
+                }
+                else
+                {
+                    // 受击：hurt_animation 会让客户端把 hurtTime 设成 10 tick（红色闪烁 + 后仰）
+                    byte[] hurt = McEntityBody.HurtAnimation(sp.EntityId, sp.Yaw + 180f);
+                    McWire.Send(s, McWire.Frame(McEntityBody.PlayHurtAnimation, b => b.Write(hurt, 0, hurt.Length)));
+                }
+            }
+        }
+    }
+
+    /// <summary>MC 实体 id → WorldBox 单位 id（玩家攻击要用）；查不到返回 -1</summary>
+    public long UnitOf(int entityId)
+    {
+        long unit;
+        return _byEntity.TryGetValue(entityId, out unit) ? unit : -1L;
     }
 
     /// <summary>单位脚下的地面 y（兔子脚底 = 地表方块顶面）</summary>

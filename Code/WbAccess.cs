@@ -39,6 +39,56 @@ namespace WbMcBridge
         private static readonly MethodInfo SpawnOnMethod = typeof(Actor).GetMethod("spawnOn", Any, null,
             new[] { typeof(WorldTile), typeof(float) }, null);
 
+        /// <summary>`Actor.getHit(float, bool, AttackType, BaseSimObject, bool, bool, bool)`（internal override）</summary>
+        private static readonly MethodInfo GetHitMethod = typeof(Actor).GetMethod("getHit", Any, null,
+            new[]
+            {
+                typeof(float), typeof(bool), typeof(AttackType), typeof(BaseSimObject),
+                typeof(bool), typeof(bool), typeof(bool)
+            }, null);
+
+        /// <summary>`BaseSimObject.addStatusEffect(string, float, bool)`（internal）</summary>
+        private static readonly MethodInfo AddStatusMethod = typeof(BaseSimObject).GetMethod("addStatusEffect", Any, null,
+            new[] { typeof(string), typeof(float), typeof(bool) }, null);
+
+        /// <summary>打一下：走 WorldBox 自己的受击流程（掉血、闪红、检查死亡）</summary>
+        public static bool GetHit(Actor a, float damage)
+        {
+            if (a == null || GetHitMethod == null)
+            {
+                return false;
+            }
+            try
+            {
+                GetHitMethod.Invoke(a, new object[] { damage, true, AttackType.Weapon, null, true, false, true });
+                return true;
+            }
+            catch (Exception e)
+            {
+                Main.Log("[combat] getHit failed: " + e.Message);
+                return false;
+            }
+        }
+
+        /// <summary>挂一个状态（用来自定义无敌）："invincible" 就是 WorldBox 自己的无敌状态</summary>
+        public static bool AddStatus(Actor a, string statusId, float seconds)
+        {
+            if (a == null || AddStatusMethod == null || string.IsNullOrEmpty(statusId))
+            {
+                return false;
+            }
+            try
+            {
+                AddStatusMethod.Invoke(a, new object[] { statusId, seconds, true });
+                return true;
+            }
+            catch (Exception e)
+            {
+                Main.Log("[combat] addStatusEffect(" + statusId + ") failed: " + e.Message);
+                return false;
+            }
+        }
+
         /// <summary>MapBox.isPaused()（原版是私有方法）</summary>
         public static bool IsPaused(MapBox world)
         {

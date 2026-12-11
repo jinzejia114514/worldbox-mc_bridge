@@ -36,6 +36,9 @@ public sealed class McServer
     /// </summary>
     public const int EntityTickMs = 45;
 
+    /// <summary>玩家左键一次的伤害。WorldBox 里普通人类血量约 100，这里一下 15，六七下打死。</summary>
+    public const float PlayerAttackDamage = 15f;
+
     /// <summary>空群系名表：老帧 / 反序列化出 null 时用它兜底，别让采集端少给字段把服务端线程炸了</summary>
     private static readonly string[] BiomeNamesEmpty = new string[0];
 
@@ -69,6 +72,8 @@ public sealed class McServer
     //   configuration：sb custom_payload=2、cb custom_payload=1
     const int PlayCustomPayload = 25;           // clientbound play
     const int SbPlayCustomPayload = 18;         // serverbound play
+    /// <summary>serverbound play `use_entity`：玩家左键/右键实体（攻击就是 action=1）</summary>
+    const int SbPlayUseEntity = 22;
     // 紧挨着 custom_payload 的下一个包（debug_sample_subscription）。它的载荷是 long，
     // 单独接一下是为了别让它在分发里落到 default 分支而看不出「客户端到底发了什么」。
     const int SbDebugSampleSubscription = 19;
@@ -613,6 +618,27 @@ public sealed class McServer
             case SbMoveRot:
             case SbSwing:
                 return true;
+            case SbPlayUseEntity:
+            {
+                // 左键攻击：entityId(varint) + action(varint，0 交互 / 1 攻击 / 2 对着方块交互)
+                // 攻击动作后面没有附加字段，所以只要读前两个数就够，尾巴不管。
+                if (body.Length - body.Position < 2)
+                {
+                    return true;
+                }
+                int targetEntity = McWire.ReadVarInt(body);
+                int action = McWire.ReadVarInt(body);
+                if (action == 1)
+                {
+                    long unit = sess.Entities.UnitOf(targetEntity);
+                    if (unit > 0L)
+                    {
+                        // 不能在这里碰 Unity 对象：丢进主线程队列，下一帧在 WbSnapshot 那边结算
+                        WbMcBridge.McPlayerActor.RequestHit(unit, PlayerAttackDamage);
+                    }
+                }
+                return true;
+            }
             case SbPlayCustomPayload:
             case SbDebugSampleSubscription:
                 HandleCustomPayload(sess.Dh, body);

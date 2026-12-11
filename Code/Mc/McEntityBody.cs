@@ -31,6 +31,10 @@ public static class McEntityBody
     public const int PlayMoveEntityRot = 48;
     /// <summary>entity_head_rotation：头部朝向（不发给客户端的话头会一直朝着出生方向）</summary>
     public const int PlayRotateHead = 72;
+    /// <summary>hurt_animation：受击动画（客户端 animateHurt → hurtTime=10，红色闪烁 + 后仰）</summary>
+    public const int PlayHurtAnimation = 36;
+    /// <summary>entity_status：实体状态事件（2 受伤音效 / 3 死亡）</summary>
+    public const int PlayEntityEvent = 31;
 
     /// <summary>相对位移的单位：1/4096 格（<c>VecDeltaCodec</c> 的 TRUNCATION_STEPS）</summary>
     public const double PosSteps = 4096.0;
@@ -177,6 +181,30 @@ public static class McEntityBody
         var b = new MemoryStream(8);
         McWire.WriteVarInt(b, entityId);
         b.WriteByte((byte)Angle(headYaw));
+        return b.ToArray();
+    }
+
+    /// <summary>
+    /// hurt_animation 包体：实体 id（varint）+ 攻击来源的朝向（**float**，度）。
+    /// 客户端 `ClientboundHurtAnimationPacket::write` 就是 varint + writeFloat。
+    /// </summary>
+    public static byte[] HurtAnimation(int entityId, float yaw)
+    {
+        var b = new MemoryStream(12);
+        McWire.WriteVarInt(b, entityId);
+        McWire.WriteFloat(b, yaw);
+        return b.ToArray();
+    }
+
+    /// <summary>
+    /// entity_status 包体：实体 id（**writeInt，不是 varint**）+ 状态字节。
+    /// 3 = 死亡：客户端 `LivingEntity.handleEntityEvent(3)` 会播放死亡音效并进入倒地姿态。
+    /// </summary>
+    public static byte[] EntityEvent(int entityId, byte status)
+    {
+        var b = new MemoryStream(8);
+        McWire.WriteInt(b, entityId);
+        b.WriteByte(status);
         return b.ToArray();
     }
 

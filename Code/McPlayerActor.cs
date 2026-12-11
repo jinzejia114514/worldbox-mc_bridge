@@ -40,6 +40,9 @@ namespace WbMcBridge
             public Kingdom Realm;
             public bool SpawnFailed;
             public bool RealmFailed;
+
+            /// <summary>下一次补无敌状态的时间点（Environment.TickCount）</summary>
+            public long InvincibleAt;
         }
 
         private static readonly Dictionary<int, Entry> _entries = new Dictionary<int, Entry>();
@@ -62,6 +65,36 @@ namespace WbMcBridge
                 return _avatarIds.TryGetValue(connId, out id) ? id : -1L;
             }
         }
+
+        /// <summary>
+        /// 无敌状态的续期间隔（秒）。WorldBox 的状态是带计时的，
+        /// 到期就没了，所以每几秒补一次。
+        /// </summary>
+        private const float InvincibleRefreshSeconds = 5f;
+
+        /// <summary>挂上去的无敌状态时长（秒），比续期间隔长很多，保证不会断档</summary>
+        private const float InvincibleSeconds = 60f;
+
+        /// <summary>服务端线程调用：玩家打中了某个 WorldBox 单位，记下来到主线程去结算</summary>
+        public static void RequestHit(long unitId, float damage)
+        {
+            if (unitId <= 0L || damage <= 0f)
+            {
+                return;
+            }
+            lock (_lock)
+            {
+                _hits.Add(new HitRequest { UnitId = unitId, Damage = damage });
+            }
+        }
+
+        private struct HitRequest
+        {
+            public long UnitId;
+            public float Damage;
+        }
+
+        private static readonly List<HitRequest> _hits = new List<HitRequest>();
 
         /// <summary>服务端线程调用：更新某个连接对应的玩家位置</summary>
         public static void Set(int connId, string name, int tileX, int tileZ, bool present)
@@ -114,6 +147,7 @@ namespace WbMcBridge
             }
 
             KillDoomed(world);
+            ApplyHits(world);
 
             Entry[] list;
             lock (_lock)
@@ -192,6 +226,22 @@ namespace WbMcBridge
                     WbAccess.ForceSpawnOn(e.Unit, tile);
                 }
 
+                // 化身无敌：挂 WorldBox 自己的 "invincible" 状态。
+                // 状态是带计时的，到期就掉，所以隔几秒续一次；
+                // 生效点在 `Actor.canBeAttacked`：`!hasHealth() || is_invincible` 直接返回 false。
+                long nowInv = Environment.TickCount;
+                if (e.Unit != null && !e.Unit.isRekt() && nowInv >= e.InvincibleAt)
+                {
+                    if (WbAccess.AddStatus(e.Unit, "invincible", InvincibleSeconds))
+                    {
+                        e.InvincibleAt = nowInv + (long)(InvincibleRefreshSeconds * 1000f);
+                    }
+                    else
+                    {
+                        e.InvincibleAt = nowInv + 1000L;      // 挂失败就一秒后再试
+                    }
+                }
+
                 // 给他一个真实的王国：kingdom.setKing(actor) 之后 isKing() 为真，
                 // UnitMetaBanners 的王国旗帜（君主头顶那个标记）就会自动出现。
                 if (e.Realm == null && !e.RealmFailed)
@@ -267,6 +317,53 @@ namespace WbMcBridge
                 {
                     Main.Log("[player] 下线清理王国失败: " + ex.Message);
                 }
+            }
+        }
+
+        /// <summary>
+        /// 结算玩家打过来的这一批攻击。只在主线程跑：按单位 id 找到 Actor，
+        /// 走 WorldBox 自己的 `getHit`，所以掉血、闪红、死亡判定、掉落全都跟着原版走。
+        /// </summary>
+        private static void ApplyHits(MapBox world)
+        {
+            HitRequest[] hits;
+            lock (_lock)
+            {
+                if (_hits.Count == 0)
+                {
+                    return;
+                }
+                hits = _hits.ToArray();
+                _hits.Clear();
+            }
+
+            var units = world.units.getSimpleList();
+            if (units == null)
+            {
+                return;
+            }
+            for (int h = 0; h < hits.Length; h++)
+            {
+                Actor target = null;
+                for (int i = 0; i < units.Count; i++)
+                {
+                    Actor a = units[i];
+                    if (a == null || a.isRekt())
+                    {
+                        continue;
+                    }
+                    ActorData ad = WbAccess.Data(a);
+                    if (ad != null && ad.id == hits[h].UnitId)
+                    {
+                        target = a;
+                        break;
+                    }
+                }
+                if (target == null)
+                {
+                    continue;
+                }
+                WbAccess.GetHit(target, hits[h].Damage);
             }
         }
     }
