@@ -273,8 +273,6 @@ public sealed class McServer
         public int CenterCz;
         public readonly HashSet<long> Sent = new HashSet<long>();
         public readonly McEntitySync Entities = new McEntitySync();
-        /// <summary>这条连接上见过、并且已经打过日志的插件通道（DH 以外的）</summary>
-        public readonly HashSet<string> SeenChannels = new HashSet<string>();
         /// <summary>这条连接的 Distant Horizons 会话（DH 客户端自己发起，所以无状态也能跑）</summary>
         public WbMcBridge.DhSession Dh;
         public double PX;
@@ -332,7 +330,6 @@ public sealed class McServer
         WbMcBridge.Main.Log("[mc] " + who + ": sent " + _configBlob.Length + " bytes of configuration");
 
         bool finished = false;
-        var configChannels = new HashSet<string>();
         for (int i = 0; i < 32 && !finished; i++)
         {
             if (!ReadPacket(s, out id, out body))
@@ -345,7 +342,7 @@ public sealed class McServer
             }
             else if (id == SbConfigCustomPayload || id == SbPlayCustomPayload)
             {
-                HandleCustomPayload(dh, who, id, body, configChannels);
+                HandleCustomPayload(dh, body);
             }
         }
         if (!finished)
@@ -608,7 +605,7 @@ public sealed class McServer
                 return true;
             case SbPlayCustomPayload:
             case SbDebugSampleSubscription:
-                HandleCustomPayload(sess.Dh, sess.Who, id, body, sess.SeenChannels);
+                HandleCustomPayload(sess.Dh, body);
                 return true;
             default:
                 return true;
@@ -616,11 +613,10 @@ public sealed class McServer
     }
 
     /// <summary>
-    /// 处理一条 `custom_payload`：通道是 `distanthorizons:msg` 就交给 DH 会话，
-    /// 其它通道按「不认识的插件通道」忽略，但**每条连接每个通道记一行日志** ——
-    /// 手搓服务端没有任何通道注册机制，客户端发了什么只能靠这一行看出来。
+    /// 处理一条 `custom_payload`：通道是 `distant_horizons:msg` 就交给 DH 会话，
+    /// 其它通道（brand / register / 其它模组）一律忽略。
     /// </summary>
-    private static void HandleCustomPayload(WbMcBridge.DhSession dh, string who, int packetId, MemoryStream body, HashSet<string> loggedChannels)
+    private static void HandleCustomPayload(WbMcBridge.DhSession dh, MemoryStream body)
     {
         string channel;
         byte[] payload;
@@ -632,12 +628,6 @@ public sealed class McServer
         if (channel == WbMcBridge.DhWire.Channel)
         {
             dh?.TryHandle(payload);
-            return;
-        }
-
-        if (payload.Length > 0 && loggedChannels != null && loggedChannels.Add(channel))
-        {
-            WbMcBridge.Main.Log("[mc] " + who + ": 忽略插件通道 '" + channel + "' " + payload.Length + " B (id=" + packetId + ")");
         }
     }
 

@@ -39,12 +39,8 @@ namespace WbMcBridge
         private long _cacheSeq = long.MinValue;
         private long _seqUnixMs;
         private int _nextBufferId = 1;
-        private bool _initLogged;
         private bool _handshakeSent;
-        private readonly HashSet<int> _seenMessageIds = new HashSet<int>();
 
-        /// <summary>服务过多少 section（日志/排查用）</summary>
-        public long SectionsServed { get; private set; }
 
         public DhSession(Action<string, byte[]> send, string who)
         {
@@ -114,11 +110,6 @@ namespace WbMcBridge
                 return false;
             }
 
-            if (_seenMessageIds.Add(messageId))
-            {
-                Main.Log("[dh] " + _who + ": 收到消息 id=" + messageId + " (" + NameOf(messageId) + ")");
-            }
-
             switch (messageId)
             {
                 case DhWire.MsgRequestLevelInit:
@@ -166,12 +157,6 @@ namespace WbMcBridge
             SendDh(DhWire.LevelInit(Dimension, ServerKey, levelKey, NowUnixMs()));
             // 必须紧跟着发，客户端收到 SessionConfig 才进 FULL 状态开始要 LOD
             SendDh(DhWire.SessionConfig());
-
-            if (!_initLogged)
-            {
-                _initLogged = true;
-                Main.Log("[dh] " + _who + ": 已下发 LevelInit + SessionConfig (key=" + levelKey + ")");
-            }
         }
 
         private void HandleRequestLevelInit(MemoryStream body)
@@ -190,24 +175,6 @@ namespace WbMcBridge
             SendInit();
         }
 
-        private static string NameOf(int messageId)
-        {
-            switch (messageId)
-            {
-                case DhWire.MsgCloseReason: return "CloseReason";
-                case DhWire.MsgLevelInit: return "LevelInit";
-                case DhWire.MsgRequestLevelInit: return "RequestLevelInit";
-                case DhWire.MsgSessionConfig: return "SessionConfig";
-                case DhWire.MsgCancel: return "Cancel";
-                case DhWire.MsgException: return "Exception";
-                case DhWire.MsgFullDataSourceRequest: return "FullDataSourceRequest";
-                case DhWire.MsgFullDataSourceResponse: return "FullDataSourceResponse";
-                case DhWire.MsgFullDataPartialUpdate: return "FullDataPartialUpdate";
-                case DhWire.MsgFullDataSplit: return "FullDataSplit";
-                case DhWire.MsgCodecCrash: return "CodecCrash";
-                default: return "unknown";
-            }
-        }
 
         private void HandleDataSourceRequest(MemoryStream body)
         {
@@ -253,14 +220,6 @@ namespace WbMcBridge
 
             // 分片全部发完才发 response：客户端收到 response 时才去拼解码
             SendDh(DhWire.DataSourceResponse(futureId, bufferId));
-
-            SectionsServed++;
-            if (SectionsServed <= 4)
-            {
-                Main.Log("[dh] " + _who + ": section " + Describe(sectionPos) + " level='" + levelName
-                    + "' -> " + dto.Length + " B in " + ((dto.Length + DhWire.SplitSizeMax - 1) / DhWire.SplitSizeMax)
-                    + " split(s)");
-            }
         }
 
         private void SendRejected(int futureId, string levelName)
