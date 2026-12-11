@@ -102,6 +102,9 @@ namespace WbMcBridge
         private const int MatBasalt = 13;
         private const int MatMoss = 14;
         private const int MatDirtPath = 15;
+        private const int MatAmethyst = 16;
+        private const int MatDiamond = 17;
+        private const int MatPinkWool = 18;
 
         /// <summary>方块状态字符串，顺序就是材质下标（`McChunkBody.BlockFor` 的产出全都能落进来）</summary>
         private static readonly string[] MaterialStates =
@@ -122,6 +125,9 @@ namespace WbMcBridge
             "minecraft:basalt",         // 13 玄武岩（火山 / 岩浆底）
             "minecraft:moss_block",     // 14 苔藓（goo / mushroom / enchanted）
             "minecraft:dirt_path",      // 15 土径（道路）
+            "minecraft:amethyst_block", // 16 紫水晶（天堂 / crystal 树冠）
+            "minecraft:diamond_block",  // 17 钻石块（结晶群系地面）
+            "minecraft:pink_wool",      // 18 粉色羊毛（糖果群系地面）
         };
 
         /// <summary>群系槽位（DH 只用它取 tint，所以挑的是颜色有区别的那几个）</summary>
@@ -375,6 +381,9 @@ namespace WbMcBridge
                 case McChunkBody.Blocks.Moss: return MatMoss;
                 case McChunkBody.Blocks.DirtPath: return MatDirtPath;
                 case McChunkBody.Blocks.Deepslate: return MatDeepslate;
+                case McChunkBody.Blocks.AmethystBlock: return MatAmethyst;
+                case McChunkBody.Blocks.DiamondBlock: return MatDiamond;
+                case McChunkBody.Blocks.PinkWool: return MatPinkWool;
                 case McChunkBody.Blocks.Stone: return MatStone;
                 default: return MatStone;            // 黑石/方解石/未知材质：按石头画，总比空气强
             }

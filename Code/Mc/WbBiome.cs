@@ -162,7 +162,8 @@ public static class WbBiome
         {
             // 冻土：整片雪，草方块在这里是错的
             case "biome_permafrost": return McChunkBody.Blocks.Snow;
-            case "biome_celestial": return McChunkBody.Blocks.Snow;
+            // 天堂：紫水晶
+            case "biome_celestial": return McChunkBody.Blocks.AmethystBlock;
             // 沙漠 / 岩地：直接沙与石
             case "biome_desert": return McChunkBody.Blocks.Sand;
             case "biome_rocklands": return McChunkBody.Blocks.Stone;
@@ -174,8 +175,8 @@ public static class WbBiome
             case "biome_paradox": return McChunkBody.Blocks.Deepslate;
             case "biome_singularity": return McChunkBody.Blocks.Blackstone;
             // 结晶 / 糖果 / 赛博：硬质地面
-            case "biome_crystal": return McChunkBody.Blocks.Calcite;
-            case "biome_candy": return McChunkBody.Blocks.Calcite;
+            case "biome_crystal": return McChunkBody.Blocks.DiamondBlock;
+            case "biome_candy": return McChunkBody.Blocks.PinkWool;
             case "biome_cybertile": return McChunkBody.Blocks.SmoothBasalt;
             case "biome_pumpkin": return McChunkBody.Blocks.CoarseDirt;
             // 苔藓覆盖的

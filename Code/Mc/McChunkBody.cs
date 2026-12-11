@@ -597,6 +597,11 @@ public static class McChunkBody
         public const int DirtPath = 12513;
         public const int Netherrack = 5849;
 
+        // ---- 特殊群系的地表（1.21.1 default state）----
+        public const int PinkWool = 2053;
+        public const int DiamondBlock = 4276;
+        public const int HoneyBlock = 19445;
+
         // ---- 树种用的木头 / 树叶（id 取自 1.21.1 blocks 注册表，default state）----
         public const int SpruceLog = 134;
         public const int SpruceLeaves = 292;
