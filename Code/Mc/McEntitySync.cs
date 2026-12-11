@@ -36,8 +36,11 @@ public sealed class McEntitySync
         public long DyingUntil;
     }
 
-    /// <summary>死亡动画在客户端留多久（毫秒）。原版死亡姿态 20 tick ≈ 1 秒</summary>
-    private const int DyingMs = 1000;
+    /// <summary>
+    /// 死亡动画在客户端留多久（毫秒）。客户端 `deathTime` 从 0 数到 20 tick（1 秒），
+    /// 多留半秒，免得刚好卡在最后一帧被删掉。
+    /// </summary>
+    private const int DyingMs = 1500;
 
     /// <summary>
     /// 位置平滑系数：每 tick 朝采样点走掉差距的百分之多少。
@@ -382,6 +385,8 @@ public sealed class McEntitySync
                 byte[] st = McEntityBody.EntityEvent(sp.EntityId, 3);
                 McWire.Send(s, McWire.Frame(McEntityBody.PlayEntityEvent, b => b.Write(st, 0, st.Length)));
                 sp.DyingUntil = nowMs + DyingMs;
+                WbMcBridge.Main.Log("[combat] death anim: entity " + sp.EntityId
+                    + " (unit " + ev.id + ")");
             }
             else
             {

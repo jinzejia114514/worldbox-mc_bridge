@@ -768,18 +768,35 @@ public static class WbSnapshot
                 {
                     dto.job = actor.citizen_job.id;
                 }
-                frame.actors.Add(dto);
 
-                // 掉血了就是受击：比上一帧的血量低
-                _seen.Add(ad.id);
+                // 掉血 → 受击；血量掉到 0（或者已经 isAlive=false）→ 死亡。
+                // WorldBox 单位死了之后尸体可能还在 units 列表里待一会儿，
+                // 只靠「从列表里消失」判死会漏掉整段死亡动画。
                 int prevHp;
-                if (_prevHp.TryGetValue(ad.id, out prevHp) && dto.hp < prevHp)
+                bool hadPrev = _prevHp.TryGetValue(ad.id, out prevHp);
+                bool dead = dto.hp <= 0 || !dto.alive;
+                if (dead)
+                {
+                    if (!hadPrev || prevHp > 0)
+                    {
+                        frame.events.Add(new WbEvent { id = ad.id, kind = 2 });
+                    }
+                    _prevHp[ad.id] = dto.hp;
+                    _prevX[ad.id] = ax;
+                    _prevY[ad.id] = ay;
+                    continue;           // 尸体不再当成活着的单位同步
+                }
+
+                _seen.Add(ad.id);
+                if (hadPrev && dto.hp < prevHp)
                 {
                     frame.events.Add(new WbEvent { id = ad.id, kind = 1 });
                 }
                 _prevHp[ad.id] = dto.hp;
                 _prevX[ad.id] = ax;
                 _prevY[ad.id] = ay;
+
+                frame.actors.Add(dto);
 
                 if (kingdomId != 0 && actor.kingdom != null)
                 {
