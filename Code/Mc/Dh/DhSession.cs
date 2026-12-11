@@ -40,6 +40,8 @@ namespace WbMcBridge
         private long _seqUnixMs;
         private int _nextBufferId = 1;
         private bool _initLogged;
+        private bool _handshakeSent;
+        private readonly HashSet<int> _seenMessageIds = new HashSet<int>();
 
         /// <summary>服务过多少 section（日志/排查用）</summary>
         public long SectionsServed { get; private set; }
@@ -90,6 +92,11 @@ namespace WbMcBridge
                 return false;
             }
 
+            if (_seenMessageIds.Add(messageId))
+            {
+                Main.Log("[dh] " + _who + ": 收到消息 id=" + messageId + " (" + NameOf(messageId) + ")");
+            }
+
             switch (messageId)
             {
                 case DhWire.MsgRequestLevelInit:
@@ -111,6 +118,37 @@ namespace WbMcBridge
             return true;
         }
 
+        /// <summary>
+        /// 主动发 LevelInit + SessionConfig（每条连接一次）。
+        /// DH 客户端进服时先把自己的 `SessionConfigMessage` 发过来、然后就停在
+        /// 「等服务端给 level key」的状态（`DhClientWorld.ensureLevelKeyWhenAvailable`），
+        /// 只被动应答会让它一直等下去，所以第一帧采到之后就主动打一声招呼。
+        /// </summary>
+        public void SendHandshake()
+        {
+            if (_handshakeSent)
+            {
+                return;
+            }
+
+            _handshakeSent = true;
+            SendInit();
+        }
+
+        private void SendInit()
+        {
+            string levelKey = LevelKey();
+            _send(DhWire.LevelInit(Dimension, ServerKey, levelKey, NowUnixMs()));
+            // 必须紧跟着发，客户端收到 SessionConfig 才进 FULL 状态开始要 LOD
+            _send(DhWire.SessionConfig());
+
+            if (!_initLogged)
+            {
+                _initLogged = true;
+                Main.Log("[dh] " + _who + ": 已下发 LevelInit + SessionConfig (key=" + levelKey + ")");
+            }
+        }
+
         private void HandleRequestLevelInit(MemoryStream body)
         {
             string dimension;
@@ -123,16 +161,26 @@ namespace WbMcBridge
                 return;
             }
 
-            string levelKey = LevelKey();
-            _send(DhWire.LevelInit(Dimension, ServerKey, levelKey, NowUnixMs()));
-            // 必须紧跟着发，客户端收到 SessionConfig 才进 FULL 状态开始要 LOD
-            _send(DhWire.SessionConfig());
+            // 客户端主动问就再答一次（幂等）
+            SendInit();
+        }
 
-            if (!_initLogged)
+        private static string NameOf(int messageId)
+        {
+            switch (messageId)
             {
-                _initLogged = true;
-                Main.Log("[dh] " + _who + ": level init (dimension=" + dimension
-                    + ", key=" + levelKey + ") -> sent LevelInit + SessionConfig");
+                case DhWire.MsgCloseReason: return "CloseReason";
+                case DhWire.MsgLevelInit: return "LevelInit";
+                case DhWire.MsgRequestLevelInit: return "RequestLevelInit";
+                case DhWire.MsgSessionConfig: return "SessionConfig";
+                case DhWire.MsgCancel: return "Cancel";
+                case DhWire.MsgException: return "Exception";
+                case DhWire.MsgFullDataSourceRequest: return "FullDataSourceRequest";
+                case DhWire.MsgFullDataSourceResponse: return "FullDataSourceResponse";
+                case DhWire.MsgFullDataPartialUpdate: return "FullDataPartialUpdate";
+                case DhWire.MsgFullDataSplit: return "FullDataSplit";
+                case DhWire.MsgCodecCrash: return "CodecCrash";
+                default: return "unknown";
             }
         }
 

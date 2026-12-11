@@ -800,9 +800,17 @@ public sealed class McServer
             return;
         }
 
-        sess.Dh.Refresh(WbMcBridge.DhLodSource.MakeView(
+        var view = WbMcBridge.DhLodSource.MakeView(
             sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.Biomes, sess.BiomeNames,
-            sess.Heights, sess.YGrid, sess.FrameSeq));
+            sess.Heights, sess.YGrid, sess.FrameSeq);
+        sess.Dh.Refresh(view);
+
+        // 第一帧有效数据到手就主动握手：DH 客户端进服后只发自己的 SessionConfig 就等我们给
+        // level key，纯被动应答会一直等下去（见 PROTOCOL-DH.md 的握手时序）
+        if (view != null && view.IsReady)
+        {
+            sess.Dh.SendHandshake();
+        }
     }
 
     /// <summary>从地图中心向外找最近的一块陆地格子作为出生点</summary>
