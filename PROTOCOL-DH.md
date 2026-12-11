@@ -215,3 +215,26 @@ count × { ushort len; bytes `"<群系>_DH-BSW_<方块状态>"` }   // Java writ
 - 远景数据**只**来自 DH 通道内的 section；原版区块仍然会被转成 LOD，但有上限：
   `ClientChunkCache.Storage` 半径 = `max(2, 客户端视距) + 3`，窗口外的 `level_chunk_with_light` 直接丢弃。
 - `shouldProcessChunkUpdate`：服务端进了 FULL 且 `realTimeUpdates` 开着时，每个区块每会话只转一次 LOD。
+
+## 13. 改了编码器怎么验证（不进游戏）
+
+`FullDataSourceV2DTO.createUnitTestDataSource()` 就是给这个用的：不需要 MC、不需要 level wrapper，
+直接用 DH 自己的类把 dtoBuffer 解出来，逐项比对 id / relMinY / height / 光照。
+
+1. 写一个临时控制台程序引用 `Code/Mc/Dh/DhWire.cs` + `DhLodEncoder.cs`，构造一个 section 写出 `section.bin`；
+2. 用 DH jar 解码（`javac` 要带 `-encoding UTF-8`）：
+
+```
+java -cp "<DH.jar>;<netty-buffer>;<netty-common>;<fastutil>;<log4j-api>;." DhDecode section.bin
+```
+
+`DhDecode` 的核心三行：
+
+```java
+FullDataSourceV2DTO dto = FullDataSourceV2DTO.CreateEmptyDataSourceForDecoding();
+dto.decode(Unpooled.wrappedBuffer(Files.readAllBytes(Paths.get(args[0]))));
+FullDataSourceV2 ds = dto.createUnitTestDataSource();
+```
+
+依赖 jar 都能在 `.minecraft/libraries` 里找到；DH jar 用你本地装的那份即可。
+验证过再上线，比在游戏里看“有没有远景”快得多。
