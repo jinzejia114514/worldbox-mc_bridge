@@ -15,7 +15,7 @@
 
 ## 1. 通道与帧
 
-- 通道：`distanthorizons:msg`（`ModInfo.ID` = `distanthorizons`，`WRAPPER_PACKET_PATH` = `msg`）
+- 通道：**`distant_horizons:msg`** = `ModInfo.RESOURCE_NAMESPACE`（`distant_horizons`，注意有下划线）+ `WRAPPER_PACKET_PATH`（`msg`）。<br>  写成 mod id 的 `distanthorizons:msg` 会被 NeoForge 拒：`Payload distant_horizons:msg may not be sent to the server!`
 - MC 包：play 的 `custom_payload`（cb 25 / sb 19）、configuration 的 `custom_payload`（cb 1 / sb 2）
 - 载荷（`AbstractPluginPacketSender.encodeMessage`）：
 
@@ -60,10 +60,10 @@ NeoForge 客户端对自定义载荷有两道校验：
 ```
 cb custom_payload            // play 25 / configuration 1
   Identifier "minecraft:register"
-  字符串 "distanthorizons:msg\0"   // Dinnerbone 通道表：一个字符串，通道名用 \0 分隔，末尾也要有
+  裸字节 "distant_horizons:msg\0"   // Dinnerbone 通道表：**不要长度前缀**，通道名用 \0 分隔，末尾也要有
 ```
 
-（`MinecraftRegisterPayload` 用 `DinnerboneProtocolUtils.CHANNELS_CODEC`，就是这个格式。）
+（`MinecraftRegisterPayload` 用 `DinnerboneProtocolUtils.CHANNELS_CODEC`：逐字节读到 payload 末尾、按 \0 切分。多写一个 VarInt 长度前缀会变成通道名的一部分，客户端日志是 `Invalid channel: \u0014distant_horizons:msg`。）
 
 ## 3. 握手时序
 

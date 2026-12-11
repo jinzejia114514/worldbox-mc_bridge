@@ -12,7 +12,13 @@ namespace WbMcBridge
     /// </summary>
     internal static class DhWire
     {
-        public const string Channel = "distanthorizons:msg";
+        /// <summary>
+        /// 通道名 = `ModInfo.RESOURCE_NAMESPACE` + `WRAPPER_PACKET_PATH`。
+        /// 注意命名空间是 **distant_horizons**（下划线），不是 mod id 的 `distanthorizons`——
+        /// 写成后者的话 NeoForge 会直接拒绝：
+        /// `Payload distant_horizons:msg may not be sent to the server!`
+        /// </summary>
+        public const string Channel = "distant_horizons:msg";
 
         /// <summary>ModInfo.PROTOCOL_VERSION（3.4.1 = 17）。DH 版本一变必须重新核对。</summary>
         public const int ProtocolVersion = 17;
@@ -139,15 +145,18 @@ namespace WbMcBridge
         }
 
         /// <summary>
-        /// `minecraft:register` 的载荷：Dinnerbone 通道表，一个字符串、通道名用 \0 分隔，末尾也要有。
-        /// NeoForge 收到它会把通道加进 ad-hoc 集合（NetworkRegistry.onMinecraftRegister），
-        /// 之后 S→C 的解码和 C→S 的 send 才放行。
+        /// `minecraft:register` 的载荷：Dinnerbone 通道表 —— **裸字节**，通道名用 \0 分隔，末尾也要有。
+        /// 不能带 VarInt 长度前缀：NeoForge 的 `DinnerboneProtocolUtils.readChannels` 是逐字节读到
+        /// 结尾，多写一个长度字节会变成通道名的一部分（客户端日志：
+        /// `Invalid channel: \u0014distant_horizons:msg`）。
         /// </summary>
         public static byte[] RegisterPayload(string channel)
         {
-            var ms = new MemoryStream();
-            McWire.WriteString(ms, channel + "\0");
-            return ms.ToArray();
+            byte[] name = Encoding.ASCII.GetBytes(channel);
+            var payload = new byte[name.Length + 1];
+            Array.Copy(name, payload, name.Length);
+            payload[name.Length] = 0;
+            return payload;
         }
 
         // ===== 帧 =====
