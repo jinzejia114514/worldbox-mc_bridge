@@ -385,8 +385,6 @@ public sealed class McEntitySync
                 byte[] st = McEntityBody.EntityEvent(sp.EntityId, 3);
                 McWire.Send(s, McWire.Frame(McEntityBody.PlayEntityEvent, b => b.Write(st, 0, st.Length)));
                 sp.DyingUntil = nowMs + DyingMs;
-                WbMcBridge.Main.Log("[combat] death anim: entity " + sp.EntityId
-                    + " (unit " + ev.id + ")");
             }
             else
             {
