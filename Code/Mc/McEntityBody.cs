@@ -38,14 +38,22 @@ public static class McEntityBody
     /// <summary>单轴能塞进 short 的上限，约 7.8 格；超过就得用 teleport 重设基准</summary>
     public const double PosMaxStep = 32000.0 / PosSteps;
 
-    /// <summary>1.21.1 entity_type 注册表里 minecraft:rabbit 的 id（fernrumc registries.json）</summary>
-    public const int EntityTypeRabbit = 84;
-
     const int MetaCustomName = 2;
     const int MetaCustomNameVisible = 3;
+    /// <summary>set_entity_data 的 serializer 编号（EntityDataSerializers 注册顺序）</summary>
     const int SerializerOptionalComponent = 6;
     const int SerializerBoolean = 8;
+    /// <summary>VILLAGER_DATA：写三个 varint（biome 类型 / 职业 / 等级）</summary>
+    const int SerializerVillagerData = 20;
     const int MetadataTerminator = 0xFF;
+
+    /// <summary>
+    /// 元数据索引。沿类的继承链数 defineId 的顺序：
+    /// Entity 0..7（8 条）→ LivingEntity 8..14（7 条）→ Mob 15 → AgeableMob 16（幼年标记）
+    /// → AbstractVillager 17（不高兴计数器）→ Villager 18（村民外观）。
+    /// </summary>
+    const int MetaBaby = 16;
+    const int MetaVillagerData = 18;
 
     /// <summary>add_entity 包体</summary>
     public static byte[] AddEntity(int entityId, Guid uuid, int typeId,
@@ -162,6 +170,35 @@ public static class McEntityBody
         var b = new MemoryStream(8);
         McWire.WriteVarInt(b, entityId);
         b.WriteByte((byte)Angle(headYaw));
+        return b.ToArray();
+    }
+
+    /// <summary>
+    /// set_entity_data：村民外观（biome 变体 / 职业 / 等级）。
+    /// 三条都是 varint，见 `VillagerData.STREAM_CODEC`（composite 三项）。
+    /// </summary>
+    public static byte[] SetVillagerData(int entityId, int biomeType, int profession, int level)
+    {
+        var b = new MemoryStream(16);
+        McWire.WriteVarInt(b, entityId);
+        b.WriteByte(MetaVillagerData);
+        McWire.WriteVarInt(b, SerializerVillagerData);
+        McWire.WriteVarInt(b, biomeType);
+        McWire.WriteVarInt(b, profession);
+        McWire.WriteVarInt(b, level);
+        b.WriteByte(MetadataTerminator);
+        return b.ToArray();
+    }
+
+    /// <summary>set_entity_data：幼年标记（AgeableMob.DATA_BABY_ID）</summary>
+    public static byte[] SetBaby(int entityId)
+    {
+        var b = new MemoryStream(8);
+        McWire.WriteVarInt(b, entityId);
+        b.WriteByte(MetaBaby);
+        McWire.WriteVarInt(b, SerializerBoolean);
+        b.WriteByte(1);
+        b.WriteByte(MetadataTerminator);
         return b.ToArray();
     }
 

@@ -163,12 +163,27 @@ public sealed class McEntitySync
             double bz = BlockZFromTileY(a.y, mapH, blocksPerTile);
             double by = GroundY(yGrid, mapW, mapH, bx, bz, blocksPerTile);
 
-            byte[] add = McEntityBody.AddEntity(eid, GuidFor(a.id), McEntityBody.EntityTypeRabbit,
+            // 什么单位变什么生物：全在 EntityMap 里（种族判断、村民 biome、幼年体都在那）
+            EntityLook look = EntityMap.For(a.race);
+
+            byte[] add = McEntityBody.AddEntity(eid, GuidFor(a.id), look.TypeId,
                 bx, by, bz, 0f, 0f, 0f, 0);
             McWire.Send(s, McWire.Frame(McEntityBody.PlayAddEntity, b => b.Write(add, 0, add.Length)));
 
             byte[] name = McEntityBody.SetName(eid, DisplayName(a));
             McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(name, 0, name.Length)));
+
+            if (look.VillagerType >= 0)
+            {
+                byte[] vd = McEntityBody.SetVillagerData(eid, look.VillagerType,
+                    EntityMap.VillagerProfessionNone, EntityMap.DefaultVillagerLevel);
+                McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(vd, 0, vd.Length)));
+            }
+            if (look.Baby)
+            {
+                byte[] baby = McEntityBody.SetBaby(eid);
+                McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(baby, 0, baby.Length)));
+            }
 
             // 生成后再补一发 teleport：客户端的位置编解码器基准是从 (0,0,0) 起算的，
             // 不先对齐的话第一批相对位移会被当成「从世界原点飞过来」。
