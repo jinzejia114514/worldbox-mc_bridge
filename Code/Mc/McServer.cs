@@ -67,6 +67,7 @@ public sealed class McServer
     // 单独接一下是为了别让它在分发里落到 default 分支而看不出「客户端到底发了什么」。
     const int SbDebugSampleSubscription = 19;
     const int ConfigCustomPayload = 1;          // clientbound configuration
+    const int ConfigFinishConfiguration = 3;    // clientbound configuration，blob 的最后一帧
     const int SbConfigCustomPayload = 2;        // serverbound configuration
 
     // ---- serverbound play 包 id（同一张表）----
@@ -323,8 +324,11 @@ public sealed class McServer
             (channel, payload) => SendCustomPayload(s, inPlay ? PlayCustomPayload : ConfigCustomPayload, channel, payload), who);
 
         // ---- configuration：原样回放预生成的注册表字节流 ----
-        s.Write(_configBlob, 0, _configBlob.Length);
-        s.Flush();
+        // 帧顺序：select_known_packs → registry_data ×9 → update_tags → finish_configuration。
+        // DH 的通道登记必须插在 finish_configuration **之前**：客户端一进 play 就会在
+        // DhClientWorld 构造函数里发 SessionConfig，那时通道还没登记就会被 NeoForge 拒掉
+        // （日志：Failed to send a message / NeoforgePluginPacketSender.sendToServer）。
+        SendConfigBlobWithChannelRegister(s);
         WbMcBridge.Main.Log("[mc] " + who + ": sent " + _configBlob.Length + " bytes of configuration");
 
         bool finished = false;
@@ -714,6 +718,62 @@ public sealed class McServer
             McWire.WriteString(b, channel);
             b.Write(payload, 0, payload.Length);
         }));
+    }
+
+    /// <summary>
+    /// 回放配置阶段的 blob，但**在 finish_configuration 那一帧之前**插一帧
+    /// `minecraft:register`，把 `distanthorizons:msg` 登记进客户端的 ad-hoc 通道表。
+    ///
+    /// 时机是这整件事的关键：DH 客户端一进 play 就在 `DhClientWorld` 构造函数里发
+    /// 自己的第一条 `SessionConfigMessage`，那一刻 NeoForge 还没被登记过就会直接拒发
+    /// （客户端日志 `Failed to send a message` / `NeoforgePluginPacketSender.sendToServer`），
+    /// 而它只发这一次、不重试。等我们进 play 之后再补登记就晚了。
+    ///
+    /// blob 是一串「VarInt 长度 + 包体」的帧，最后几帧是 update_tags → finish_configuration，
+    /// 所以这里逐帧拆开转发，只在 finish 之前插一帧，其余字节原样不动。
+    /// </summary>
+    private void SendConfigBlobWithChannelRegister(NetworkStream s)
+    {
+        byte[] register = McWire.Frame(ConfigCustomPayload, b =>
+        {
+            McWire.WriteString(b, "minecraft:register");
+            byte[] payload = WbMcBridge.DhWire.RegisterPayload(WbMcBridge.DhWire.Channel);
+            b.Write(payload, 0, payload.Length);
+        });
+
+        var blob = new MemoryStream(_configBlob, false);
+        bool inserted = false;
+        while (blob.Position < blob.Length)
+        {
+            long frameStart = blob.Position;
+            int frameLength = McWire.ReadVarInt(blob);
+            long bodyStart = blob.Position;
+            int packetId = McWire.ReadVarInt(blob);
+            long frameEnd = bodyStart + frameLength;
+
+            if (frameEnd > blob.Length)
+            {
+                throw new InvalidDataException(
+                    "registry blob 帧越界: 起始 " + frameStart + " 长度 " + frameLength + " 总长 " + blob.Length);
+            }
+
+            if (!inserted && packetId == ConfigFinishConfiguration)
+            {
+                s.Write(register, 0, register.Length);
+                inserted = true;
+            }
+
+            s.Write(_configBlob, (int)frameStart, (int)(frameEnd - frameStart));
+            blob.Position = frameEnd;
+        }
+
+        if (!inserted)
+        {
+            // blob 里没有 finish_configuration 帧：仍然把登记帧补在末尾，后面流程照旧
+            s.Write(register, 0, register.Length);
+        }
+
+        s.Flush();
     }
 
     private static double ReadDouble(Stream s)

@@ -138,6 +138,18 @@ namespace WbMcBridge
             return b;
         }
 
+        /// <summary>
+        /// `minecraft:register` 的载荷：Dinnerbone 通道表，一个字符串、通道名用 \0 分隔，末尾也要有。
+        /// NeoForge 收到它会把通道加进 ad-hoc 集合（NetworkRegistry.onMinecraftRegister），
+        /// 之后 S→C 的解码和 C→S 的 send 才放行。
+        /// </summary>
+        public static byte[] RegisterPayload(string channel)
+        {
+            var ms = new MemoryStream();
+            McWire.WriteString(ms, channel + "\0");
+            return ms.ToArray();
+        }
+
         // ===== 帧 =====
 
         /// <summary>拼一条 DH 载荷：short 协议号 + short 消息 id + body。</summary>

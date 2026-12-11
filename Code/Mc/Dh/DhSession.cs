@@ -76,9 +76,7 @@ namespace WbMcBridge
         /// </summary>
         private void SendRegister()
         {
-            var ms = new MemoryStream();
-            McWire.WriteString(ms, DhWire.Channel + "\0");
-            _send("minecraft:register", ms.ToArray());
+            _send("minecraft:register", DhWire.RegisterPayload(DhWire.Channel));
         }
 
         // ------------------------------------------------------------------
