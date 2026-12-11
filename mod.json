@@ -2,7 +2,7 @@
   "name": "WorldBox MC Bridge",
   "author": "kanazawa",
   "version": "0.5.0",
-  "description": "把当前 WorldBox 世界以 Minecraft 1.21.1 协议（767）实时暴露为本地服务器，可在 Minecraft 里进入 WorldBox 的世界。",
+  "description": "把世界盒子变成一个我的世界1.21.1服务端",
   "iconPath": "icon.png",
   "GUID": "yg.worldbox.mcbridge",
   "RepoUrl": "https://github.com/jinzejia114514/worldbox-mc_bridge",
