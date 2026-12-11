@@ -140,7 +140,9 @@ WorldBox 的群系（`t.Type.biome_id`，形如 `biome_grass`）到 MC 的映射
    3. 包结构和大包路径照旧：`_projects/dist-package/WorldBoxMcBridge/` 里放
       `mod.json` / `icon.png` / `LICENSE` / `KANAZAWA_WORLDBOX_MCBRIDGE.dll`+`.pdb` /
       `GameResources/` / `Resources/`（含 `structures/*.nbt`），压缩成
-      `dist/KANAZAWA_WorldBoxMcBridge_<版本>.zip`，zip 内根目录是 `WorldBoxMcBridge/`
+      **`WorldBoxMcBridge/dist/KANAZAWA_WorldBoxMcBridge_<版本>.zip`**
+      （仓库里那个 `dist/`，`.gitignore` 里忽略掉的；别放到 `mods/dist/` 去），
+      zip 内根目录是 `WorldBoxMcBridge/`
    4. **打包目录那份 `mod.json` 必须补 `"modType": 1`**（编译版标记）。
       开发目录是源码模式，没有这一项；直接照抄会让 NML 认不出编译包，0.4.1 首次发版就漏了这个
    5. release 用仓库里存的 GitHub token（`git credential fill` 能取到）走 REST API 建，
