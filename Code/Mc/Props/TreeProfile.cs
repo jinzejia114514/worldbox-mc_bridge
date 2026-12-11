@@ -72,6 +72,12 @@ public enum PlantKind
 
     /// <summary>`HugeFungusFeature`：菌柄 + 疣块帽（原版绯红/诡异菌）</summary>
     HugeFungus,
+
+    /// <summary>
+    /// 巨型花：一根茎，顶上一朵平铺的花（花瓣一圈 + 花心），
+    /// 外圈再翻下一层大花瓣。原版没有对应的树，是给花朵群系专门画的。
+    /// </summary>
+    Flower,
 }
 
 /// <summary>

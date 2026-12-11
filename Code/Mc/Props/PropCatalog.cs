@@ -197,13 +197,14 @@ public static class PropCatalog
                 BaseHeight = 4, RandA = 2, Radius = 3, FoliageHeight = 6,
             }) },
 
-        // 花群系：樱花骨架 + 自己掺的花簇（紫水晶当花），原版没有对应树
+        // 花群系：一根茎顶上一朵花（粉花瓣 + 蜜糖花心），原版没有对应树
         { PropIds.Flower, Tree(PropIds.Flower, new TreeProfile
             {
-                Trunk = TrunkKind.Cherry, Foliage = FoliageKind.Cherry,
-                Wood = McChunkBody.Blocks.OakLog, Leaf = McChunkBody.Blocks.OakLeaves,
-                Sprinkle = McChunkBody.Blocks.AmethystBlock, SprinkleChance = 18,
-                BaseHeight = 4, RandA = 2, Radius = 3, FoliageHeight = 6,
+                Plant = PlantKind.Flower,
+                Wood = McChunkBody.Blocks.OakLog,
+                Leaf = McChunkBody.Blocks.PinkWool,
+                Accent = McChunkBody.Blocks.HoneyBlock,
+                BaseHeight = 4, RandA = 2,
             }) },
 
         { PropIds.Enchanted, Tree(PropIds.Enchanted, new TreeProfile

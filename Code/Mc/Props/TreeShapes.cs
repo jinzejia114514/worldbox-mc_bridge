@@ -111,6 +111,11 @@ internal static class TreeShapes
             HugeFungus(w, c, p, trunkX, groundY, trunkZ, rnd);
             return;
         }
+        if (p.Plant == PlantKind.Flower)
+        {
+            Flower(w, c, p, trunkX, groundY, trunkZ, rnd);
+            return;
+        }
 
         // origin = 原版的 pos：第一格树干所在位置在 origin.above(0)
         int ox = trunkX;
@@ -966,5 +971,74 @@ internal static class TreeShapes
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// 巨型花：一根细茎，顶上一朵平铺的花。没有原版对应物，是给花朵群系画的。
+    ///
+    /// 形态（茎高 h = BaseHeight + rnd(0..RandA)）：
+    ///   y = h     八片花瓣围成一圈 + 正中的花心
+    ///   y = h-1   四片往外翻两格的大花瓣（花瓣尖垂下来）
+    ///   y = h+1   四片立起来的花瓣 + 花心尖
+    /// 每棵绕茎随机转 90° 的整数倍，所以一片花海里朝向各不相同。
+    /// </summary>
+    private static void Flower(PropWriter w, PropContext c, TreeProfile p, int x, int gy, int z, PropRandom rnd)
+    {
+        int height = p.BaseHeight + rnd.NextInt(Math.Max(1, p.RandA) + 1);
+        if (height < 3)
+        {
+            height = 3;
+        }
+        int oy = gy + 1;
+
+        int petal = p.Leaf != 0 ? p.Leaf : p.Wood;
+        int core = p.Accent != 0 ? p.Accent : petal;
+
+        // 茎
+        for (int i = 0; i < height; i++)
+        {
+            w.AddIfAir(x, oy + i, z, p.Wood);
+        }
+
+        // 茎上的两片叶子，各一半概率，左右不对称才不像盆栽
+        int leafY = oy + (height >> 1);
+        if (rnd.NextBoolean())
+        {
+            w.AddIfAir(x + 1, leafY, z, petal);
+        }
+        if (rnd.NextBoolean())
+        {
+            w.AddIfAir(x - 1, leafY, z, petal);
+        }
+
+        int rot = rnd.NextInt(4);
+        int by = oy + height;               // 花所在的层（茎顶的上一格）
+
+        int[] ux = { 1, 0, -1, 0 };
+        int[] uz = { 0, 1, 0, -1 };
+
+        // 花瓣那一层：3×3 铺满，中间是花心
+        for (int dx = -1; dx <= 1; dx++)
+        {
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                w.AddIfAir(x + dx, by, z + dz, dx == 0 && dz == 0 ? core : petal);
+            }
+        }
+
+        // 下面一层：四片往外翻两格的大花瓣
+        for (int i = 0; i < 4; i++)
+        {
+            int k = (i + rot) & 3;
+            w.AddIfAir(x + ux[k] * 2, by - 1, z + uz[k] * 2, petal);
+        }
+
+        // 上面一层：四片立起来的花瓣 + 花心尖
+        for (int i = 0; i < 4; i++)
+        {
+            int k = (i + rot) & 3;
+            w.AddIfAir(x + ux[k], by + 1, z + uz[k], petal);
+        }
+        w.AddIfAir(x, by + 1, z, core);
     }
 }
