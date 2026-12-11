@@ -716,6 +716,13 @@ public static class McChunkBody
     /// <summary>水面从水边往外铺的最大距离（方块）</summary>
     public const int WaterSpreadBlocks = 16;
 
+    /// <summary>
+    /// 「海平面通吃」的作用半径（tile 格）。一片水里只要半径内有一格水位等于 SeaLevel，
+    /// 其它格就都压回 SeaLevel —— 水面不会因为旁边一堵岩壁就整片抬起来。
+    /// 3 格 = 12 方块：够覆盖「岩壁挡在中间」的岸边，又不至于把山腰独立的水塘连到山下。
+    /// </summary>
+    public const int SeaLevelReachTiles = 3;
+
     /// <summary>这种材质在像素格里是不是水（`WbSnapshot.Material()` 的产出）</summary>
     public static bool IsWaterKind(string kind)
     {
@@ -785,6 +792,14 @@ public static class McChunkBody
 
         // 第二遍：被埋掉的那批，用周围已经露出水面的水格的最高水面覆盖
         SpreadSwallowedTop(water, surf, top, mapW, mapH);
+
+        // 第二遍半：**海平面通吃**。
+        // 一片水里只要有一格的水位就是 SeaLevel（说明它连着开阔水面），
+        // 半径内其它格的水位一律压回 SeaLevel。
+        // 不这么做的话，陡峭岩岸旁边那一格会被 3×3 里的岩壁顶抬起来，
+        // 整片水贴着岩壁立成一堵竖直水墙 —— 图里那种平顶蓝块。
+        ClampToSeaNearbyWater(water, top, mapW, mapH,
+            Math.Max(1, SeaLevelReachTiles));
 
         // 第三遍：水面从水边往外铺 —— 见 SpreadOut
         SpreadOut(water, surf, top, mapW, mapH,
@@ -949,6 +964,71 @@ public static class McChunkBody
         return false;
     }
 
+    /// <summary>
+    /// 海平面通吃：把「半径内有一格水位是 SeaLevel」的水格也压到 SeaLevel。
+    ///
+    /// 只在**降低**用，从不抬高；所以山顶那种四周都是高岸的封闭水塘完全不受影响
+    /// （它附近没有 SeaLevel 的水格）。连通的海、河口、贴着岩壁的那一列水面都会归到 62。
+    /// </summary>
+    private static void ClampToSeaNearbyWater(bool[] water, short[] top, int mapW, int mapH, int reachTiles)
+    {
+        int n = mapW * mapH;
+        bool[] src = RentBools(ref _bufSea, n);
+        bool[] tmp = RentBools(ref _bufSeaTmp, n);
+        bool[] near = RentBools(ref _bufSeaNear, n);
+        for (int i = 0; i < n; i++)
+        {
+            src[i] = water[i] && top[i] == SeaLevel;
+            tmp[i] = false;
+            near[i] = false;
+        }
+
+        // 横向膨胀
+        for (int z = 0; z < mapH; z++)
+        {
+            int row = z * mapW;
+            for (int x = 0; x < mapW; x++)
+            {
+                if (!src[row + x])
+                {
+                    continue;
+                }
+                int lo = Math.Max(0, x - reachTiles);
+                int hi = Math.Min(mapW - 1, x + reachTiles);
+                for (int k = lo; k <= hi; k++)
+                {
+                    tmp[row + k] = true;
+                }
+            }
+        }
+        // 纵向膨胀
+        for (int z = 0; z < mapH; z++)
+        {
+            int row = z * mapW;
+            for (int x = 0; x < mapW; x++)
+            {
+                if (!tmp[row + x])
+                {
+                    continue;
+                }
+                int lo = Math.Max(0, z - reachTiles);
+                int hi = Math.Min(mapH - 1, z + reachTiles);
+                for (int k = lo; k <= hi; k++)
+                {
+                    near[(k * mapW) + x] = true;
+                }
+            }
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            if (near[i] && top[i] > SeaLevel)
+            {
+                top[i] = (short)SeaLevel;
+            }
+        }
+    }
+
     /// <summary>3×3 邻域里陆地的最低地表（<see cref="NoWater"/> = 邻域里没有陆地）</summary>
     private static int ShoreMin(bool[] water, int[] surf, int mapW, int mapH, int x, int z)
     {
@@ -1093,6 +1173,9 @@ public static class McChunkBody
     [ThreadStatic] private static bool[] _bufWater;
     [ThreadStatic] private static int[] _bufSurf;
     [ThreadStatic] private static int[] _bufDepth;
+    [ThreadStatic] private static bool[] _bufSea;
+    [ThreadStatic] private static bool[] _bufSeaTmp;
+    [ThreadStatic] private static bool[] _bufSeaNear;
 
     private static bool[] RentBools(ref bool[] buf, int n)
     {
