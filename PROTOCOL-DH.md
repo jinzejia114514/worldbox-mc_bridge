@@ -46,6 +46,25 @@ short messageId         // 见下表，unsigned
 
 `AbstractTrackableMessage`（5~8）在 body 最前面多一个 `int futureId`；应答要回**同一个** `futureId`。
 
+## 2.5 发 DH 报文之前必须先登记通道（NeoForge / 原版客户端）
+
+NeoForge 客户端对自定义载荷有两道校验：
+
+- 收到 S→C 的 `custom_payload` 时查注册，查不到就 `No registration for payload ...; refusing to decode.` —— 包被**直接丢掉**，DH 收不到我们的 LevelInit/SessionConfig；
+- `ClientPlayNetworking.send` 发 C→S 时也查注册，查不到就抛异常 —— 客户端连它自己的 `SessionConfigMessage` 都发不出来。
+
+它留了一个后门（`NetworkRegistry.onMinecraftRegister`）：**收到 `minecraft:register` 就把通道加进 ad-hoc 集合**，绕过静态注册。Bukkit 的 DH 插件端能跟 NeoForge 客户端通，靠的就是服务端注册 outgoing channel 后下发的这个包。
+
+所以服务端要在发任何 DH 报文**之前**先发一条：
+
+```
+cb custom_payload            // play 25 / configuration 1
+  Identifier "minecraft:register"
+  字符串 "distanthorizons:msg\0"   // Dinnerbone 通道表：一个字符串，通道名用 \0 分隔，末尾也要有
+```
+
+（`MinecraftRegisterPayload` 用 `DinnerboneProtocolUtils.CHANNELS_CODEC`，就是这个格式。）
+
 ## 3. 握手时序
 
 ```

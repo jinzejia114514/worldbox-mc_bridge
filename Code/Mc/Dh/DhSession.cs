@@ -31,7 +31,7 @@ namespace WbMcBridge
         /// </summary>
         private const int MaxCachedSections = 256;
 
-        private readonly Action<byte[]> _send;
+        private readonly Action<string, byte[]> _send;
         private readonly string _who;
         private readonly Dictionary<long, byte[]> _cache = new Dictionary<long, byte[]>();
 
@@ -46,7 +46,7 @@ namespace WbMcBridge
         /// <summary>服务过多少 section（日志/排查用）</summary>
         public long SectionsServed { get; private set; }
 
-        public DhSession(Action<byte[]> send, string who)
+        public DhSession(Action<string, byte[]> send, string who)
         {
             if (send == null)
             {
@@ -55,6 +55,30 @@ namespace WbMcBridge
 
             _send = send;
             _who = who;
+        }
+
+        /// <summary>发一条 distanthorizons:msg 载荷</summary>
+        private void SendDh(byte[] payload)
+        {
+            _send(DhWire.Channel, payload);
+        }
+
+        /// <summary>
+        /// 发 `minecraft:register`，把 DH 通道登记进客户端的 ad-hoc 通道表。
+        ///
+        /// NeoForge 客户端对自定义载荷有两道校验：S→C 的包要能查到注册，C→S 的 send 也要能查到
+        /// （`NetworkRegistry.checkPacket` / `hasChannel`）。它留了一个后门：
+        /// 收到 `minecraft:register` 就把通道塞进 ad-hoc 集合，绕过静态注册
+        /// （`NetworkRegistry.onMinecraftRegister`）。Bukkit 插件端能跟 NeoForge 客户端通，
+        /// 靠的就是服务端注册 outgoing channel 后下发的这个包。
+        ///
+        /// 载荷格式是 Dinnerbone 通道表：一个字符串，通道名用 \0 分隔（末尾也要有一个）。
+        /// </summary>
+        private void SendRegister()
+        {
+            var ms = new MemoryStream();
+            McWire.WriteString(ms, DhWire.Channel + "\0");
+            _send("minecraft:register", ms.ToArray());
         }
 
         // ------------------------------------------------------------------
@@ -138,9 +162,12 @@ namespace WbMcBridge
         private void SendInit()
         {
             string levelKey = LevelKey();
-            _send(DhWire.LevelInit(Dimension, ServerKey, levelKey, NowUnixMs()));
+
+            // 顺序：先登记通道，再发 DH 报文，否则 NeoForge 客户端会把我们的包当未注册载荷拒掉
+            SendRegister();
+            SendDh(DhWire.LevelInit(Dimension, ServerKey, levelKey, NowUnixMs()));
             // 必须紧跟着发，客户端收到 SessionConfig 才进 FULL 状态开始要 LOD
-            _send(DhWire.SessionConfig());
+            SendDh(DhWire.SessionConfig());
 
             if (!_initLogged)
             {
@@ -221,13 +248,13 @@ namespace WbMcBridge
             while (offset < dto.Length)
             {
                 int n = Math.Min(DhWire.SplitSizeMax, dto.Length - offset);
-                _send(DhWire.Split(bufferId, dto, offset, n, first));
+                SendDh(DhWire.Split(bufferId, dto, offset, n, first));
                 first = false;
                 offset += n;
             }
 
             // 分片全部发完才发 response：客户端收到 response 时才去拼解码
-            _send(DhWire.DataSourceResponse(futureId, bufferId));
+            SendDh(DhWire.DataSourceResponse(futureId, bufferId));
 
             SectionsServed++;
             if (SectionsServed <= 4)
@@ -241,7 +268,7 @@ namespace WbMcBridge
         private void SendRejected(int futureId, string levelName)
         {
             // 2 = RequestRejectedException（EXCEPTION_LIST 里唯一允许「暂时没数据」的）
-            _send(DhWire.Exception(futureId, 2, "worldbox: no lod data for '" + (levelName ?? "") + "' yet"));
+            SendDh(DhWire.Exception(futureId, 2, "worldbox: no lod data for '" + (levelName ?? "") + "' yet"));
         }
 
         // ------------------------------------------------------------------

@@ -320,7 +320,7 @@ public sealed class McServer
         // `inPlay` 决定 DH 载荷封成 configuration 还是 play 的 custom_payload。
         bool inPlay = false;
         var dh = new WbMcBridge.DhSession(
-            payload => SendCustomPayload(s, inPlay ? PlayCustomPayload : ConfigCustomPayload, payload), who);
+            (channel, payload) => SendCustomPayload(s, inPlay ? PlayCustomPayload : ConfigCustomPayload, channel, payload), who);
 
         // ---- configuration：原样回放预生成的注册表字节流 ----
         s.Write(_configBlob, 0, _configBlob.Length);
@@ -703,14 +703,15 @@ public sealed class McServer
     }
 
     /// <summary>
-    /// 把一条 DH 载荷封成 `custom_payload` 发出去：Identifier 通道名 + 剩余字节。
+    /// 把一条插件载荷封成 `custom_payload` 发出去：Identifier 通道名 + 载荷字节。
     /// 走的是该连接自己的流和现有的发送路径（McWire.Send），单包 ≤1 MiB 由 DhWire.Split 保证。
+    /// 通道名不一定是 DH：`minecraft:register` 也走这里（见 DhSession.SendRegister）。
     /// </summary>
-    private static void SendCustomPayload(NetworkStream s, int packetId, byte[] payload)
+    private static void SendCustomPayload(NetworkStream s, int packetId, string channel, byte[] payload)
     {
         McWire.Send(s, McWire.Frame(packetId, b =>
         {
-            McWire.WriteString(b, WbMcBridge.DhWire.Channel);
+            McWire.WriteString(b, channel);
             b.Write(payload, 0, payload.Length);
         }));
     }
