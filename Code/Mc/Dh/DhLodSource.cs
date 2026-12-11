@@ -30,6 +30,9 @@ namespace WbMcBridge
         /// <summary>w*h：平滑后的 MC 地表 y（`McChunkBody.BuildYGrid` 的产物）</summary>
         public float[] YGrid;
 
+        /// <summary>w*h：每个 tile 的水面 y（`McChunkBody.BuildWaterTop` 的产物，0 = 没水）</summary>
+        public short[] WaterTop;
+
         /// <summary>w*h：WorldBox 原始高度，yGrid 缺失时兜底</summary>
         public byte[] Heights;
 
@@ -167,7 +170,7 @@ namespace WbMcBridge
         /// <summary>从 WbFrame 的那几个字节数组造一份视图（帧本身是只读快照，这里不拷贝）</summary>
         public static DhLodView MakeView(
             int w, int h, byte[] tiles, string[] kinds, byte[] biomes, string[] biomeNames,
-            byte[] heights, float[] yGrid, long seq)
+            byte[] heights, float[] yGrid, short[] waterTop, long seq)
         {
             return new DhLodView
             {
@@ -179,6 +182,7 @@ namespace WbMcBridge
                 BiomeNames = biomeNames,
                 Heights = heights,
                 YGrid = yGrid,
+                WaterTop = waterTop,
                 Seq = seq,
             };
         }
@@ -262,7 +266,13 @@ namespace WbMcBridge
             // 地表方块：先按材质，再按水/岸带修正（和 McChunkBody.BuildSections 完全同口径）
             int surfaceY = SurfaceYAt(view, wx, wz);
             int block = McChunkBody.BlockFor(kind);
-            bool liquid = surfaceY < McChunkBody.SeaLevel;
+            // 有没有水看像素格（BuildWaterTop 算好的水面），不看高度
+            int waterTop = WaterTopOf(view, cell);
+            bool liquid = waterTop != McChunkBody.NoWater;
+            if (liquid && waterTop <= surfaceY)
+            {
+                waterTop = surfaceY + 1;             // 至少留一格水
+            }
             if (liquid)
             {
                 if (block != McChunkBody.Blocks.Lava)
@@ -287,9 +297,9 @@ namespace WbMcBridge
             int biomeId = WbBiome.McId(biome, block);
             block = WbBiome.Surface(biome, block);
 
-            // 水：区块包体是「湖底 + 一层石头 + 水柱到海平面」，LOD 一列只有一个盒子，
+            // 水：区块包体是「湖底 + 一层石头 + 水柱到水面」，LOD 一列只有一个盒子，
             // 所以把盒子顶部抬到水面 —— 否则远海会比原版水面低十几格，接缝处一个台阶。
-            int topY = liquid ? Math.Max(surfaceY, McChunkBody.SeaLevel) : surfaceY;
+            int topY = liquid ? waterTop : surfaceY;
 
             point.Id = (MaterialOf(block, kind) * BiomeCount) + BiomeSlot(biomeId);
             point.Height = Thickness;
@@ -306,6 +316,13 @@ namespace WbMcBridge
         {
             byte idx = view.Tiles[cell];
             return (view.Kinds != null && idx < view.Kinds.Length) ? view.Kinds[idx] : null;
+        }
+
+        /// <summary>某个 tile 的水面 y（<see cref="McChunkBody.NoWater"/> = 没水）</summary>
+        private static int WaterTopOf(DhLodView view, int cell)
+        {
+            short[] t = view.WaterTop;
+            return (t != null && cell >= 0 && cell < t.Length) ? t[cell] : McChunkBody.NoWater;
         }
 
         private static string BiomeOf(DhLodView view, int cell)

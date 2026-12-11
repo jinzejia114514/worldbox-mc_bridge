@@ -265,6 +265,7 @@ public sealed class McServer
         public byte[] Biomes;          // 每格群系下标（指向 BiomeNames）
         public string[] BiomeNames;    // 群系名表（WorldBox 的 BiomeAsset.id）
         public float[] YGrid;          // 已做高度分段 + 平滑的 MC 地表 y 网格
+        public short[] WaterTop;       // 每格水面 y（0 = 没水），见 McChunkBody.BuildWaterTop
         public string[] Kinds;
         public int MapW;
         public int MapH;
@@ -803,6 +804,8 @@ public sealed class McServer
         sess.Props = frame.propsBytes;
         sess.YGrid = McChunkBody.BuildYGrid(sess.Heights, sess.Bases, sess.MapW, sess.MapH, sess.YGrid);
         sess.Kinds = frame.kinds.ToArray();
+        sess.WaterTop = McChunkBody.BuildWaterTop(
+            sess.Tiles, sess.Kinds, sess.YGrid, sess.MapW, sess.MapH, sess.WaterTop);
         sess.Biomes = frame.biomesBytes;
         sess.BiomeNames = frame.biomes != null ? frame.biomes.ToArray() : BiomeNamesEmpty;
         sess.FrameSeq = frame.seq;
@@ -832,6 +835,8 @@ public sealed class McServer
         {
             sess.Kinds = frame.kinds.ToArray();
         }
+        sess.WaterTop = McChunkBody.BuildWaterTop(
+            sess.Tiles, sess.Kinds, sess.YGrid, sess.MapW, sess.MapH, sess.WaterTop);
         if (frame.biomes != null && frame.biomes.Count > 0)
         {
             sess.BiomeNames = frame.biomes.ToArray();
@@ -853,7 +858,7 @@ public sealed class McServer
 
         var view = WbMcBridge.DhLodSource.MakeView(
             sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.Biomes, sess.BiomeNames,
-            sess.Heights, sess.YGrid, sess.FrameSeq);
+            sess.Heights, sess.YGrid, sess.WaterTop, sess.FrameSeq);
         sess.Dh.Refresh(view);
 
         // 第一帧有效数据到手就主动握手：DH 客户端进服后只发自己的 SessionConfig 就等我们给
@@ -877,9 +882,10 @@ public sealed class McServer
             int row = z * sess.MapW;
             for (int x = 0; x < sess.MapW; x++)
             {
-                if (sess.YGrid[row + x] <= McChunkBody.SeaLevel)
+                if (sess.YGrid[row + x] <= McChunkBody.SeaLevel
+                    || (sess.WaterTop != null && sess.WaterTop[row + x] != McChunkBody.NoWater))
                 {
-                    continue;
+                    continue;       // 海里 / 水里不站人（高地上灌了水的那片也一样）
                 }
                 long dx = x - cx;
                 long dz = z - cz;
@@ -1030,7 +1036,7 @@ public sealed class McServer
         {
             int cx = (int)(key >> 32);
             int cz = (int)(key & 0xFFFFFFFFL);
-            byte[] chunk = McChunkBody.Build(cx, cz, sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, sess.Biomes, sess.BiomeNames, BlocksPerTile);
+            byte[] chunk = McChunkBody.Build(cx, cz, sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, sess.Biomes, sess.BiomeNames, BlocksPerTile, sess.WaterTop);
             McWire.Send(sess.S, McWire.Frame(PlayChunkData, b => b.Write(chunk, 0, chunk.Length)));
             sess.Sent.Add(key);
             sess.Hashes[key] = ChunkHash(cx, cz, sess);
@@ -1077,7 +1083,7 @@ public sealed class McServer
         {
             int cx = dirty[i];
             int cz = dirty[i + 1];
-            byte[] chunk = McChunkBody.Build(cx, cz, sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, sess.Biomes, sess.BiomeNames, BlocksPerTile);
+            byte[] chunk = McChunkBody.Build(cx, cz, sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, sess.Biomes, sess.BiomeNames, BlocksPerTile, sess.WaterTop);
             McWire.Send(sess.S, McWire.Frame(PlayChunkData, b => b.Write(chunk, 0, chunk.Length)));
         }
         McWire.Send(sess.S, McWire.Frame(PlayChunkBatchFinished, b => McWire.WriteVarInt(b, dirty.Count / 2)));
@@ -1149,6 +1155,11 @@ public sealed class McServer
                         // 量化到 1/64 方块：比抖动幅度细得多，能抓到“只动一点”的变化
                         h = (h ^ (int)(sess.YGrid[i] * 64f)) * 1099511628211L;
                     }
+                    if (sess.WaterTop != null)
+                    {
+                        // 水面也要进哈希：倒一格水、或者水面被邻格带高，都得重推这片区块
+                        h = (h ^ sess.WaterTop[i]) * 1099511628211L;
+                    }
                 }
             }
             return h;
@@ -1164,7 +1175,7 @@ public sealed class McServer
         sess.Dumped = true;
         try
         {
-            byte[] sample = McChunkBody.Build(0, 0, sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, sess.Biomes, sess.BiomeNames, BlocksPerTile);
+            byte[] sample = McChunkBody.Build(0, 0, sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, sess.Biomes, sess.BiomeNames, BlocksPerTile, sess.WaterTop);
             string dir = WbMcBridge.Main.ModFolder;
             File.WriteAllBytes(Path.Combine(dir, "chunk_0_0.bin"), sample);
 

@@ -692,6 +692,260 @@ public static class McChunkBody
     }
 
     // ------------------------------------------------------------------
+    // 水体
+    //
+    // 「哪一列是水」由**像素格**决定（材质是 water / ice），不再拿高度猜：
+    // 干坑（pit_*）本来就不是水，高地上倒的水也不会因为地表高过海平面就消失。
+    //
+    // 每个水格再算一个水面 y（见 BuildWaterTop）：
+    //   1) 贴岸的水用「周围 8 格里陆地最低的地表 - 1」；够不到陆地、或者岸太低，
+    //      就一刀切回 SeaLevel —— 整片海和湖面全走这一条，海岸线一格不动；
+    //   2) 落差太大导致水面埋进地里的（四周全是水，岸够不着），
+    //      用周围**已经露出水面的**水格中最高的水面覆盖它，一圈圈往中心带；
+    //      已经露出水面的格子不会被改，所以连到外海时外海优先，海面永远是 SeaLevel。
+    // ------------------------------------------------------------------
+
+    /// <summary>水面高度的哨兵：0 = 这一列没有水</summary>
+    public const int NoWater = 0;
+
+    /// <summary>这种材质在像素格里是不是水（`WbSnapshot.Material()` 的产出）</summary>
+    public static bool IsWaterKind(string kind)
+    {
+        return kind == "water" || kind == "ice";
+    }
+
+    /// <summary>某个 tile 的水面 y（<see cref="NoWater"/> = 没水）</summary>
+    public static int WaterTopAt(short[] waterTop, int mapW, int mapH, int tx, int tz)
+    {
+        if (waterTop == null || mapW <= 0 || mapH <= 0) return NoWater;
+        if (tx < 0 || tz < 0 || tx >= mapW || tz >= mapH) return NoWater;
+        int i = (tz * mapW) + tx;
+        return i < waterTop.Length ? waterTop[i] : NoWater;
+    }
+
+    /// <summary>
+    /// 算每个 tile 的水面 y。返回 w*h 的表，0 = 没水。
+    /// 只依赖像素材质和已经平滑好的 yGrid，不碰 Unity，服务端线程随便调。
+    /// </summary>
+    public static short[] BuildWaterTop(
+        byte[] tileKindIdx, string[] kinds, float[] yGrid,
+        int mapW, int mapH, short[] reuse)
+    {
+        int n = mapW * mapH;
+        if (n <= 0)
+        {
+            return reuse;
+        }
+        var top = (reuse != null && reuse.Length >= n) ? reuse : new short[n];
+        bool[] water = RentBools(ref _bufWater, n);
+        int[] surf = RentInts(ref _bufSurf, n);
+        for (int i = 0; i < n; i++)
+        {
+            top[i] = NoWater;
+            water[i] = false;
+            surf[i] = 0;
+        }
+        if (tileKindIdx == null || kinds == null || yGrid == null
+            || tileKindIdx.Length < n || yGrid.Length < n)
+        {
+            return top;
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            surf[i] = (int)Math.Floor(yGrid[i]);
+            byte ki = tileKindIdx[i];
+            water[i] = ki < kinds.Length && IsWaterKind(kinds[ki]);
+        }
+
+        // 第一遍：贴岸的用邻居陆地最低高度；够不到陆地或岸太低就一刀切 SeaLevel
+        for (int z = 0; z < mapH; z++)
+        {
+            for (int x = 0; x < mapW; x++)
+            {
+                int i = (z * mapW) + x;
+                if (!water[i])
+                {
+                    continue;
+                }
+                int shore = ShoreMin(water, surf, mapW, mapH, x, z);
+                top[i] = (shore != NoWater && shore - 1 > SeaLevel)
+                    ? (short)(shore - 1)
+                    : (short)SeaLevel;
+            }
+        }
+
+        // 第二遍：被埋掉的那批，用周围已经露出水面的水格的最高水面覆盖
+        SpreadSwallowedTop(water, surf, top, mapW, mapH);
+
+        // 兜底：整片水从头到尾都没能露出水面 → 贴着地表给一格，别留干坑
+        for (int i = 0; i < n; i++)
+        {
+            if (water[i] && top[i] <= surf[i])
+            {
+                top[i] = (short)(surf[i] + 1);
+            }
+        }
+        return top;
+    }
+
+    /// <summary>3×3 邻域里陆地的最低地表（<see cref="NoWater"/> = 邻域里没有陆地）</summary>
+    private static int ShoreMin(bool[] water, int[] surf, int mapW, int mapH, int x, int z)
+    {
+        int best = NoWater;
+        for (int dz = -1; dz <= 1; dz++)
+        {
+            int nz = z + dz;
+            if (nz < 0 || nz >= mapH)
+            {
+                continue;
+            }
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                int nx = x + dx;
+                if (nx < 0 || nx >= mapW || (dx == 0 && dz == 0))
+                {
+                    continue;
+                }
+                int j = (nz * mapW) + nx;
+                if (water[j])
+                {
+                    continue;
+                }
+                if (best == NoWater || surf[j] < best)
+                {
+                    best = surf[j];
+                }
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// 把「已经露出水面的水面」灌进被埋掉的水格里。
+    /// 按水面从高到低处理（大顶堆），所以每个格子拿到的是**能连通到的最高水面**；
+    /// 已经有水的格子只当作水源，一个都不会被抬高或压低。
+    /// </summary>
+    private static void SpreadSwallowedTop(bool[] water, int[] surf, short[] top, int mapW, int mapH)
+    {
+        var heap = new List<long>();
+        for (int z = 0; z < mapH; z++)
+        {
+            for (int x = 0; x < mapW; x++)
+            {
+                int i = (z * mapW) + x;
+                if (water[i] && top[i] > surf[i])
+                {
+                    HeapPush(heap, ((long)top[i] << 32) | (uint)i);
+                }
+            }
+        }
+        if (heap.Count == 0)
+        {
+            return;
+        }
+
+        while (heap.Count > 0)
+        {
+            long packed = HeapPop(heap);
+            int i = (int)(packed & 0xFFFFFFFFL);
+            int level = (int)(packed >> 32);
+            int x = i % mapW;
+            int z = i / mapW;
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                int nz = z + dz;
+                if (nz < 0 || nz >= mapH)
+                {
+                    continue;
+                }
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    int nx = x + dx;
+                    if (nx < 0 || nx >= mapW || (dx == 0 && dz == 0))
+                    {
+                        continue;
+                    }
+                    int j = (nz * mapW) + nx;
+                    if (!water[j] || top[j] > surf[j] || top[j] >= level)
+                    {
+                        continue;       // 非水 / 已经露出水面 / 已经拿到更高的水面
+                    }
+                    top[j] = (short)level;
+                    HeapPush(heap, ((long)level << 32) | (uint)j);
+                }
+            }
+        }
+    }
+
+    private static void HeapPush(List<long> heap, long v)
+    {
+        heap.Add(v);
+        int i = heap.Count - 1;
+        while (i > 0)
+        {
+            int p = (i - 1) >> 1;
+            if (heap[p] >= heap[i])
+            {
+                break;
+            }
+            long t = heap[p];
+            heap[p] = heap[i];
+            heap[i] = t;
+            i = p;
+        }
+    }
+
+    private static long HeapPop(List<long> heap)
+    {
+        long root = heap[0];
+        int last = heap.Count - 1;
+        heap[0] = heap[last];
+        heap.RemoveAt(last);
+        int i = 0;
+        while (true)
+        {
+            int l = (i * 2) + 1;
+            if (l >= heap.Count)
+            {
+                break;
+            }
+            int r = l + 1;
+            int m = (r < heap.Count && heap[r] > heap[l]) ? r : l;
+            if (heap[i] >= heap[m])
+            {
+                break;
+            }
+            long t = heap[m];
+            heap[m] = heap[i];
+            heap[i] = t;
+            i = m;
+        }
+        return root;
+    }
+
+    [ThreadStatic] private static bool[] _bufWater;
+    [ThreadStatic] private static int[] _bufSurf;
+
+    private static bool[] RentBools(ref bool[] buf, int n)
+    {
+        if (buf == null || buf.Length < n)
+        {
+            buf = new bool[n];
+        }
+        return buf;
+    }
+
+    private static int[] RentInts(ref int[] buf, int n)
+    {
+        if (buf == null || buf.Length < n)
+        {
+            buf = new int[n];
+        }
+        return buf;
+    }
+
+    // ------------------------------------------------------------------
     // 生物群系
     //
     // 群系决定草方块/树叶/水的颜色（客户端按方块所在群系取 tint），
@@ -725,7 +979,10 @@ public static class McChunkBody
         return Build(cx, cz, mapW, mapH, tileKindIdx, kinds, yGrid, props, null, null, blocksPerTile);
     }
 
-    /// <summary><paramref name="tileBiomeIdx"/> 是每格群系下标，<paramref name="biomeNames"/> 是名字表</summary>
+    /// <summary>
+    /// <paramref name="tileBiomeIdx"/> 是每格群系下标，<paramref name="biomeNames"/> 是名字表；
+    /// <paramref name="waterTop"/> 是 <see cref="BuildWaterTop"/> 的产物（缺省时退回「低于海平面就算水」）
+    /// </summary>
     public static byte[] Build(
         int cx, int cz,
         int mapW, int mapH,
@@ -735,17 +992,18 @@ public static class McChunkBody
         byte[] props,
         byte[] tileBiomeIdx,
         string[] biomeNames,
-        int blocksPerTile)
+        int blocksPerTile,
+        short[] waterTop = null)
     {
         var b = new MemoryStream(64 * 1024);
 
         McWire.WriteInt(b, cx);
         McWire.WriteInt(b, cz);
 
-        long[] heightsPacked = BuildHeightmap(cx, cz, mapW, mapH, yGrid, blocksPerTile);
+        long[] heightsPacked = BuildHeightmap(cx, cz, mapW, mapH, yGrid, blocksPerTile, waterTop);
         WriteHeightmapsNbt(b, heightsPacked);
 
-        var sections = BuildSections(cx, cz, mapW, mapH, tileKindIdx, kinds, yGrid, props, tileBiomeIdx, biomeNames, blocksPerTile);
+        var sections = BuildSections(cx, cz, mapW, mapH, tileKindIdx, kinds, yGrid, props, tileBiomeIdx, biomeNames, blocksPerTile, waterTop);
         var chunkData = new MemoryStream(32 * 1024);
         foreach (var sec in sections)
         {
@@ -787,7 +1045,7 @@ public static class McChunkBody
 
     private static Section[] BuildSections(
         int cx, int cz, int mapW, int mapH, byte[] tileIdx, string[] kinds, float[] yGrid,
-        byte[] props, byte[] tileBiomeIdx, string[] biomeNames, int scale)
+        byte[] props, byte[] tileBiomeIdx, string[] biomeNames, int scale, short[] waterTop)
     {
         scale = Math.Max(1, scale);
         var sections = new Section[SectionCount];
@@ -805,8 +1063,6 @@ public static class McChunkBody
 
                 float gy = SurfaceFSample(yGrid, mapW, mapH, wx, wz, scale);
                 int surface = QuantizeY(gy, wx, wz);
-                // 地表严格低于海平面才算水（等于海平面时没有水层厚度，否则会留下干坑）
-                bool liquid = surface < SeaLevel;
 
                 int tx = FloorDiv(wx, scale);
                 int tz = FloorDiv(wz, scale);
@@ -830,16 +1086,36 @@ public static class McChunkBody
                     }
                 }
 
+                // 「哪一列是水」看像素格（BuildWaterTop 已经按像素材质算好水面）：
+                // 没有像素水的格子一律不灌水，干坑就是干坑。
+                // 老路径（没传水面表）退回「低于海平面就算水」。
+                int wTop = WaterTopAt(waterTop, mapW, mapH, tx, tz);
+                // 有水面表就按像素水判，没有就退回「低于海平面就算水」
+                bool water = waterTop != null ? wTop != NoWater : surface < SeaLevel;
+                if (water)
+                {
+                    if (waterTop == null)
+                    {
+                        wTop = SeaLevel;            // 老路径：水面就是海平面
+                    }
+                    else if (wTop <= surface)
+                    {
+                        wTop = surface + 1;         // 至少留一格水，水面不埋进地里
+                    }
+                }
+
                 // 道路格：地表就是土径（BlockFor("road")），地上别长草
                 bool roadTile = kind != null && kind == "road";
 
                 int surfaceBlock = BlockFor(kind);
-                if (liquid)
+                bool lava = surfaceBlock == Blocks.Lava;
+                // 岩浆不进水体那套：还按老的「低于海平面就灌到 SeaLevel」
+                bool liquid = water || (lava && surface < SeaLevel);
+                int liquidTop = water ? wTop : SeaLevel;
+
+                if (water)
                 {
-                    if (surfaceBlock != Blocks.Lava)
-                    {
-                        surfaceBlock = Blocks.Water;
-                    }
+                    surfaceBlock = Blocks.Water;    // 河床以上全是水（结冰这一版先当水）
                 }
                 else
                 {
@@ -886,11 +1162,11 @@ public static class McChunkBody
                         Set(sections, y, lx, lz, Blocks.Stone);
                     }
                     Set(sections, surface, lx, lz,
-                        surfaceBlock == Blocks.Lava ? Blocks.Basalt
+                        lava ? Blocks.Basalt
                         : surface >= 55 ? Blocks.Sand : Blocks.Stone);
-                    for (int y = surface + 1; y <= SeaLevel; y++)
+                    for (int y = surface + 1; y <= liquidTop; y++)
                     {
-                        Set(sections, y, lx, lz, surfaceBlock);
+                        Set(sections, y, lx, lz, lava ? Blocks.Lava : Blocks.Water);
                     }
                 }
                 else
@@ -939,9 +1215,9 @@ public static class McChunkBody
 
     public static int[] DebugSectionCounts(
         int cx, int cz, int mapW, int mapH, byte[] tileIdx, string[] kinds, float[] yGrid,
-        byte[] props, byte[] tileBiomeIdx, string[] biomeNames, int scale)
+        byte[] props, byte[] tileBiomeIdx, string[] biomeNames, int scale, short[] waterTop = null)
     {
-        var sections = BuildSections(cx, cz, mapW, mapH, tileIdx, kinds, yGrid, props, tileBiomeIdx, biomeNames, scale);
+        var sections = BuildSections(cx, cz, mapW, mapH, tileIdx, kinds, yGrid, props, tileBiomeIdx, biomeNames, scale, waterTop);
         var counts = new int[SectionCount];
         for (int s = 0; s < SectionCount; s++)
         {
@@ -1176,7 +1452,7 @@ public static class McChunkBody
     }
 
     private static long[] BuildHeightmap(
-        int cx, int cz, int mapW, int mapH, float[] yGrid, int scale)
+        int cx, int cz, int mapW, int mapH, float[] yGrid, int scale, short[] waterTop)
     {
         scale = Math.Max(1, scale);
         var cols = new int[256];
@@ -1187,9 +1463,14 @@ public static class McChunkBody
                 int wx = cx * 16 + lx;
                 int wz = cz * 16 + lz;
                 int top = QuantizeY(SurfaceFSample(yGrid, mapW, mapH, wx, wz, scale), wx, wz);
-                if (top < SeaLevel)
+                int wTop = WaterTopAt(waterTop, mapW, mapH, FloorDiv(wx, scale), FloorDiv(wz, scale));
+                if (wTop != NoWater)
                 {
-                    top = SeaLevel;     // 水列最高点是水面
+                    top = Math.Max(wTop, top + 1);      // 水列最高点是水面
+                }
+                else if (top < SeaLevel)
+                {
+                    top = SeaLevel;                     // 岩浆湖列最高点是岩浆面
                 }
                 cols[lz * 16 + lx] = top + 1 - MinY;
             }
