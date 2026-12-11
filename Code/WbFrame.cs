@@ -711,12 +711,30 @@ public static class WbSnapshot
                     break;
                 }
                 int kingdomId = actor.kingdom != null ? (int)actor.kingdom.id : 0;
+
+                // 位置取**连续**坐标，不是格子坐标：
+                //   `BaseSimObject.current_position` 是单位自己 MoveTowards 出来的小数格位置
+                //   （`Actor.updateMovement` 里往 `next_step_position` 一格一格走），
+                //   而 `WorldTile.posV3 = tile + sprite_offset`，sprite_offset = (0.5, 0.5)，
+                //   所以它和 `at.pos + 0.5`（格子中心）是同一套坐标，不用补偏移。
+                // 用格子坐标的话，单位位置永远吸附在格心，位移的最小粒度就是 1 格 = 4 方块，
+                // MC 那边发得再勤也只能是「四格一跳」。
+                // 刚生成 / 被传送时它可能是 `Globals.emptyVector`(-100000,-10000)，那就退回格心。
+                float ax = at != null ? at.pos.x + 0.5f : 0f;
+                float ay = at != null ? at.pos.y + 0.5f : 0f;
+                Vector2 cp = actor.current_position;
+                if (cp.x >= -1f && cp.y >= -1f && cp.x <= _w + 1 && cp.y <= _h + 1)
+                {
+                    ax = cp.x;
+                    ay = cp.y;
+                }
+
                 var dto = new WbActor
                 {
                     id = ad.id,
                     race = actor.asset != null ? actor.asset.id : "unknown",
-                    x = at != null ? at.pos.x + 0.5f : 0f,
-                    y = at != null ? at.pos.y + 0.5f : 0f,
+                    x = ax,
+                    y = ay,
                     hp = actor.getHealth(),
                     max_hp = actor.getMaxHealth(),
                     kingdom = kingdomId,
