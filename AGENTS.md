@@ -1,6 +1,6 @@
 # WorldBox MC Bridge
 
-WorldBox 里直接开一个 Minecraft 1.21.1 服务端，把世界铺成方块同步过去；MC 玩家反过来在 WorldBox 里有一个自定义生物化身（asset id `mc_player`）和一个王国，下线就消失。
+WorldBox 里直接开一个 Minecraft 1.21.1 服务端，把世界铺成方块同步过去；MC 玩家反过来在 WorldBox 里有一个人类化身（原版 `human` 单位）和一个王国，下线就自动杀掉。
 
 只有一个进程。不用额外程序，不用 Java，服务端线程就跑在 `worldbox.exe` 里面，监听 25565。
 
@@ -21,12 +21,11 @@ Main.Update()                       McServer 主循环
 
 ## 文件
 
-- `Code/Main.cs`：入口，管帧节奏、装钩子、启动即注册 `mc_player` 资产、起服务端、每帧驱动玩家化身的 tick
+- `Code/Main.cs`：入口，管帧节奏、装钩子、起服务端、每帧驱动玩家化身的 tick
 - `Code/WbFrame.cs`：`WbFrame` + 采集器 `WbSnapshot`。素材分类、增量、发布用的轮转槽
 - `Code/DirtyTiles.cs`：`MapBox.setTileDirty` 的 Harmony postfix，记下改过的格子
 - `Code/WbAccess.cs`：需要反射才能拿到的游戏字段，集中缓存（含房子的等级/废墟、麦田成长等级）
-- `Code/McPlayerAsset.cs`：玩家化身那个自定义生物（克隆人类 + 自带一套贴图帧）
-- `Code/McPlayerActor.cs`：MC 玩家 → 自定义生物，给他建个真王国，下线就抹掉
+- `Code/McPlayerActor.cs`：MC 玩家 → 原版 `human` 单位，给他建个真王国，下线自动杀掉
 - `Code/Mc/McServer.cs`：握手、登录、configuration、play，区块推送与重发，主循环；掉地兜底
 - `Code/Mc/McChunkBody.cs`：区块包体，地形、调色板、光照、heightmap
 - `Code/Mc/WbBiome.cs`：群系 → 生物群系 / 地表方块
@@ -105,7 +104,7 @@ WorldBox 的群系（`t.Type.biome_id`，形如 `biome_grass`）到 MC 的映射
 | `LookupMc()`（`:56`~`:96`） | `biome_xxx` → MC 群系，按温带 / 干旱 / 湿热 / 寒冷 / 特殊 / 生物污染分组 |
 | `McId()`（`:109`） | 查上表；查不到按地表方块 `ByBlock()` 兜底；再不行给 Plains |
 | `ByBlock()`（`:124`） | 没有群系标记时按方块材质给群系：水→ocean、冰→frozen_ocean、雪→snowy_plains、岩浆→basalt_deltas、沙/黏土→beach、岩石→stony_peaks、其余→plains |
-| `Surface()`（`:148`） | **群系 → 地表方块**：permafrost/celestial→雪、desert→沙、rocklands→石、wasteland/tumor/pumpkin→粗土、infernal→下界岩、corrupted/paradox→深板岩、singularity→黑石、crystal/candy→方解石、cybertile→平滑玄武岩、mushroom/enchanted/biomass→苔藓 |
+| `Surface()`（`:148`） | **群系 → 地表方块**：permafrost→雪、celestial→紫水晶、desert→沙、rocklands→石、wasteland/tumor/pumpkin→粗土、infernal→下界岩、corrupted/paradox→深板岩、singularity→黑石、crystal→钻石块、candy→粉色羊毛、cybertile→平滑玄武岩、mushroom/enchanted/biomass→苔藓 |
 
 上下游：
 

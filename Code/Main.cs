@@ -60,11 +60,6 @@ namespace WbMcBridge
 
             DirtyTiles.Install();
 
-            // 资产必须在任何读档之前注册好：存档里我们的化身单位带 asset_id="mc_player"，
-            // 而 ActorManager.loadObject 查不到资产会直接空引用（读档中断 → 退回默认地图）。
-            // 这里只加模板，不生成实体；实体仍然只在玩家进服时 spawn。
-            McPlayerAsset.Ensure();
-
             _mc = new McServer(_modFolder);
             bool ok = _mc.Start();
             Log(ok ? "[main] Minecraft server ready on 25565" : "[main] MC server failed to start");

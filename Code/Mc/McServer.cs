@@ -576,7 +576,7 @@ public sealed class McServer
                 // 所以这里把 z 翻回去，否则化身在地图上会上下颠倒。
                 WbSnapshot.FocusTileX = (int)Math.Floor(x / BlocksPerTile);
                 WbSnapshot.FocusTileZ = sess.MapH - 1 - (int)Math.Floor(z / BlocksPerTile);
-                // 在 WorldBox 的地图上把玩家显示成自定义生物（McPlayerAsset）
+                // 在 WorldBox 的地图上把玩家显示成一个人类单位
                 WbMcBridge.McPlayerActor.Set(sess.SelfId, sess.Name,
                     WbSnapshot.FocusTileX, WbSnapshot.FocusTileZ, true);
                 int ncx = FloorDiv((int)Math.Floor(x), 16);

@@ -5,8 +5,7 @@ using UnityEngine;
 namespace WbMcBridge
 {
     /// <summary>
-    /// 把一个 Minecraft 玩家在 WorldBox 的地图上显示成一个自定义生物
-    /// （见 <see cref="McPlayerAsset"/>），并周期性闪一下作「定位提示」。
+    /// 把一个 Minecraft 玩家在 WorldBox 的地图上显示成一个**人类单位**，并周期性闪一下作「定位提示」。
     ///
     /// <para>源码依据（.decompiled_sources）：</para>
     /// <list type="bullet">
@@ -20,13 +19,16 @@ namespace WbMcBridge
     /// 这里用 <c>KingdomManager.makeNewCivKingdom(actor, null, false)</c> 给他建一个真实王国：
     /// 该方法内部会做 <c>actor.joinKingdom(kingdom)</c> + <c>kingdom.setKing(actor)</c>，
     /// 于是 <c>isKing()</c> 为真，君主旗标自动出现。</item>
-    /// <item>断开连接时必须把化身从世界里抹掉：<c>Actor.dieAndDestroy(AttackType)</c> 走
+    /// <item>断开连接时把化身从世界里抹掉：<c>Actor.dieAndDestroy(AttackType)</c> 走
     /// <c>die(pDestroy: true)</c>，会从 units 池里移除；王国没人了就跟着删，免得
     /// 每次上下线都留一个空王国。</item>
     /// </list>
     /// </summary>
     public static class McPlayerActor
     {
+        /// <summary>人类单位的 actor asset id</summary>
+        public const string HumanAssetId = "human";
+
         private sealed class Entry
         {
             public int ConnId;
@@ -151,12 +153,11 @@ namespace WbMcBridge
                     {
                         continue;
                     }
-                    string assetId = McPlayerAsset.Ensure();
-                    Actor made = world.units.spawnNewUnit(assetId, tile, false, false, 0f, null, false, true);
+                    Actor made = world.units.spawnNewUnit(HumanAssetId, tile, false, false, 0f, null, false, true);
                     if (made == null)
                     {
                         e.SpawnFailed = true;
-                        Main.Log("[player] spawnNewUnit('" + assetId + "') 返回 null，检查 actor asset id");
+                        Main.Log("[player] spawnNewUnit('" + HumanAssetId + "') 返回 null，检查 actor asset id");
                         continue;
                     }
                     e.Unit = made;
