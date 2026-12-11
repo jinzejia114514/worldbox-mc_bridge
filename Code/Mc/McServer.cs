@@ -30,6 +30,12 @@ public sealed class McServer
     /// <summary>同一时刻最多同步多少个单位</summary>
     public const int EntityMaxCount = 64;
 
+    /// <summary>
+    /// 生物位置同步的间隔（毫秒）。20 Hz = 50 ms，比 50 小一点是因为主循环
+    /// `Thread.Sleep(10)` 在 Windows 上实际约 15.6 ms 一轮，取 45 才能稳定卡到 3 轮一发的 ~21 Hz。
+    /// </summary>
+    public const int EntityTickMs = 45;
+
     /// <summary>空群系名表：老帧 / 反序列化出 null 时用它兜底，别让采集端少给字段把服务端线程炸了</summary>
     private static readonly string[] BiomeNamesEmpty = new string[0];
 
@@ -284,7 +290,7 @@ public sealed class McServer
         public bool HasPos;
         public int SelfId;
         public string Name = "player";
-        public double EntTick;
+        public long EntMs;             // 上一次生物同步的时间（Environment.TickCount64）
         public readonly Dictionary<long, long> Hashes = new Dictionary<long, long>();
         public bool Dumped;
     }
@@ -500,11 +506,14 @@ public sealed class McServer
                     continue;
                 }
 
-                // ---- 生物同步：和地形无关，按自己的节奏跑（约 5 Hz）----
-                sess.EntTick += 0.015;
-                if (sess.EntTick >= 0.2 && sess.HasPos)
+                // ---- 生物同步：和地形无关，按自己的节奏跑（20 Hz，跟 MC 的 tick 对齐）----
+                // 客户端对实体位置没有"到达插值"以外的平滑（lerpTo 只跑 3 tick），
+                // 发得慢了就是一闪一闪，所以这里按毫秒卡节拍，不用固定增量累加
+                // （主循环 Thread.Sleep(10) 实际约 15 ms 一轮，累加会漂）
+                long nowMs = Environment.TickCount;
+                if (sess.HasPos && nowMs - sess.EntMs >= EntityTickMs)
                 {
-                    sess.EntTick = 0;
+                    sess.EntMs = nowMs;
                     sess.Entities.Update(s, cur, sess.PX, sess.PY, sess.PZ,
                         sess.YGrid, sess.MapW, sess.MapH, BlocksPerTile,
                         EntityRadiusBlocks, EntityMaxCount,

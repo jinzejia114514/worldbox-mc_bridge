@@ -23,6 +23,20 @@ public static class McEntityBody
     public const int PlaySetEntityData = 88;
     public const int PlayRemoveEntities = 66;
     public const int PlayTeleportEntity = 112;
+    /// <summary>rel_entity_move：只发位置（相对上一次的位移）</summary>
+    public const int PlayMoveEntityPos = 46;
+    /// <summary>entity_move_look：位置 + 朝向</summary>
+    public const int PlayMoveEntityPosRot = 47;
+    /// <summary>entity_look：只有朝向</summary>
+    public const int PlayMoveEntityRot = 48;
+    /// <summary>entity_head_rotation：头部朝向（不发给客户端的话头会一直朝着出生方向）</summary>
+    public const int PlayRotateHead = 72;
+
+    /// <summary>相对位移的单位：1/4096 格（<c>VecDeltaCodec</c> 的 TRUNCATION_STEPS）</summary>
+    public const double PosSteps = 4096.0;
+
+    /// <summary>单轴能塞进 short 的上限，约 7.8 格；超过就得用 teleport 重设基准</summary>
+    public const double PosMaxStep = 32000.0 / PosSteps;
 
     /// <summary>1.21.1 entity_type 注册表里 minecraft:rabbit 的 id（fernrumc registries.json）</summary>
     public const int EntityTypeRabbit = 84;
@@ -95,8 +109,66 @@ public static class McEntityBody
         McWire.WriteDouble(b, z);
         b.WriteByte((byte)Angle(yaw));
         b.WriteByte((byte)Angle(pitch));
-        b.WriteByte(0);                     // onGround
+        b.WriteByte(1);                     // onGround
         return b.ToArray();
+    }
+
+    /// <summary>
+    /// entity_move_look 包体：位置（相对上一次的位移，1/4096 格）+ 朝向。
+    ///
+    /// 客户端 `handleMoveEntity` 会用 `VecDeltaCodec` 把位移加回上一次的基准位置，
+    /// 所以这里的 <paramref name="dx"/> 等是**增量**，不是绝对坐标。
+    /// 位移全为 0 时客户端会直接返回基准位置（见 `VecDeltaCodec.decode`）。
+    /// </summary>
+    public static byte[] MoveEntityPosRot(int entityId, int dx, int dy, int dz, float yaw, float pitch)
+    {
+        var b = new MemoryStream(16);
+        McWire.WriteVarInt(b, entityId);
+        WriteShort(b, dx);
+        WriteShort(b, dy);
+        WriteShort(b, dz);
+        b.WriteByte((byte)Angle(yaw));
+        b.WriteByte((byte)Angle(pitch));
+        b.WriteByte(1);                     // onGround：贴着地走，不然客户端当成在坠落
+        return b.ToArray();
+    }
+
+    /// <summary>rel_entity_move 包体：只有位置</summary>
+    public static byte[] MoveEntityPos(int entityId, int dx, int dy, int dz)
+    {
+        var b = new MemoryStream(12);
+        McWire.WriteVarInt(b, entityId);
+        WriteShort(b, dx);
+        WriteShort(b, dy);
+        WriteShort(b, dz);
+        b.WriteByte(1);                     // onGround
+        return b.ToArray();
+    }
+
+    /// <summary>entity_look 包体：只有朝向</summary>
+    public static byte[] MoveEntityRot(int entityId, float yaw, float pitch)
+    {
+        var b = new MemoryStream(8);
+        McWire.WriteVarInt(b, entityId);
+        b.WriteByte((byte)Angle(yaw));
+        b.WriteByte((byte)Angle(pitch));
+        b.WriteByte(1);                     // onGround
+        return b.ToArray();
+    }
+
+    /// <summary>entity_head_rotation 包体：头朝哪边</summary>
+    public static byte[] RotateHead(int entityId, float headYaw)
+    {
+        var b = new MemoryStream(8);
+        McWire.WriteVarInt(b, entityId);
+        b.WriteByte((byte)Angle(headYaw));
+        return b.ToArray();
+    }
+
+    /// <summary>朝向角（度）→ 1/256 圈的那个字节，给外面比较"朝向变没变"用</summary>
+    public static byte AngleByte(float degrees)
+    {
+        return (byte)Angle(degrees);
     }
 
     /// <summary>remove_entities 包体</summary>

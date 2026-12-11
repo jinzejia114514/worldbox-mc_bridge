@@ -14,9 +14,32 @@ public sealed class McEntitySync
     private sealed class Spawned
     {
         public int EntityId;
+
+        /// <summary>客户端当前的位置基准（= 我们最后一次发出去的那一点，已量化到 1/4096 格）</summary>
         public double X;
         public double Y;
         public double Z;
+
+        /// <summary>当前朝向（度）；转身是逐步转的，不直接跳到目标</summary>
+        public float Yaw;
+
+        /// <summary>上一次发出去的头部朝向字节，用来判断要不要重发 rotate_head</summary>
+        public byte HeadByte;
+    }
+
+    /// <summary>每 tick 最多转多少度。转身太急的话兔子会像抽搐</summary>
+    private const float MaxTurnPerTick = 30f;
+
+    /// <summary>横向位移超过这个值（格）才算"在走"，才更新朝向</summary>
+    private const double TurnThreshold = 0.03;
+
+    /// <summary>角度归一到 [-180,180]</summary>
+    private static float WrapDegrees(float a)
+    {
+        a = a % 360f;
+        if (a > 180f) a -= 360f;
+        if (a < -180f) a += 360f;
+        return a;
     }
 
     private readonly Dictionary<long, Spawned> _byUnit = new Dictionary<long, Spawned>();
@@ -92,19 +115,13 @@ public sealed class McEntitySync
             }
 
             alive.Add(a.id);
-            Spawned sp;
-            if (!_byUnit.TryGetValue(a.id, out sp))
+            if (!_byUnit.ContainsKey(a.id))
             {
                 toSpawn.Add(a);
             }
             else
             {
-                double mdx = bx - sp.X;
-                double mdz = bz - sp.Z;
-                if (mdx * mdx + mdz * mdz > 0.04)      // 移动超过 0.2 格才发
-                {
-                    toMove.Add(a);
-                }
+                toMove.Add(a);
             }
         }
 
@@ -153,11 +170,16 @@ public sealed class McEntitySync
             byte[] name = McEntityBody.SetName(eid, DisplayName(a));
             McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(name, 0, name.Length)));
 
+            // 生成后再补一发 teleport：客户端的位置编解码器基准是从 (0,0,0) 起算的，
+            // 不先对齐的话第一批相对位移会被当成「从世界原点飞过来」。
+            byte[] tp = McEntityBody.Teleport(eid, bx, by, bz, 0f, 0f);
+            McWire.Send(s, McWire.Frame(McEntityBody.PlayTeleportEntity, b => b.Write(tp, 0, tp.Length)));
+
             _byUnit[a.id] = new Spawned { EntityId = eid, X = bx, Y = by, Z = bz };
             _byEntity[eid] = a.id;
         }
 
-        // 移动的
+        // 移动的：每 tick 发一次相对位移，客户端一直在插值追赶 → 连续走
         for (int i = 0; i < toMove.Count; i++)
         {
             WbActor a = toMove[i];
@@ -169,11 +191,77 @@ public sealed class McEntitySync
             double bx = a.x * blocksPerTile;
             double bz = BlockZFromTileY(a.y, mapH, blocksPerTile);
             double by = GroundY(yGrid, mapW, mapH, bx, bz, blocksPerTile);
-            byte[] tp = McEntityBody.Teleport(sp.EntityId, bx, by, bz, 0f, 0f);
-            McWire.Send(s, McWire.Frame(McEntityBody.PlayTeleportEntity, b => b.Write(tp, 0, tp.Length)));
-            sp.X = bx;
-            sp.Y = by;
-            sp.Z = bz;
+
+            // 朝向：按这一 tick 的横向位移算，够不到阈值就保持原朝向
+            double hdx = bx - sp.X;
+            double hdz = bz - sp.Z;
+            bool moved = hdx * hdx + hdz * hdz >= TurnThreshold * TurnThreshold;
+            float yaw = sp.Yaw;
+            if (moved)
+            {
+                float want = (float)(Math.Atan2(-hdx, hdz) * (180.0 / Math.PI));
+                float turn = WrapDegrees(want - sp.Yaw);
+                if (turn > MaxTurnPerTick)
+                {
+                    turn = MaxTurnPerTick;
+                }
+                else if (turn < -MaxTurnPerTick)
+                {
+                    turn = -MaxTurnPerTick;
+                }
+                yaw = WrapDegrees(sp.Yaw + turn);
+            }
+
+            // 位移量化到 1/4096 格：客户端解码后就是「基准 + 增量」，所以基准也跟着量化，
+            // 免得四舍五入误差一格一格攒起来。
+            double ex = bx - sp.X;
+            double ey = by - sp.Y;
+            double ez = bz - sp.Z;
+            if (Math.Abs(ex) > McEntityBody.PosMaxStep
+                || Math.Abs(ey) > McEntityBody.PosMaxStep
+                || Math.Abs(ez) > McEntityBody.PosMaxStep)
+            {
+                // 一步跨太远（传送、区块切换）：用 teleport 重设基准
+                byte[] tp = McEntityBody.Teleport(sp.EntityId, bx, by, bz, yaw, 0f);
+                McWire.Send(s, McWire.Frame(McEntityBody.PlayTeleportEntity, b => b.Write(tp, 0, tp.Length)));
+                sp.X = bx;
+                sp.Y = by;
+                sp.Z = bz;
+            }
+            else
+            {
+                int qx = (int)Math.Round(ex * McEntityBody.PosSteps);
+                int qy = (int)Math.Round(ey * McEntityBody.PosSteps);
+                int qz = (int)Math.Round(ez * McEntityBody.PosSteps);
+                bool turned = McEntityBody.AngleByte(yaw) != McEntityBody.AngleByte(sp.Yaw);
+                if (qx == 0 && qy == 0 && qz == 0)
+                {
+                    if (!turned)
+                    {
+                        continue;               // 站着没动也没转身：这一 tick 什么都不用发
+                    }
+                    byte[] rot = McEntityBody.MoveEntityRot(sp.EntityId, yaw, 0f);
+                    McWire.Send(s, McWire.Frame(McEntityBody.PlayMoveEntityRot, b => b.Write(rot, 0, rot.Length)));
+                }
+                else
+                {
+                    byte[] mv = McEntityBody.MoveEntityPosRot(sp.EntityId, qx, qy, qz, yaw, 0f);
+                    McWire.Send(s, McWire.Frame(McEntityBody.PlayMoveEntityPosRot, b => b.Write(mv, 0, mv.Length)));
+                    sp.X += qx / McEntityBody.PosSteps;
+                    sp.Y += qy / McEntityBody.PosSteps;
+                    sp.Z += qz / McEntityBody.PosSteps;
+                }
+            }
+            sp.Yaw = yaw;
+
+            // 头朝着身体的方向转：不发 rotate_head 的话头会一直朝着出生时的方向
+            byte head = McEntityBody.AngleByte(yaw);
+            if (head != sp.HeadByte)
+            {
+                sp.HeadByte = head;
+                byte[] hd = McEntityBody.RotateHead(sp.EntityId, yaw);
+                McWire.Send(s, McWire.Frame(McEntityBody.PlayRotateHead, b => b.Write(hd, 0, hd.Length)));
+            }
         }
     }
 
