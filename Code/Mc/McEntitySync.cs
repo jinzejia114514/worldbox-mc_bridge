@@ -147,9 +147,13 @@ public sealed class McEntitySync
             }
         }
 
+        // 受击 / 死亡：**必须排在删除之前**，否则「这一帧发现它死了」会先被下面的删除逻辑
+        // 把实体 remove 掉，死亡动画还没开始就没了。
+        long nowMs = Environment.TickCount;
+        ConsumeEvents(s, frame, nowMs);
+
         // 消失的：死亡 / 走远 / 从帧里掉了
         List<int> removed = null;
-        long nowMs = Environment.TickCount;
         foreach (var kv in _byUnit)
         {
             if (!alive.Contains(kv.Key))
@@ -343,34 +347,51 @@ public sealed class McEntitySync
 
         // 受击 / 死亡：不是只为玩家攻击准备的 —— WorldBox 里单位互相打、被雷劈、
         // 饿死都会让血量掉或者人消失，这些都从帧里的 events 来。
-        if (frame.events != null && frame.events.Count > 0)
+    }
+
+    /// <summary>
+    /// 处理这一帧的单位事件：受击发 hurt_animation，死亡发 entity_status(3) 并把实体标成
+    /// 「正在死」—— 删除逻辑会跳过它，等动画演完再 remove。
+    /// </summary>
+    private void ConsumeEvents(NetworkStream s, WbFrame frame, long nowMs)
+    {
+        if (frame.events == null || frame.events.Count == 0)
         {
-            for (int i = 0; i < frame.events.Count; i++)
+            return;
+        }
+        for (int i = 0; i < frame.events.Count; i++)
+        {
+            WbEvent ev = frame.events[i];
+            if (ev == null)
             {
-                WbEvent ev = frame.events[i];
-                if (ev == null)
+                continue;
+            }
+            Spawned sp;
+            if (!_byUnit.TryGetValue(ev.id, out sp))
+            {
+                continue;       // 没同步过这只（太远 / 已删）
+            }
+            if (ev.kind == 2)
+            {
+                // 死亡：客户端收到 entity_status(3) 会播死亡音效并进入倒地姿态。
+                // 已经在死就别重复发，免得每次采样都重置一次死亡计时。
+                if (sp.DyingUntil > nowMs)
                 {
                     continue;
                 }
-                Spawned sp;
-                if (!_byUnit.TryGetValue(ev.id, out sp))
+                byte[] st = McEntityBody.EntityEvent(sp.EntityId, 3);
+                McWire.Send(s, McWire.Frame(McEntityBody.PlayEntityEvent, b => b.Write(st, 0, st.Length)));
+                sp.DyingUntil = nowMs + DyingMs;
+            }
+            else
+            {
+                if (sp.DyingUntil > nowMs)
                 {
-                    continue;       // 没同步过这只（太远 / 已删）
+                    continue;       // 尸体上不用再演受击
                 }
-                if (ev.kind == 2)
-                {
-                    // 死亡：客户端收到 entity_status(3) 会自己播死亡音效 + 倒地姿态，
-                    // 实体留一会儿再删，不然动画还没开始就没了
-                    byte[] st = McEntityBody.EntityEvent(sp.EntityId, 3);
-                    McWire.Send(s, McWire.Frame(McEntityBody.PlayEntityEvent, b => b.Write(st, 0, st.Length)));
-                    sp.DyingUntil = nowMs + DyingMs;
-                }
-                else
-                {
-                    // 受击：hurt_animation 会让客户端把 hurtTime 设成 10 tick（红色闪烁 + 后仰）
-                    byte[] hurt = McEntityBody.HurtAnimation(sp.EntityId, sp.Yaw + 180f);
-                    McWire.Send(s, McWire.Frame(McEntityBody.PlayHurtAnimation, b => b.Write(hurt, 0, hurt.Length)));
-                }
+                // 受击：hurt_animation 会让客户端把 hurtTime 设成 10 tick（红色闪烁 + 后仰）
+                byte[] hurt = McEntityBody.HurtAnimation(sp.EntityId, sp.Yaw + 180f);
+                McWire.Send(s, McWire.Frame(McEntityBody.PlayHurtAnimation, b => b.Write(hurt, 0, hurt.Length)));
             }
         }
     }
