@@ -266,13 +266,10 @@ namespace WbMcBridge
             // 地表方块：先按材质，再按水/岸带修正（和 McChunkBody.BuildSections 完全同口径）
             int surfaceY = SurfaceYAt(view, wx, wz);
             int block = McChunkBody.BlockFor(kind);
-            // 有没有水看像素格（BuildWaterTop 算好的水面），不看高度
+            // 有没有水看像素格（BuildWaterTop 算好的水面），不看高度；
+            // 地面高过水面的列是岸，不给水
             int waterTop = WaterTopOf(view, cell);
-            bool liquid = waterTop != McChunkBody.NoWater;
-            if (liquid && waterTop <= surfaceY)
-            {
-                waterTop = surfaceY + 1;             // 至少留一格水
-            }
+            bool liquid = waterTop != McChunkBody.NoWater && waterTop > surfaceY;
             if (liquid)
             {
                 if (block != McChunkBody.Blocks.Lava)
