@@ -60,6 +60,10 @@ namespace WbMcBridge
 
             DirtyTiles.Install();
 
+            // 临时手段：把 WorldBox 的单位速度压下来（一格 = MC 四格，原速在 MC 里就是闪现）。
+            // 删 WbSpeedCap.cs 和这一行就完全恢复，别的地方没有依赖。
+            WbSpeedCap.Install();
+
             _mc = new McServer(_modFolder);
             bool ok = _mc.Start();
             Log(ok ? "[main] Minecraft server ready on 25565" : "[main] MC server failed to start");
