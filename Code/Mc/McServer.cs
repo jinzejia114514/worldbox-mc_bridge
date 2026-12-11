@@ -63,6 +63,9 @@ public sealed class McServer
     //   configuration：sb custom_payload=2、cb custom_payload=1
     const int PlayCustomPayload = 25;           // clientbound play
     const int SbPlayCustomPayload = 18;         // serverbound play
+    // 紧挨着 custom_payload 的下一个包（debug_sample_subscription）。它的载荷是 long，
+    // 单独接一下是为了别让它在分发里落到 default 分支而看不出「客户端到底发了什么」。
+    const int SbDebugSampleSubscription = 19;
     const int ConfigCustomPayload = 1;          // clientbound configuration
     const int SbConfigCustomPayload = 2;        // serverbound configuration
 
@@ -269,6 +272,8 @@ public sealed class McServer
         public int CenterCz;
         public readonly HashSet<long> Sent = new HashSet<long>();
         public readonly McEntitySync Entities = new McEntitySync();
+        /// <summary>这条连接上见过、并且已经打过日志的插件通道（DH 以外的）</summary>
+        public readonly HashSet<string> SeenChannels = new HashSet<string>();
         /// <summary>这条连接的 Distant Horizons 会话（DH 客户端自己发起，所以无状态也能跑）</summary>
         public WbMcBridge.DhSession Dh;
         public double PX;
@@ -323,6 +328,7 @@ public sealed class McServer
         WbMcBridge.Main.Log("[mc] " + who + ": sent " + _configBlob.Length + " bytes of configuration");
 
         bool finished = false;
+        var configChannels = new HashSet<string>();
         for (int i = 0; i < 32 && !finished; i++)
         {
             if (!ReadPacket(s, out id, out body))
@@ -333,13 +339,9 @@ public sealed class McServer
             {
                 finished = true;
             }
-            else if (id == SbConfigCustomPayload)
+            else if (id == SbConfigCustomPayload || id == SbPlayCustomPayload)
             {
-                byte[] dhPayload;
-                if (TryReadDhPayload(body, out dhPayload))
-                {
-                    dh.TryHandle(dhPayload);
-                }
+                HandleCustomPayload(dh, who, id, body, configChannels);
             }
         }
         if (!finished)
@@ -601,45 +603,86 @@ public sealed class McServer
             case SbSwing:
                 return true;
             case SbPlayCustomPayload:
-            {
-                // 只认 distanthorizons:msg；其它插件通道（Fabric API 的 register 之类）原样忽略，
-                // 和以前「当未知包跳过」的行为一致
-                byte[] dhPayload;
-                if (TryReadDhPayload(body, out dhPayload) && sess.Dh != null)
-                {
-                    sess.Dh.TryHandle(dhPayload);
-                }
-
+            case SbDebugSampleSubscription:
+                HandleCustomPayload(sess.Dh, sess.Who, id, body, sess.SeenChannels);
                 return true;
-            }
             default:
                 return true;
         }
     }
 
     /// <summary>
-    /// 从 `custom_payload` 的 body 里取出（通道名 → 剩余载荷）。
-    /// 通道不是 DH 的、或者载荷为空，返回 false —— 调用方照旧当没看见。
+    /// 处理一条 `custom_payload`：通道是 `distanthorizons:msg` 就交给 DH 会话，
+    /// 其它通道按「不认识的插件通道」忽略，但**每条连接每个通道记一行日志** ——
+    /// 手搓服务端没有任何通道注册机制，客户端发了什么只能靠这一行看出来。
     /// </summary>
-    private static bool TryReadDhPayload(MemoryStream body, out byte[] payload)
+    private static void HandleCustomPayload(WbMcBridge.DhSession dh, string who, int packetId, MemoryStream body, HashSet<string> loggedChannels)
     {
+        string channel;
+        byte[] payload;
+        if (!TryReadCustomPayload(body, out channel, out payload))
+        {
+            return;
+        }
+
+        if (channel == WbMcBridge.DhWire.Channel)
+        {
+            dh?.TryHandle(payload);
+            return;
+        }
+
+        if (payload.Length > 0 && loggedChannels != null && loggedChannels.Add(channel))
+        {
+            WbMcBridge.Main.Log("[mc] " + who + ": 忽略插件通道 '" + channel + "' " + payload.Length + " B (id=" + packetId + ")");
+        }
+    }
+
+    /// <summary>
+    /// 从 `custom_payload` 的 body 拆出（通道名 → 剩余载荷）。
+    /// 通道名是 VarInt 长度 + UTF-8，长度必须落在剩余字节内 —— 相邻包（例如
+    /// debug_sample_subscription，载荷只有一个 long）喂进来的垃圾字节不能当成长度去分配。
+    /// </summary>
+    private static bool TryReadCustomPayload(MemoryStream body, out string channel, out byte[] payload)
+    {
+        channel = null;
         payload = null;
+
         try
         {
-            string channel = McWire.ReadString(body);
-            if (channel != WbMcBridge.DhWire.Channel)
+            int nameLen = McWire.ReadVarInt(body);
+            if (nameLen <= 0 || nameLen > 256)
             {
                 return false;
             }
 
-            long left = body.Length - body.Position;
-            if (left <= 0 || left > int.MaxValue)
+            if (body.Length - body.Position < nameLen)
+            {
+                return false;
+            }
+
+            byte[] name = new byte[nameLen];
+            int read = 0;
+            while (read < name.Length)
+            {
+                int n = body.Read(name, read, name.Length - read);
+                if (n <= 0)
+                {
+                    return false;
+                }
+
+                read += n;
+            }
+
+            channel = Encoding.UTF8.GetString(name);
+
+            int left = (int)(body.Length - body.Position);
+            if (left <= 0)
             {
                 return false;
             }
 
             payload = new byte[left];
-            int read = 0;
+            read = 0;
             while (read < payload.Length)
             {
                 int n = body.Read(payload, read, payload.Length - read);
