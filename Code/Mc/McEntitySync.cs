@@ -25,7 +25,23 @@ public sealed class McEntitySync
 
         /// <summary>上一次发出去的头部朝向字节，用来判断要不要重发 rotate_head</summary>
         public byte HeadByte;
+
+        /// <summary>平滑后的位置（这一 tick 真正发出去的点）</summary>
+        public double SampleX;
+        public double SampleY;
+        public double SampleZ;
+        public bool HasSample;
     }
+
+    /// <summary>
+    /// 位置平滑系数：每 tick 朝采样点走掉差距的百分之多少。
+    /// 0.35 ≈ 时间常数 2.5 个 tick（120 ms），足够抹平 20/21 Hz 的节拍差，
+    /// 又不会让单位明显拖在后面。
+    /// </summary>
+    private const double SmoothFactor = 0.35;
+
+    /// <summary>平滑位置和采样点差不到这么近就直接贴上去（格）</summary>
+    private const double SnapDistance = 0.01;
 
     /// <summary>每 tick 最多转多少度。转身太急的话兔子会像抽搐</summary>
     private const float MaxTurnPerTick = 30f;
@@ -207,6 +223,36 @@ public sealed class McEntitySync
             double bz = BlockZFromTileY(a.y, mapH, blocksPerTile);
             double by = GroundY(yGrid, mapW, mapH, bx, bz, blocksPerTile);
 
+            // 平滑：位置朝采样点指数逼近。
+            // WorldBox 那边是 20 Hz 采一帧，我们这边 tick ≈ 21 Hz，两边节奏对不齐时
+            // 会出现「这一 tick 走两步、下一 tick 一步不走」的抖动；指数逼近把采样台阶抹成匀速，
+            // 之后客户端那层 lerpTo 再 polish 一遍。
+            if (!sp.HasSample)
+            {
+                sp.SampleX = bx;
+                sp.SampleY = by;
+                sp.SampleZ = bz;
+                sp.HasSample = true;
+            }
+            // 差距小于 1/100 格就直接贴上去：不然站在原地的单位会一直发 1/4096 的微小位移，永远在爬
+            if (Math.Abs(bx - sp.SampleX) < SnapDistance
+                && Math.Abs(by - sp.SampleY) < SnapDistance
+                && Math.Abs(bz - sp.SampleZ) < SnapDistance)
+            {
+                sp.SampleX = bx;
+                sp.SampleY = by;
+                sp.SampleZ = bz;
+            }
+            else
+            {
+                sp.SampleX += (bx - sp.SampleX) * SmoothFactor;
+                sp.SampleY += (by - sp.SampleY) * SmoothFactor;
+                sp.SampleZ += (bz - sp.SampleZ) * SmoothFactor;
+            }
+            bx = sp.SampleX;
+            by = sp.SampleY;
+            bz = sp.SampleZ;
+
             // 朝向：按这一 tick 的横向位移算，够不到阈值就保持原朝向
             double hdx = bx - sp.X;
             double hdz = bz - sp.Z;
@@ -242,6 +288,10 @@ public sealed class McEntitySync
                 sp.X = bx;
                 sp.Y = by;
                 sp.Z = bz;
+                // 平滑状态也跟着跳过去，否则传送之后还要慢慢追一段
+                sp.SampleX = bx;
+                sp.SampleY = by;
+                sp.SampleZ = bz;
             }
             else
             {
