@@ -40,11 +40,18 @@ public static class McEntityBody
 
     const int MetaCustomName = 2;
     const int MetaCustomNameVisible = 3;
-    /// <summary>set_entity_data 的 serializer 编号（EntityDataSerializers 注册顺序）</summary>
+    /// <summary>set_entity_data 的 serializer 编号（EntityDataSerializers 注册顺序，从 0 数起）</summary>
     const int SerializerOptionalComponent = 6;
     const int SerializerBoolean = 8;
-    /// <summary>VILLAGER_DATA：写三个 varint（biome 类型 / 职业 / 等级）</summary>
-    const int SerializerVillagerData = 20;
+    /// <summary>
+    /// VILLAGER_DATA：写三个 varint（biome 类型 / 职业 / 等级）。
+    /// 编号是 `EntityDataSerializers` 里 `registerSerializer` 的序号：
+    /// BYTE 0 INT 1 LONG 2 FLOAT 3 STRING 4 COMPONENT 5 OPTIONAL_COMPONENT 6 ITEM_STACK 7
+    /// BOOLEAN 8 ROTATIONS 9 BLOCK_POS 10 OPTIONAL_BLOCK_POS 11 DIRECTION 12 OPTIONAL_UUID 13
+    /// BLOCK_STATE 14 OPTIONAL_BLOCK_STATE 15 COMPOUND_TAG 16 PARTICLE 17 PARTICLES 18 **VILLAGER_DATA 19**。
+    /// 写成 20 会被客户端当成 OPTIONAL_UNSIGNED_INT 去解析，字节对不上 → 客户端直接断线。
+    /// </summary>
+    const int SerializerVillagerData = 19;
     const int MetadataTerminator = 0xFF;
 
     /// <summary>
