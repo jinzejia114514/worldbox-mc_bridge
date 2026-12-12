@@ -1,240 +1,174 @@
-# Distant Horizons LOD 协议（DH 3.4.1 / 协议 17）
+# Distant Horizons 远景协议（DH 3.4.1 / 17）
 
-服务端要自己当 DH 数据源时必须实现的全部线格式。**依据是 DH 源码**，不是猜的：
+协议依据是 **DH 上游源码**：[主仓库 3.4.1](https://gitlab.com/distant-horizons-team/distant-horizons/-/tree/3.4.1)（`common/`、平台适配）及该版本固定的 [核心子模块 `5767db34`](https://gitlab.com/distant-horizons-team/distant-horizons-core/-/tree/5767db3484192d34fe9fb2424505d04ddc2b66ef)（`core/`、`api/`）。DH JAR 用于客户端兼容和离线解码验证，不是协议资料来源。升级时重新核对 [ModInfo](https://gitlab.com/distant-horizons-team/distant-horizons-core/-/blob/3.4.1/api/src/main/java/com/seibel/distanthorizons/coreapi/ModInfo.java) 与 [MessageRegistry](https://gitlab.com/distant-horizons-team/distant-horizons-core/-/blob/3.4.1/core/src/main/java/com/seibel/distanthorizons/core/network/messages/MessageRegistry.java)，先看协议号与注册顺序，不要猜包号。
 
-- DH 主仓库 `gitlab.com/distant-horizons-team/distant-horizons`（`common/`）
-- 核心库子模块 `gitlab.com/jeseibel/distant-horizons-core`（`core/`、`api/`）
-- 本机对照样本：`DistantHorizons-3.4.1-1.21.1-fabric-neoforge.jar`
-
-涉及的源文件：`AbstractPluginPacketSender` / `CommonPacketPayload` / `MessageRegistry` /
-`SessionConfig` / `FullDataSourceV2DTO` / `FullDataPointUtil` / `FullDataPointIdMap` /
-`FullDataMinMaxPosUtil` / `VarintUtil` / `DhDataOutputStream` / `FullDataPayload` /
-`FullDataPayloadSender` / `FullDataPayloadReceiver`。
-
-> 只要 DH 版本变了，**协议号和消息 id 表必须重新核对**，对不上客户端直接当「不支持 DH」。
+桥接入口：[DhSession.cs](Code/Mc/Dh/DhSession.cs)（时序、请求、缓存）、[DhWire.cs](Code/Mc/Dh/DhWire.cs)（消息）、[DhLodSource.cs](Code/Mc/Dh/DhLodSource.cs)（地形采样）、[DhLodEncoder.cs](Code/Mc/Dh/DhLodEncoder.cs)（DTO）。Minecraft 外层见 [PROTOCOL.md](PROTOCOL.md)。
 
 ## 1. 通道与帧
 
-- 通道：**`distant_horizons:msg`** = `ModInfo.RESOURCE_NAMESPACE`（`distant_horizons`，注意有下划线）+ `WRAPPER_PACKET_PATH`（`msg`）。<br>  写成 mod id 的 `distanthorizons:msg` 会被 NeoForge 拒：`Payload distant_horizons:msg may not be sent to the server!`
-- MC 包：play 的 `custom_payload`（cb 25 / sb 19）、configuration 的 `custom_payload`（cb 1 / sb 2）
-- 载荷（`AbstractPluginPacketSender.encodeMessage`）：
+通道是 **`distant_horizons:msg`**：命名空间来自 `ModInfo.RESOURCE_NAMESPACE`，不要用不带下划线的 mod id `distanthorizons`。
 
-```
-short protocolVersion   // ModInfo.PROTOCOL_VERSION，3.4.1 = 17
-short messageId         // 见下表，unsigned
-<message body>
+| MC 状态 | cb `custom_payload` | sb `custom_payload` |
+|---|---:|---:|
+| configuration | 1 | 2 |
+| play | 25 | **18** |
+
+Play 上行 `19` 是 `debug_sample_subscription`，不是 DH 包号。MC 包体先写 Identifier（MC 的 VarInt 字节长度 + UTF-8），剩下的字节是插件载荷，没有额外的外层长度前缀。DH 载荷如下，定长数值大端：
+
+```text
+u16 protocolVersion（3.4.1 = 17）
+u16 messageId
+message body
 ```
 
-`decodeMessage` 会校验 `protocolVersion`，不等直接回 `IncompatibleMessageInternalEvent`（等于这条连接 DH 全废）；
-解完还会检查「buffer 是否读完」，**多一个字节就是协议错误**。
+DH 消息里的字符串是 `u16 字节长度 + UTF-8`，不同于外层 MC 字符串。DH 解码要求与协议号、消息 id 和字段长度对齐；客户端解完还有剩余字节会报错。
 
 ## 2. 消息 id
 
-| id | 名称 | 方向 |
+| id | 消息 | 桥接用法 |
 |---|---|---|
-| 1 | `CloseReasonMessage` | 双向 |
-| 2 | `LevelInitMessage` | S→C |
-| 3 | `RequestLevelInitMessage` | C→S |
-| 4 | `SessionConfigMessage` | S→C（客户端也会发，用于协商） |
-| 5 | `CancelMessage` | 双向 |
-| 6 | `ExceptionMessage` | 双向 |
-| 7 | `FullDataSourceRequestMessage` | C→S |
-| 8 | `FullDataSourceResponseMessage` | S→C |
-| 9 | `FullDataPartialUpdateMessage` | S→C |
-| 10 | `FullDataSplitMessage` | S→C |
-| 11 | `CodecCrashMessage` | 双向 |
+| 1 | `CloseReasonMessage` | 不处理 |
+| 2 | `LevelInitMessage` | S→C，维度与 level key |
+| 3 | `RequestLevelInitMessage` | C→S，收到会重发初始化 |
+| 4 | `SessionConfigMessage` | 双向；桥接下发自己的固定配置，忽略客户端版本的配置值 |
+| 5 | `CancelMessage` | 不处理 |
+| 6 | `ExceptionMessage` | S→C，按请求回报错误 |
+| 7 | `FullDataSourceRequestMessage` | C→S，按 section 请求 |
+| 8 | `FullDataSourceResponseMessage` | S→C，通知使用哪个分片缓冲 |
+| 9 | `FullDataPartialUpdateMessage` | 协议有，桥接未实现主动增量 |
+| 10 | `FullDataSplitMessage` | S→C，分片传 DTO |
+| 11 | `CodecCrashMessage` | 上游仅 dev 构建注册，不是发布版必有的消息 |
 
-`AbstractTrackableMessage`（5~8）在 body 最前面多一个 `int futureId`；应答要回**同一个** `futureId`。
+`AbstractTrackableMessage`（这里为 5–8）在 body 开头写 **`i32 futureId`**，应答回同一个 id。分片的 `bufferId` 是另一套编号，不等于 `futureId`。
 
-## 2.5 发 DH 报文之前必须先登记通道（NeoForge / 原版客户端）
+## 3. 登记与握手顺序
 
-NeoForge 客户端对自定义载荷有两道校验：
+1. Minecraft **configuration** 阶段在 `finish_configuration` 前插入一个 `custom_payload`（cb 1），Identifier 为 `minecraft:register`，后跟裸字节 `distant_horizons:msg\0`。通道名用 NUL 分隔，本项目也保留末尾 NUL；这里不写 VarInt 字符串长度。NeoForge 客户端会据此登记通道，否则进入 play 后首个客户端 DH 消息可能发不出，服务端发来的 DH 报文也可能被丢弃。
+2. `play login` 发完、拿到第一份有效地形时，[McServer.cs](Code/Mc/McServer.cs) 调 `SendHandshake`，再登记一次，主动发 `LevelInit` **紧接** `SessionConfig`。不只等待客户端请求；收到 `RequestLevelInit` 时也可以再答一次。只发 level key 会停在 `LEVELS_ONLY`，有 SessionConfig 才能到 `FULL` 并请求服务器 LOD。
+3. 收到数据请求，先发所有 `FullDataSplit`（同一 `bufferId`，只第一片 `isFirst=true`，每片最多 `1,048,000` 字节），再发 `FullDataSourceResponse` 告知用哪个 buffer。先发响应会让客户端拿不到完整数据。
 
-- 收到 S→C 的 `custom_payload` 时查注册，查不到就 `No registration for payload ...; refusing to decode.` —— 包被**直接丢掉**，DH 收不到我们的 LevelInit/SessionConfig；
-- `ClientPlayNetworking.send` 发 C→S 时也查注册，查不到就抛异常 —— 客户端连它自己的 `SessionConfigMessage` 都发不出来。
-
-它留了一个后门（`NetworkRegistry.onMinecraftRegister`）：**收到 `minecraft:register` 就把通道加进 ad-hoc 集合**，绕过静态注册。Bukkit 的 DH 插件端能跟 NeoForge 客户端通，靠的就是服务端注册 outgoing channel 后下发的这个包。
-
-所以服务端要在发任何 DH 报文**之前**先发一条：
-
-```
-cb custom_payload            // play 25 / configuration 1
-  Identifier "minecraft:register"
-  裸字节 "distant_horizons:msg\0"   // Dinnerbone 通道表：**不要长度前缀**，通道名用 \0 分隔，末尾也要有
+```text
+RequestLevelInit(3)         string dimension
+LevelInit(2)                string dimension, string serverKey, string levelKey, i64 serverTime
+SessionConfig(4)            见下表
+FullDataSourceRequest(7)    i32 futureId, string levelName, i64 sectionPos, bool hasTimestamp, [i64 clientTimestamp]
+FullDataSplit(10)           i32 bufferId, i32 length, bytes[length], bool isFirst
+FullDataSourceResponse(8)   i32 futureId, bool hasPayload, [i32 dtoBufferId, i32 beaconCount, beacons…]
 ```
 
-（`MinecraftRegisterPayload` 用 `DinnerboneProtocolUtils.CHANNELS_CODEC`：逐字节读到 payload 末尾、按 \0 切分。多写一个 VarInt 长度前缀会变成通道名的一部分，客户端日志是 `Invalid channel: \u0014distant_horizons:msg`。）
+方括号中的字段只在对应布尔量为真时出现。桥接只消费请求前 3 个字段，不使用客户端时间戳；成功响应的 `hasPayload=true`、`beaconCount=0`。没就绪或采样/编码失败时，发 `ExceptionMessage(6)`：`i32 futureId`、`i32 exceptionIndex`、`string message`；下标依次是 `0 RateLimitedException`、`1 RequestOutOfRangeException`、`2 RequestRejectedException`、`3 SectionRequiresSplittingException`，当前桥接用 `2`。
 
-## 3. 握手时序
+## 4. SessionConfig
 
-```
-C→S  RequestLevelInitMessage   { string dimensionResourceLocation }
-S→C  LevelInitMessage          { string dimension, string serverKey, string levelKey, long serverTime }
-C→S  SessionConfigMessage      { 客户端自己的 12 个值 }        // 服务端可忽略
-S→C  SessionConfigMessage      { 服务端定下的 12 个值 }        // 发了这个客户端才进 FULL
-C→S  FullDataSourceRequestMessage { string levelName, long sectionPos, optional long clientTimestamp }
-S→C  FullDataSplitMessage × N   { int bufferId, int len, bytes slice(≤1_048_000), bool isFirst }
-S→C  FullDataSourceResponseMessage { int futureId, optional payload{ int dtoBufferId, int beaconCount=0 } }
-```
+上游 [SessionConfig](https://gitlab.com/distant-horizons-team/distant-horizons-core/-/blob/3.4.1/core/src/main/java/com/seibel/distanthorizons/core/multiplayer/config/SessionConfig.java) 按注册顺序写，12 个值**没有 key 或数量前缀**。
 
-- 只回 `LevelInitMessage`、不回 `SessionConfigMessage` → 客户端状态 `LEVELS_ONLY`（F3：`Server supports shared level keys`），**不会请求 LOD**，远景仍靠原版区块。
-- 回了 `SessionConfigMessage` → `FULL`（F3：`Server has full DH support`），开始按 section 要数据。
-- 数据体**不在** response 里，走 `FullDataSplitMessage` 分片；客户端按 `bufferId` 拼，
-  收到 response 时才解码。所以顺序必须是「先所有分片（第一片 `isFirst=true`），再 response」。
-- 单条 MC 包 ≤ 1 MiB，DH 自己按 `FULL_DATA_SPLIT_SIZE_IN_BYTES = 1_048_000` 切。
-- **分片前面有一个 `int` 长度**，不是裸字节数组：`FullDataSplitMessage.encode` 是
-  `writeInt(bufferId)`、`writeInt(buffer.writerIndex())`、`writeBytes(buffer)`、`writeBoolean(isFirst)`，
-  decode 先 `readInt()` 再 `readSlice(len)`。少了这 4 字节，客户端会把分片头当成长度，
-  整条消息错位（`Buffer has not been fully read` → 协议错误）。
-- 头部固定 `short 协议号 + short 消息 id`；`AbstractTrackableMessage`（5~8）的 `futureId`
-  在线上是 **int**（`encode` 里 `writeInt((int) futureId)`），不是 long。
+| # | 键 | 类型 | 桥接当前值 |
+|---:|---|---|---|
+| 1 | `generatorPlan` | `u8` 枚举序号 | `0`（`SURFACE_THEN_CHUNKS`） |
+| 2 | `maxGenerationRequestDistance` | `i32` | `4096` 区块 |
+| 3 | `generationCenterChunkX` | `i32` | `0` |
+| 4 | `generationCenterChunkZ` | `i32` | `0` |
+| 5 | `generationMaxChunkRadius` | `i32` | `0`（不限） |
+| 6 | `generationRequestRateLimit` | `i32` | `2000` |
+| 7 | `enableRealTimeUpdates` | `bool` | `false` |
+| 8 | `realTimeUpdateDistanceRadiusInChunks` | `i32` | `256` |
+| 9 | `synchronizeOnLoad` | `bool` | `false` |
+| 10 | `maxSyncOnLoadRequestDistance` | `i32` | `0` |
+| 11 | `syncOnLoadRateLimit` | `i32` | `0` |
+| 12 | `playerBandwidthLimit` | `i32` | `0`（不限） |
 
-字符串一律 `ushort 长度 + UTF-8`（`INetworkObject.writeString`），**不是** MC 的 VarInt 字符串。
+生成计划序号：`0 SURFACE_THEN_CHUNKS`、`1 SURFACE_ONLY`、`2 CHUNKS_ONLY`、`3 DISABLED`。
 
-## 4. SessionConfig 的 12 个值（顺序固定、无 key、无数量前缀）
+## 5. Section 几何及桥接采样
 
-`SessionConfig.encode` = `writeFixedLengthCollection(values)`，顺序就是注册顺序：
+上游 [DhSectionPos](https://gitlab.com/distant-horizons-team/distant-horizons-core/-/blob/3.4.1/core/src/main/java/com/seibel/distanthorizons/core/pos/DhSectionPos.java) 用一个 `i64`：低位 8 位槽存 detail（有效掩码 `0x7F`），第 8–35 位存 X，第 36–63 位存 Z。上游 X/Z 是有符号 28 位，解包需符号扩展；当前桥接的地图从 `(0,0)` 向正方向展开，采样实现使用非负坐标。
 
-| # | 键 | 类型 | 服务端当数据源时建议 |
-|---|---|---|---|
-| 1 | `generatorPlan` | byte（枚举**序号**） | `0` = `SURFACE_THEN_CHUNKS` |
-| 2 | `maxGenerationRequestDistance` | int | 覆盖全图的区块数（如 4096） |
-| 3 | `generationCenterChunkX` | int | 0 |
-| 4 | `generationCenterChunkZ` | int | 0 |
-| 5 | `generationMaxChunkRadius` | int | **0**（0 = 不限制） |
-| 6 | `generationRequestRateLimit` | int | 大（如 2000） |
-| 7 | `enableRealTimeUpdates` | bool | false（我们不做增量推送） |
-| 8 | `realTimeUpdateDistanceRadiusInChunks` | int | 256 |
-| 9 | `synchronizeOnLoad` | bool | false |
-| 10 | `maxSyncOnLoadRequestDistance` | int | 0 |
-| 11 | `syncOnLoadRateLimit` | int | 0 |
-| 12 | `playerBandwidthLimit` | int | **0 = 不限速** |
+一个 section 固定 64×64 列，索引 `x*64 + z`。`detail=6` 时每列 1 方块，section 边长 64 方块（4×4 MC 区块）；`detail=6+k` 时列宽 `2^k`、边长 `64*2^k`。左上角是 `sectionX * 边长, sectionZ * 边长`，例如 `detail=6, x=2, z=3` 从 `(128,192)` 开始。
 
-`EDhApiGeneratorPlan` 序号：`SURFACE_THEN_CHUNKS=0, SURFACE_ONLY=1, CHUNKS_ONLY=2, DISABLED=3`。
+桥接近景与 DH 共用 `YGrid` 和 `WaterTop`；远景每列只用一个 16 方块厚的地表段，有水就用水面高度，不画水下地貌、树、建筑或生物。粗层先取列内西北角，出界才试中心；出图范围是空列。每条连接缓存至多 256 份 section 编码，地形帧序号更新即失效，客户端下次请求才拿到新数据。`levelKey` 只含尺寸（`worldbox_<宽>x<高>`），不是存档唯一 id；不要把同尺寸换图当成会自动换客户端缓存键。
 
-## 5. section 几何
+## 6. 数据点
 
-- `DhSectionPos`：`detailLevel` bit 0~7、`posX` bit 8~35、`posZ` bit 36~63 → `pos = detail | (x<<8) | (z<<36)`
-- 一个 section 固定 **64×64 列**（`FullDataSourceV2.WIDTH = 64`）
-- `detail = 6` 时一列 = 1 方块，section = 4×4 区块；`detail = 6+k` 时一列 = `2^k` 方块
-- 列坐标 → 索引：`index = x * 64 + z`（x 外层、z 内层）
-- section 覆盖的方块范围：`x0 = posX << (4 + (detail - 6))`，边长 `64 << (detail - 6)`
+按 [FullDataPointUtil](https://gitlab.com/distant-horizons-team/distant-horizons-core/-/blob/3.4.1/core/src/main/java/com/seibel/distanthorizons/core/util/FullDataPointUtil.java) 的实际移位，不按类头的示意图：
 
-## 6. 数据点（64 位）
+| 位 | 内容 |
+|---|---|
+| 0–31 | 方块＋群系映射 id（有效掩码 `0x7FFFFFFF`） |
+| 32–43 | 厚度 `height`（方块数） |
+| 44–55 | `relMinY`，段底相对于世界最低 y |
+| 56–59 | 天空光 |
+| 60–63 | 方块光 |
 
-```
-bit  0~31  id            方块+群系映射表下标
-bit 32~43  height        这一段的**厚度**（方块数），不是顶部 y
-bit 44~55  relMinY       段底部 y，**相对世界最低 y**
-bit 56~59  skyLight      0~15
-bit 60~63  blockLight    0~15
+主世界 y 起于 `-64`，所以 `relMinY = 段底 + 64`，`relMinY + height` 是相对顶部。在 V3 blob 里并不直接写这些 longs，而是按第 8 节拆字段。两个高度字段各只有 12 位；不要把上游校验中作为总高度边界的 `6095` 误当成单字段可编码范围。
+
+## 7. DTO 外层
+
+以 [FullDataSourceV2DTO](https://gitlab.com/distant-horizons-team/distant-horizons-core/-/blob/3.4.1/core/src/main/java/com/seibel/distanthorizons/core/sql/dto/FullDataSourceV2DTO.java) 的 `encode/decode` 为准。
+
+```text
+i64 pos, i32 dataChecksum
+每段先写 i32 字节数，再写字节：
+  data, northAdj, southAdj, eastAdj, westAdj,
+  columnGenStep, worldCompression, mapping
+u8 dataFormatVersion, u8 compressionModeValue
+bool applyToParent, bool applyToChildren, bool regenerate
+i64 lastModifiedUnixDateTime, i64 createdUnixDateTime
 ```
 
-校验（`FullDataPointUtil.validateData`，dev 构建会真跑）：
-`id >= 0`、`0 <= relMinY < 6095`、`0 < height < 6095`、`relMinY + height <= 6095`、两个光照都在 `0~15`。
+桥接写版本 `3`、压缩值 `0`（原样），三个布尔量均为 false，两个时间戳是该帧的 Unix 毫秒。压缩模式看 [EDhApiDataCompressionMode](https://gitlab.com/distant-horizons-team/distant-horizons-core/-/blob/3.4.1/api/src/main/java/com/seibel/distanthorizons/api/enums/config/EDhApiDataCompressionMode.java) 的 **`value`** 而不是序号：`0 UNCOMPRESSED`、`1 LZ4`、`2 Z_STD_STREAM`（旧格式）、`3 LZMA2`、`4 Z_STD_BLOCK`。`Z_STD_BLOCK` 是每段独立做 `Zstd.compress(bytes, 3)`，不是先拼 DTO 再整体压缩。
 
-所以 MC 1.21 世界里（最低 y = -64）：`relMinY = y_world + 64`，`height` 是厚度。
+## 8. V3 数据 blob
 
-## 7. DTO 外层（`FullDataSourceV2DTO.encode`）
+主体写内部 `x,z ∈ [1,63)`，即 62×62 列；四条边各写 64 列（北 `z=0`、南 `z=63`、东 `x=63`、西 `x=0`，四角出现在两条边中）。每段都是以下五趟，x 外、z 内；就算全空，每列也要写一个 `0`，不能不给边段。
 
-```
-long  pos
-int   dataChecksum
-int   len; bytes  data            // 主体数据
-int   len; bytes  northAdj        // 北边 z=0 一条 (x 0..63)
-int   len; bytes  southAdj        // 南边 z=63
-int   len; bytes  eastAdj         // 东边 x=63
-int   len; bytes  westAdj         // 西边 x=0
-int   len; bytes  columnGenStep   // 解压后正好 4096 字节
-int   len; bytes  worldCompression// 解压后正好 4096 字节
-int   len; bytes  mapping
-byte  dataFormatVersion           // 3
-byte  compressionModeValue        // 0=UNCOMPRESSED 1=LZ4 2=Z_STD_BLOCK 3=Z_STD_STREAM 4=LZMA2
-bool  applyToParent, applyToChildren, regenerate
-long  lastModifiedUnixDateTime
-long  createdUnixDateTime
-```
+1. 列长：`varint(数据点数)`，空列写 `0`。
+2. id 和标志：`varint((id << 2) | (hasLight ? 2 : 0) | (discontinuity ? 1 : 0))`。`hasLight` 是两种光任一非零；`discontinuity` 表示当前 `bottomY` 不等于 `prevBottomY - height`。每段开头 `prevBottomY=0`，跨列延续。
+3. 厚度：每点 `varint(height)`。
+4. 段底修正：按同样规则重新从 `prevBottomY=0` 开始；有 `discontinuity` 才写 `varint(zigzag(bottomY - (prevBottomY - height)))`，每点更新 `prevBottomY`。
+5. 光照：只给 `hasLight` 的点写一个字节 `(blockLight << 4) | skyLight`。
 
-### 压缩层
+这里 `varint` 是无符号 LEB128，`zigzag(v) = (v << 1) ^ (v >> 31)`。
 
-每段 blob 外面套一层 `DhDataOutputStream`：
+## 9. 生成步和列压缩
 
-- `UNCOMPRESSED`：**原样**，没有头尾（推荐先用它，省掉压缩实现）
-- `Z_STD_BLOCK`：对整段原始字节做一次 `Zstd.compress(bytes, level=3)`（单帧，无额外头）
-- 其余（LZ4 frame / LZMA2 / 已废弃的 stream）不建议用
+两段解压后都恰好 **4096 字节**、每列一字节。桥接把 `columnGenStep` 填 `LIGHT=9`（当成已生成），把 `worldCompression` 填 `MERGE_SAME_BLOCKS=0`；另一个列压缩值是 `VISUALLY_EQUAL=1`。列压缩不是外层 DTO 压缩，别混用。
 
-`compressionModeValue` 必须和实际压缩方式一致，否则客户端解不开。
+## 10. 方块与群系映射
 
-## 8. 数据 blob（`writeDataSourceDataArrayToBlobV2`）
+`i32 count` 后接 `count` 条 Java `writeUTF` 字符串。桥接用 ASCII 方块/群系名时等价于 `u16 字节长度 + 字节`。值为 `<群系>_DH-BSW_<方块状态>`，例如 `minecraft:plains_DH-BSW_minecraft:stone`；带属性的 block state 示例 `minecraft:oak_log_STATE_{axis:y}`。群系在前，方块在后；数据点存的是此表下标，不是 MC 全局方块 id。桥接当前用 19 个材质 × 14 个着色群系槽，有近似配色，不能据 DH 远景反推原版区块的完整方块或群系。
 
-对某个方向（主体 = 内部 `x,z ∈ [1,63)`，即 62×62 列）依次写 **5 趟**，全部串在同一个流里：
+## 11. 离线验证
 
-1. **列长度**：按 (x 外, z 内) 每列 `varint(数据点个数)`，空列写 0
-2. **id + 两个标志**：`varint((id << 2) | (hasLight?2:0) | (discontinuity?1:0))`
-   - `hasLight = (blockLight | skyLight) != 0`
-   - `expectedBottomY = prevBottomY - height`；`discontinuity = bottomY != expectedBottomY`；然后 `prevBottomY = bottomY`
-   - `prevBottomY` **跨列连续**，只在整个 blob 开头清零一次
-3. **高度**：每点 `varint(height)`
-4. **bottomY 修正**：只在 `discontinuity` 为真时写 `varint(zigzag(bottomY - expectedBottomY))`（`prevBottomY` 规则同上）
-5. **光照**：只在 `hasLight` 为真时写 1 字节 `(blockLight << 4) | skyLight`
-
-`varint` = **无符号 LEB128**（每字节低 7 位，最高位续位）；`zigzag` = `(v << 1) ^ (v >> 31)`。
-
-主体只写内部 62×62，四条边的 1 格宽条带分别写在 north/south/east/west 四段里（各自也按上面 5 趟写），
-这样相邻 section 的接缝数据不重复。**四段都必须非空**（哪怕全 0 长度列，每列 1 字节 varint 0），空段会 EOF → 客户端判数据损坏。
-
-## 9. gen step / worldCompression
-
-- `columnGenStep`：解压后**恰好 4096 字节**，每列一字节。`EDhApiWorldGenerationStep`：
-  `DOWN_SAMPLED=-1, EMPTY=0, STRUCTURE_START=1, STRUCTURE_REFERENCE=2, BIOMES=3, NOISE=4, SURFACE=5, CARVERS=6, LIQUID_CARVERS/TERRAIN=7, FEATURES=8, LIGHT=9`。
-  静态数据源填 `9`（当成已完全生成）。
-- `worldCompression`：同样 4096 字节，`EDhApiWorldCompressionMode`：`MERGE_SAME_BLOCKS=0, VISUALLY_EQUAL=1`。填 0。
-
-## 10. mapping blob
-
-```
-int count
-count × { ushort len; bytes `"<群系>_DH-BSW_<方块状态>"` }   // Java writeUTF，ASCII 下就是长度+字节
-```
-
-- 分隔符常量 `_DH-BSW_`，**群系在前、方块在后**，客户端按这个分隔符切开
-- 方块状态字符串形如 `minecraft:stone`，带属性时是 `minecraft:oak_log_STATE_{axis:y}`
-- 客户端解析不出来就回退成 AIR（那一片会看不见），所以**只用原版方块名**
-- id 就是表里的下标，数据点里的 `id` 必须落在这个表内
-
-## 11. 出错怎么优雅地拒绝
-
-对某个请求不能给数据时，回 `ExceptionMessage`（id 6，`int futureId` + **`int` 异常下标** + string 消息），
-白名单异常只有 `RateLimitedException` / `RequestOutOfRangeException` / `RequestRejectedException` /
-`SectionRequiresSplittingException`（`EXCEPTION_LIST` 的下标 0~3 就是上面这个顺序；
-`encodeInternal` 用 `writeInt` 写下标，不是字节）。**不要**回垃圾字节：解码异常会让客户端关掉整条 DH 会话，
-之后这条连接所有 DH 报文都被忽略，直到重连。
-
-## 12. 客户端侧的两个额外事实
-
-- 远景数据**只**来自 DH 通道内的 section；原版区块仍然会被转成 LOD，但有上限：
-  `ClientChunkCache.Storage` 半径 = `max(2, 客户端视距) + 3`，窗口外的 `level_chunk_with_light` 直接丢弃。
-- `shouldProcessChunkUpdate`：服务端进了 FULL 且 `realTimeUpdates` 开着时，每个区块每会话只转一次 LOD。
-
-## 13. 改了编码器怎么验证（不进游戏）
-
-`FullDataSourceV2DTO.createUnitTestDataSource()` 就是给这个用的：不需要 MC、不需要 level wrapper，
-直接用 DH 自己的类把 dtoBuffer 解出来，逐项比对 id / relMinY / height / 光照。
-
-1. 写一个临时控制台程序引用 `Code/Mc/Dh/DhWire.cs` + `DhLodEncoder.cs`，构造一个 section 写出 `section.bin`；
-2. 用 DH jar 解码（`javac` 要带 `-encoding UTF-8`）：
-
-```
-java -cp "<DH.jar>;<netty-buffer>;<netty-common>;<fastutil>;<log4j-api>;." DhDecode section.bin
-```
-
-`DhDecode` 的核心三行：
+在临时 .NET 控制台中直接编译 [DhLodEncoder.cs](Code/Mc/Dh/DhLodEncoder.cs) 和 [DhWire.cs](Code/Mc/Dh/DhWire.cs)，调用 `DhLodEncoder.Encode` 写出 `section.bin`（裸 DTO，不加 MC 或 DH 消息头）。样本至少含一列内部、一列边缘、一列空列；下面存为 `DhDecode.java`，用 DH 3.4.1 的解码器读回，不用启动 Minecraft。
 
 ```java
-FullDataSourceV2DTO dto = FullDataSourceV2DTO.CreateEmptyDataSourceForDecoding();
-dto.decode(Unpooled.wrappedBuffer(Files.readAllBytes(Paths.get(args[0]))));
-FullDataSourceV2 ds = dto.createUnitTestDataSource();
+import java.nio.file.Files;
+import java.nio.file.Path;
+import com.seibel.distanthorizons.core.sql.dto.FullDataSourceV2DTO;
+import com.seibel.distanthorizons.core.util.FullDataPointUtil;
+import io.netty.buffer.Unpooled;
+
+class DhDecode {
+    public static void main(String[] args) throws Exception {
+        var buf = Unpooled.wrappedBuffer(Files.readAllBytes(Path.of(args[0])));
+        try (var dto = FullDataSourceV2DTO.CreateEmptyDataSourceForDecoding()) {
+            dto.decode(buf);
+            if (buf.isReadable()) throw new AssertionError("trailing DTO bytes");
+            try (var ds = dto.createUnitTestDataSource()) {
+                for (int[] pos : new int[][] {{32, 32}, {0, 63}, {31, 32}}) {
+                    var col = ds.getColumnAtRelPos(pos[0], pos[1]);
+                    System.out.printf("(%d,%d): %d points%n", pos[0], pos[1], col.size());
+                    for (int i = 0; i < col.size(); i++)
+                        System.out.println(FullDataPointUtil.toString(col.getLong(i)));
+                }
+            }
+        } finally {
+            buf.release();
+        }
+    }
+}
 ```
 
-依赖 jar 都能在 `.minecraft/libraries` 里找到；DH jar 用你本地装的那份即可。
-验证过再上线，比在游戏里看“有没有远景”快得多。
+按写入时的位置和预期值比对各列的 id、段底、厚度与两种光照。
+
+Windows 可用 JDK 21 的 `java -Dfile.encoding=UTF-8 --class-path "<DH.jar>;<netty-buffer.jar>;<netty-common.jar>;<fastutil.jar>;<log4j-api.jar>;<log4j-core.jar>;<guava.jar>" DhDecode.java section.bin`；若用 `javac`，带 `-encoding UTF-8`。`createUnitTestDataSource()` **会跳过映射字符串解析**，也不测握手。最终仍要进游戏，看 F3 的 `Server has full DH support` 和近远景接缝。

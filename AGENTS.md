@@ -1,153 +1,150 @@
-# WorldBox MC Bridge
+# WorldBox MC Bridge 开发指南
 
-WorldBox 里直接开一个 Minecraft 1.21.1 服务端，把世界铺成方块同步过去；MC 玩家反过来在 WorldBox 里有一个人类化身（原版 `human` 单位）和一个王国，下线就自动杀掉。
-
-只有一个进程。不用额外程序，不用 Java，服务端线程就跑在 `worldbox.exe` 里面，监听 25565。
+WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TCP `25565`）。不用额外的 Java 服务端。近处发原版区块和生物；客户端装了 Distant Horizons 3.4.1，还能请求远处地形。WorldBox 是地形与单位的权威：MC 的挖放方块不会写回，玩家位置和对已同步生物的攻击会传回 WorldBox。
 
 ## 怎么跑起来的
 
-Unity 主线程每 50ms 采一次世界，塞进 `WbFrame` 这坨纯数据；每个连接一个服务端线程，读最近的 `WbFrame` 往外发。
+- **Unity 主线程**：[Main.cs](Code/Main.cs) 约每 50 ms 驱动一次玩家化身与采集。[WbFrame.cs](Code/WbFrame.cs) 的 `WbSnapshot` 由脏格子增量更新；首载、地图尺寸变化或全脏时全扫，无脏格时约每 5 秒全图核对。发布时把材质、高度、段位、地物、群系数组拷进三槽轮转缓冲。单位采集目前另限 200 ms，且只在发布地形帧的分支里执行，**不等于**网络侧约 20 Hz 的实体发送频率。
+- **连接线程**：每条连接读 `WbFrame` 的纯数据，自己维护区块发送账本、实体和 DH 会话。地形 `seq` 变了就重算 `YGrid` / `WaterTop`，按区块哈希决定哪些近景区块要重发。轮转数组由主线程复用，不当作永久不变的快照；连接线程只读，不把 Unity 对象传过去。玩家操作经加锁的状态/队列回主线程结算。
+- **坐标**：一格 WorldBox = `4×4` 个 MC 方块。WorldBox 格子 `y` 向北，MC 的 `+z` 向南，帧行号是 `mapH - 1 - tileY`。帧、近景区块、DH 采样都已用这个行号，别再翻一次；MC 位置写回 WorldBox 时才反算。单位的 `current_position` 是已含格心偏移的小数坐标，`blockX = x * 4`，`blockZ = (mapH - y) * 4`。
 
-```
-Unity 主线程                        服务端线程（每连接一个）
-Main.Update()                       McServer 主循环
-  → WbSnapshot.Build()  ──WbFrame──→  RefreshFrame()
-       ↑ 脏格子增量                    → 区块推送 / 重发
-  DirtyTiles（钩子挂在                  → 实体同步
-  MapBox.setTileDirty 上）
-```
+## 改什么去哪里找
 
-硬规矩就一条：`WbSnapshot` 摸的是 Unity 对象，只能在主线程；`McServer` 只摸 `WbFrame` 里的 `byte[]`，随便哪个线程。两边不共享可变状态，所以不用加锁。
+| 想改哪里 | 入口 |
+|---|---|
+| 采集、脏格子、WorldBox 兼容 | [Main.cs](Code/Main.cs)、[WbFrame.cs](Code/WbFrame.cs)、[DirtyTiles.cs](Code/DirtyTiles.cs)、[WbAccess.cs](Code/WbAccess.cs)；运行时非公开 API 集中用反射缓存 |
+| 登录、区块发送顺序、视距 | [McServer.cs](Code/Mc/McServer.cs)、[McLoginBody.cs](Code/Mc/McLoginBody.cs)、[McWire.cs](Code/Mc/McWire.cs)；见 [Minecraft 协议](PROTOCOL.md) |
+| 地表、水面、光照和区块包体 | [McChunkBody.cs](Code/Mc/McChunkBody.cs)；群系和材质见 [WbBiome.cs](Code/Mc/WbBiome.cs) |
+| 单位外观、位置、动作 | [EntityMap.cs](Code/Mc/EntityMap.cs) 管映射，[McEntitySync.cs](Code/Mc/McEntitySync.cs) 管每条连接的状态，[McEntityBody.cs](Code/Mc/McEntityBody.cs) 只组包 |
+| MC 玩家在 WorldBox 的化身和攻击 | [McPlayerActor.cs](Code/McPlayerActor.cs)；临时的全局单位限速在 [WbSpeedCap.cs](Code/WbSpeedCap.cs) |
+| 树、小花小草、火山 | [PropCatalog.cs](Code/Mc/Props/PropCatalog.cs) / [PropIds.cs](Code/Mc/Props/PropIds.cs) 登记；[TreeProfile.cs](Code/Mc/Props/TreeProfile.cs)、[TreeShapes.cs](Code/Mc/Props/TreeShapes.cs)、[TreePropBuilder.cs](Code/Mc/Props/TreePropBuilder.cs) 管树形；[PlantTable.cs](Code/Mc/Props/PlantTable.cs) / [PlantProp.cs](Code/Mc/Props/PlantProp.cs) 管小植物，[VolcanoProp.cs](Code/Mc/Props/VolcanoProp.cs) 管火山 |
+| 房子、帐篷、耕地、市政建筑 | [StructCatalog.cs](Code/Mc/Struct/StructCatalog.cs) 管编号，[HousePropBuilder.cs](Code/Mc/Props/HousePropBuilder.cs) 选结构，[StructStamp.cs](Code/Mc/Props/StructStamp.cs) 贴地和补地基；[PropRegistry.cs](Code/Mc/Props/PropRegistry.cs) / [PropWriter.cs](Code/Mc/Props/PropWriter.cs) 遍历和裁到当前区块 |
+| 结构资源与方块状态 | [Resources/structures](Resources/structures)、[StructLibrary.cs](Code/Mc/Struct/StructLibrary.cs)、[StructNbt.cs](Code/Mc/Struct/StructNbt.cs)、[StructBlocks.cs](Code/Mc/Struct/StructBlocks.cs)；[StructBlockTable.cs](Code/Mc/Struct/StructBlockTable.cs) 是生成物 |
+| Distant Horizons 远景 | [DhSession.cs](Code/Mc/Dh/DhSession.cs) 握手和缓存、[DhLodSource.cs](Code/Mc/Dh/DhLodSource.cs) 采地表、[DhWire.cs](Code/Mc/Dh/DhWire.cs) 和 [DhLodEncoder.cs](Code/Mc/Dh/DhLodEncoder.cs) 编码；见 [DH 协议与上游源码](PROTOCOL-DH.md) |
 
-## 文件
+## 地形和水面
 
-- `Code/Main.cs`：入口，管帧节奏、装钩子、起服务端、每帧驱动玩家化身的 tick
-- `Code/WbFrame.cs`：`WbFrame` + 采集器 `WbSnapshot`。素材分类、增量、发布用的轮转槽
-- `Code/DirtyTiles.cs`：`MapBox.setTileDirty` 的 Harmony postfix，记下改过的格子
-- `Code/WbAccess.cs`：需要反射才能拿到的游戏字段，集中缓存（含房子的等级/废墟、麦田成长等级）
-- `Code/McPlayerActor.cs`：MC 玩家 → 原版 `human` 单位，给他建个真王国，下线自动杀掉
-- `Code/Mc/McServer.cs`：握手、登录、configuration、play，区块推送与重发，主循环；掉地兜底
-- `Code/Mc/McChunkBody.cs`：区块包体，地形、调色板、光照、heightmap
-- `Code/Mc/WbBiome.cs`：群系 → 生物群系 / 地表方块
-- `Code/Mc/McEntityBody.cs` / `McEntitySync.cs`：附近单位 → 兔子 + 头顶命名牌
-- `Code/Mc/McWire.cs`：VarInt、String、UUID、帧封装
-- `Code/Mc/Props/`：地物生成器
-  - `TreeShapes.cs` / `TreeProfile.cs` / `TreePropBuilder.cs`：树（按原版生成算法）
-  - `PlantTable.cs` / `PlantProp.cs`：小花小草
-  - `VolcanoProp.cs`：火山
-  - `HousePropBuilder.cs`：房子 / 帐篷 / 井 / 篝火 / 风车 / 码头 / 围栏 / 教堂 / 市场 / 矿洞 / 雕塑 / 耕地
-  - `StructStamp.cs`：把一份结构贴到世界里（对齐、只写自己那几格、斜坡补地基、水面/陆地锚点）
-  - `PropCatalog.cs` / `PropIds.cs`：地物编号总表（编号 → 生成器）
-  - `PropRegistry.cs` / `PropWriter.cs`：按区块遍历地物、往区块里写方块
-- `Code/Mc/Struct/`：Minecraft 结构（`.nbt`）的读取与登记
-  - `StructNbt.cs`：gzip + NBT 解析（只认 size / palette / blocks）
-  - `StructLibrary.cs`：按 id 从 `Resources/structures/*.nbt` 按需加载并缓存
-  - `StructCatalog.cs`：编号 ↔ 种族 / 档位 / 废墟
-  - `StructBlocks.cs` + `StructBlockTable.cs`：方块状态 → MC 全局 state id（**自动生成**）
-
-## 结构文件（房子 / 道路 / 耕地 / 市政建筑）
-
-`Resources/structures/*.nbt` 是原版 structure 格式（gzip NBT）。**结构和自己摆的方块都来自第三方现成作品**，
-不手搓建筑：
-
-| 类别 | 来源 | 许可证 |
-|---|---|---|
-| 房子（人类五档 + 帐篷） | Repurposed Structures `villages/oak/houses/*`、`outposts/*/tent1` | LGPL-3.0 |
-| 教堂 | Repurposed Structures `villages/birch/houses/temple_4` | LGPL-3.0 |
-| 市场 / 雕塑 / 矿洞 | Moog's Voyager Structures（`stall/red_stall`、`villager_statue`、`mine_with_campsite` 裁坑口） | MIT |
-| 耕地 / 篝火 / 风车 / 码头 / 围栏畜栏 / 井 | 自己生成（`props_build.py`） | 本项目 |
-
-**不允许**用 CC-BY-NC-ND / CC-BY-NC-SA 的件（CTOV、Towns and Towers 就是）：ND 禁止分发改编物，
-SA 与本项目的 GPL-3 互斥。现在的组合是 LGPL-3 + MIT，都能随 GPL-3 一起发。
-
-工具链在 `_projects/tools/`（不在仓库里）：
-
-```
-housenbt/                  # 结构生产线（Python：nbtlib + minecraft-data）
-  import_rs.py             # 从 Repurposed Structures 导入房子/教堂，带旋转与废墟派生
-  import_props.py          # 从 Moog's Voyager 导入市场/雕塑/矿洞
-  props_build.py           # 手写生成器：篝火/风车/码头/耕地/空耕地/围栏/井
-  recipes/roads.py         # 道路：单块纯色 dirt_path 4×4
-  gen.py / emit_table.py   # 生成 .nbt / 生成 StructBlockTable.cs
-  check.py                 # 硬校验：尺寸上限、门能走进、配色分层、state 可解析
-  verify_stitch.py         # 路面拼接验证
-housesrc/                  # 下载下来的结构包（RS / MVS / CTOV，只在本地）
-structcheck/               # 离线验证器：确认每个 .nbt 都能被 mod 侧读出方块
-worldfall/                 # WorldFall 模型解包与体素化（目前没接进房屋）
-```
-
-几条硬约定：
-
-- 一个 WorldBox 建筑**只砌一栋**：地块（`BuildingFundament`，3×3 ~ 7×7 格）里只有 `current_tile` 出编号
-- **坐标朝向**：世界盒子的 tile y 越**大**越靠屏幕上方（北，`WorldTile.posV` 用的是 Unity 朝上的 y），
-  MC 的 +z 是南。帧里统一按 MC 方向存（`WbSnapshot.FrameRow` = `h-1-y`，行号 = MC 的 z），
-  反向换算（出生点、`FocusTileZ`、单位方块位置）也要翻。少翻一次，整张地图就上下镜像 ——
-  「往左走、世界盒子里看着像往右」
-- 房子的正常版和废墟版**同占地同墙位**（废墟是 `edit.derive_ruin` 从同一份蓝图派生的）
-- 导入的房屋按门朝向自动旋转；旋转**只改 `facing`**，`shape`/`hinge` 是相对朝向定义的，不能动
-- 耕地是**地形叠加层**（`TileType.farm_field`），必须看 `t.Type`（`top_type ?? main_type`）
-- 道路**不进地物编号空间**：它也是地形叠加层（`TileType.road`），地表直接铺 `dirt_path`
-  （`Material` → `McChunkBody.BlockFor("road")`）。道路一旦占编号就跟房子抢同一层格子，
-  房子会算不出空地、整栋不砌 —— 这就是「路把房子顶没」
-- `StructBlockTable.cs` 是生成物，加了新结构一定要重跑 `python emit_table.py`，否则新方块在游戏里会变空气
-- 尺寸上限在 `check.py` 的 `CLASS_LIMITS`：房子按 WorldBox 地块大小定（hut 9 / small 10 / mid 12 / large 14 / hall 18），
-  附属建筑 `prop` 是 16×20
+1. `WorldTile.Height` 是开图时的原始高度；玩家升降地形主要改 `main_type`。`BuildYGrid` 把原段内的相对高度搬到当前类型的 `height_min` 段，再经单调 Hermite 映射、3 遍平滑、8 遍限坡、2 遍收圆角。表项 `255` 表示不做段位换算。
+2. 近景和 DH 共用 `SurfaceFSample` / `QuantizeY`（DH 通过 `SurfaceAt` 调用）：对 `YGrid` 做跨格采样，加微起伏并量化成方块高度。调地形时一起核对近景、远景、出生点和跨区块重发。
+3. 水面单独由 `BuildWaterTop` 计算：先看 WorldBox 格子材质（`water` / `ice` 是水源，`pit` 不是）。无岸或低岸用 `y=62`，高岸先取周围最低岸面减 1；被埋掉的水格继承可传到的最高水面。距已有 `62` 水格横纵各 3 个 WorldBox 格以内的高水面压回 `62`，防止岩岸挂水墙。这是邻域规则，不是整片连通水域分析。
+4. 水可铺入邻近、低于水面的坑，默认最多 4 个 WorldBox 格；孤立干坑仍是干的。只有 `waterTop > surface` 的列才从河床上一格填到水面。近景和 DH 共用 `WaterTop`；近景这一版暂把可见冰水列画成水，岩浆不是水源。每次地形更新都会重算水面，目前没有跨帧水位锁或水深上限。
 
 ## 群系对照
 
-WorldBox 的群系（`t.Type.biome_id`，形如 `biome_grass`）到 MC 的映射全在 **`Code/Mc/WbBiome.cs`**，
-分四段：
+左列是 WorldBox 的 `biome_` 后缀，MC 群系用 `minecraft:` 命名空间。完整逻辑在 [WbBiome.cs](Code/Mc/WbBiome.cs#L59-L194)。
 
-| 位置 | 作用 |
+| WorldBox | MC 群系 | 原本是草时的地表 |
+|---|---|---|
+| `grass`、`garlic` | `plains` | 草方块 |
+| `birch` | `birch_forest` | 草方块 |
+| `maple`、`savanna` | `savanna` | 草方块 |
+| `flower` | `flower_forest` | 草方块 |
+| `clover`、`lemon` | `meadow` | 草方块 |
+| `desert` | `desert` | 沙 |
+| `wasteland` | `badlands` | 粗土 |
+| `rocklands` | `stony_shore` | 石头 |
+| `jungle` | `jungle` | 草方块 |
+| `swamp` | `swamp` | 草方块 |
+| `mushroom`、`biomass` | `mushroom_fields` | 苔藓块 |
+| `permafrost` | `snowy_plains` | 雪块 |
+| `crystal` | `ice_spikes` | 钻石块 |
+| `enchanted` | `lush_caves` | 苔藓块 |
+| `corrupted` | `dark_forest` | 深板岩 |
+| `infernal` | `nether_wastes` | 下界岩 |
+| `candy` | `cherry_grove` | 粉色羊毛 |
+| `celestial` | `grove` | 紫水晶块 |
+| `singularity` | `the_void` | 黑石 |
+| `paradox` | `dripstone_caves` | 深板岩 |
+| `pumpkin` | `sunflower_plains` | 粗土 |
+| `cybertile` | `deep_dark` | 平滑玄武岩 |
+| `tumor` | `soul_sand_valley` | 粗土 |
+
+采集读可见层的 `biome_id`，为空再看底层；`biomesBytes` 存名字表下标。`McId` 查不到群系时按地表材质选默认群系（如水 `ocean`、冰 `frozen_ocean`、沙/黏土 `beach`、岩石 `stony_peaks`）。`Surface` 只替换原本的草方块，空群系名时把草变成泥土；不会把沙、石、道路、水变成草。近景把同一水平群系填满垂直各层，DH 另合并成 14 个着色槽位。新增群系时核对 [注册表资源](Resources/registry_blob.bin) 的实际顺序，改地表时也检查 DH 的材质映射和 `biomecheck`。
+
+## 树种对照
+
+先按 `BuildingAsset.building_type` 区分树、果丛和小植物，再读资产 id；否则名字里有 `flower` 的小花会变成整株巨型花。精确表、别名和形状参数以 [PropCatalog.cs](Code/Mc/Props/PropCatalog.cs) 为准。
+
+| WorldBox 树/群系 | MC 表现 |
 |---|---|
-| `WbBiome.Mc`（`:23`） | MC 群系注册表 id 常量（Plains / Meadow / CherryGrove / DeepDark …） |
-| `LookupMc()`（`:56`~`:96`） | `biome_xxx` → MC 群系，按温带 / 干旱 / 湿热 / 寒冷 / 特殊 / 生物污染分组 |
-| `McId()`（`:109`） | 查上表；查不到按地表方块 `ByBlock()` 兜底；再不行给 Plains |
-| `ByBlock()`（`:124`） | 没有群系标记时按方块材质给群系：水→ocean、冰→frozen_ocean、雪→snowy_plains、岩浆→basalt_deltas、沙/黏土→beach、岩石→stony_peaks、其余→plains |
-| `Surface()`（`:148`） | **群系 → 地表方块**：permafrost→雪、celestial→紫水晶、desert→沙、rocklands→石、wasteland/tumor/pumpkin→粗土、infernal→下界岩、corrupted/paradox→深板岩、singularity→黑石、crystal→钻石块、candy→粉色羊毛、cybertile→平滑玄武岩、mushroom/enchanted/biomass→苔藓 |
+| 绿树 `tree_green_*`、三叶草 | 橡木直干、圆冠 |
+| 桦树、柠檬树 | 桦木直干、圆冠 |
+| 大蒜树 | 橡木直干、小桦叶圆冠 |
+| 枫树 `maple_tree` / `mapple_tree` | 大橡树，树叶受群系着色 |
+| 松树 | 云杉直干、分层针叶冠 |
+| 丛林树 | 粗干巨型丛林树 |
+| 棕榈、沼泽树 | 向上分枝、散冠，分别用丛林木和红树 |
+| 稀树草原、沙漠/仙人掌 | 金合欢分叉、扁冠 |
+| 岩地 | 橡木材料、金合欢形状 |
+| 蘑菇、炼狱 | 巨型红蘑菇 / 绯红菌 |
+| 腐化、荒地 | 深色橡树形；荒地换诡异菌柄和苔藓 |
+| 糖果 | 樱花形、樱花木和树叶 |
+| 魔法 | 樱花形、紫水晶树干、橡树叶 |
+| 花朵 `flower_tree_1..3` | 巨型花：橡木细茎、粉羊毛花瓣、蜂蜜块花心 |
+| 天堂、水晶 | 石英粗干圆冠，分别用方解石和紫水晶 |
+| 奇点、悖论 | 黑石 / 深板岩粗干，紫水晶圆冠 |
 
-上下游：
+## 生物、化身与战斗
 
-- 采集端：`WbSnapshot.BiomeOf()`（`WbFrame.cs:384`）读 `t.Type.biome_id`（先 top 再 main），
-  `BiomeIndex()` 压成 1 字节下标，`frame.biomes` 是名字表
-- 服务端：`McChunkBody.BuildSections`（`McChunkBody.cs:862-869`）每列算 `McId()` 写群系容器，
-  再用 `Surface()` 改地表方块
-- 花草品种：`Code/Mc/Props/PlantTable.cs` 也按群系挑
-- 离线自检：`_projects/tools/biomecheck/`
+- `WbActor.race` 存的是 `actor.asset.id`；判断一个单位真的能建文明要看 WorldBox `ActorAsset.civ`（可能从模板继承），别靠名字猜。当前渲染按 id 映射：人类→平原村民，精灵→沼泽村民，矮人→雪地幼年村民，兽人→猪灵蛮兵；其余 `civ_*` 和未知 id 回到平原村民，`acid_gentleman`（也含 `civ_` 形式）是史莱姆。老鼠和蛇用蠹虫，兔子只是一种映射。
+- 自己的 WorldBox 化身按 `AvatarIdOf` 排除，不往自己的客户端发第二个实体；其他玩家可把它看到成普通人类映射。化身用原版 `human`、创建王国并续 `invincible`；断线由主线程销毁化身，清理空王国。
+- 连续位置用相对移动包更新，行进方向平滑转身，必要时用传送重置基准。临时限速钩子改的是 **WorldBox 本体**的单位移动（1.5 格/秒）；将来替换时移除 [WbSpeedCap.cs](Code/WbSpeedCap.cs) 和 [入口里的 `Install`](Code/Main.cs#L61-L65)。
+- MC 左键攻击通过会话实体 id 找到 WorldBox 单位，排队到主线程调用 `getHit`。受击/死亡动画来自 WorldBox 采样，不只响应玩家攻击。死亡先发 `entity_status(3)`，保留约 1.5 秒再移除，否则客户端来不及播倒地。
 
-两条硬约定：
+## 结构文件（房子 / 道路 / 耕地 / 市政建筑）
 
-- **地表方块的主来源不是群系**，是 `WbSnapshot.Material()` → `McChunkBody.BlockFor()`
-  （草 / 沙 / 石 / 土径 / 耕地…）。群系只负责「特殊群系把草换成别的」
-- `Surface()` 只允许改**本来是草**的格子（函数第一行就把非草的材质原样返回），
-  所以沙地、岩石、雪、冰、水、岩浆、道路永远不会被群系写成泥土；
-  **没有群系标记的裸地方块铺泥土**
+[结构目录](Resources/structures) 有 62 份 gzip NBT：四族各五档房子和一顶帐篷，各有正常/废墟两版（48 份）；另有 14 份地物资源。下表是仓库正常版的占地 `X×Z`，不是 WorldBox 的建筑地块大小。
 
-加一个新群系：`Mc` 加 id → `LookupMc` 加 case →（可选）`Surface` 加地表覆盖 → 跑 `biomecheck`
+| 档位（WorldBox 等级） | 人类 | 兽人 | 精灵 | 矮人 |
+|---|---:|---:|---:|---:|
+| 帐篷（`tent`） | 4×5 | 7×6 | 7×7 | 5×7 |
+| 茅屋（0 / `hut`） | 7×7 | 7×7 | 7×7 | 7×7 |
+| 小屋（1–2 / `small`） | 9×9 | 9×7 | 7×9 | 7×9 |
+| 中屋（3 / `mid`） | 11×9 | 10×11 | 11×9 | 9×9 |
+| 大屋（4–5 / `large`） | 11×13 | 8×15 | 11×8 | 7×13 |
+| 市政厅（`hall`） | 17×11 | 9×13 | 13×11 | 7×10 |
 
-## 改代码时
+- 一个 WorldBox 建筑只由 `building.current_tile` 出编号。普通房放不下会往小档退，厅最多退到大屋。正常版和废墟版保持同一占地、同一锚点；正门朝 MC `+z`，导入时旋转 `facing`，楼梯 `shape` 和门 `hinge` 的相对语义不变。
+- 道路由 `TileType.road` 作为地表铺 `dirt_path`，不占建筑编号；`prop_road_norm.nbt` 是旧资源，运行时不用它。空耕地看 `t.Type.farm_field`，麦田建筑按成长等级选有麦或空田，两种 NBT 都逐列贴地。四种 `watch_tower_*` 共用 [哨塔](Resources/structures/prop_tower_norm.nbt)（占地 7×7，实际高 17 方块）。
+- 房子按锚点落地，用圆石裙边补坡；码头仍按 `max(地面, 62)` 落位，并朝岸偏移两个方块。房子换源或加结构后，用 `emit_table.py` 从最终 NBT 重生方块状态表，别手改生成表；未知状态会按空气处理。
 
-1. 改完 `.cs` 先删 `NML/CompiledMods/<UID>.dll` 和同名 `.pdb`，不然 NML 用旧 DLL，测到的是上一版
-2. 区块 / 实体包体动过之后，跑一遍 `_projects/tools` 下的离线自检（`biomecheck`、`heightcheck`、`treecheck`、`structcheck`），少一个字节都要报错
-3. 动了结构（房子/道路/耕地/市政建筑）就跑对应的 `import_*.py` / `props_build.py` + `python emit_table.py`，让产物和 `StructBlockTable.cs` 一起更新
-4. 主线程别超 1ms；`WbSnapshot` 里任何全图循环都必须走脏格子
-5. 不留调试开关、一次性日志、临时文件
-6. 改动按主题**本地提交**（一个主题一个 commit，信息写「做了什么 + 为什么」）；
-   **不要主动 push、不要主动发 release**，等明确要求再推
-7. 发版打包（只有明确要求发版时才做）：
-   1. `mod.json` 版本号 +1
-   2. `wbmod-check`、`wbmc-dist -c Release` 都要 0 错误
-   3. 包结构和大包路径照旧：`_projects/dist-package/WorldBoxMcBridge/` 里放
-      `mod.json` / `icon.png` / `LICENSE` / `KANAZAWA_WORLDBOX_MCBRIDGE.dll`+`.pdb` /
-      `GameResources/` / `Resources/`（含 `structures/*.nbt`），压缩成
-      **`WorldBoxMcBridge/dist/KANAZAWA_WorldBoxMcBridge_<版本>.zip`**
-      （仓库里那个 `dist/`，`.gitignore` 里忽略掉的；别放到 `mods/dist/` 去），
-      zip 内根目录是 `WorldBoxMcBridge/`
-   4. **打包目录那份 `mod.json` 必须补 `"modType": 1`**（编译版标记）。
-      开发目录是源码模式，没有这一项；直接照抄会让 NML 认不出编译包，0.4.1 首次发版就漏了这个
-   5. release 用仓库里存的 GitHub token（`git credential fill` 能取到）走 REST API 建，
-      资源名 `KANAZAWA_WorldBoxMcBridge_<版本>.zip`，发完把包下回来验一遍 zip 内容和 `modType`
+### 结构来源
 
-## 再细一层
+| 资源 | 上游 / 生成方式 |
+|---|---|
+| 人类房子和帐篷、教堂、畜栏 | [Repurposed Structures](https://github.com/TelepathicGrunt/RepurposedStructures)，本地来源包 `7.5.22+1.21.1-fabric` 标注 LGPL-3.0。取 `villages/oak/houses`、`outposts/birch/tent1`、`villages/birch/houses/temple_4` 与橡木村 `animal_pen_1`。 |
+| 矮人、精灵、兽人房子和帐篷 | 分别从 Minecraft 1.21.1 的 `village/snowy`、`village/taiga`、`village/savanna` 结构裁切、换材质、转门、派生废墟；三族对应 `recipes/_legacy_house_<race>.py`。 |
+| 市场、雕塑、矿洞（现有资源） | [Moog's Voyager Structures 5.2.0](https://modrinth.com/mod/moogs-voyager-structures/version/CzbK2Bgj) 的 `1_21_0` 目录：`stall/red_stall`、`other_decoration/villager_statue`、`other_decoration/mine_with_campsite`（裁铁轨坑口）。[该版本的 `COPYING.md`](https://github.com/Moog-s-Mods/MoogsVoyagerStructures/blob/5.2.0-1.21/COPYING.md) 明确区分代码与资产：`.nbt` 为 FinnDog（Moog）保留全部权利，不适用项目页的 MIT 标注或 JAR 的 LGPL-3.0 标注。含这三件的版本再次分发前，需确认已有书面许可，或者换掉它们。 |
+| 广场、井 | 原版沙漠广场 `square_01` / 平原村 `plains_meeting_point_1` 裁改。 |
+| 耕地、篝火、风车、码头、哨塔、旧道路贴片 | 本地生成。 |
 
-线格式在 **[PROTOCOL.md](PROTOCOL.md)**；其它实现细节按代码里的注释走，代码本身就是文档。
+项目本身见 [LICENSE](LICENSE)。引入新资源时记录版本、原路径、改动来源和许可；现有约定是不从带 NC / ND 等限制的结构包引入改编件。
+
+## 开发与验证
+
+下面命令从 **`WorldBoxMcBridge/` 仓库根目录**执行。本机的 `../_projects/tools/`、`../_projects/mc_src/`、`../.decompiled_sources/` 都在仓库以外，新克隆不自带；有些工程含本机绝对路径，换机器先改引用。WorldBox 目标 build 为 719，见 [mod.json](mod.json)。
+
+```powershell
+dotnet build ../_projects/tools/wbmod-check/wbmod-check.csproj --no-incremental
+dotnet run --project ../_projects/tools/watercheck/watercheck.csproj
+dotnet run --project ../_projects/tools/heightcheck/heightcheck.csproj
+dotnet run --project ../_projects/tools/biomecheck/biomecheck.csproj
+dotnet run --project ../_projects/tools/entitycheck/entitycheck.csproj
+dotnet run --project ../_projects/tools/treecheck/treecheck.csproj
+dotnet run --project ../_projects/tools/structcheck/structcheck.csproj -- (Resolve-Path ./Resources/structures).Path
+python ../_projects/tools/housenbt/check_all.py
+```
+
+- 按改动选检查：水位和岩岸用 `watercheck`；高度/区块字节看 `heightcheck`；群系、实体映射/元数据分别用 `biomecheck` / `entitycheck`；`treecheck` 看方块和 ASCII 预览；结构同时跑 `check_all.py`（清单、尺寸、门与废墟配对）和 `structcheck`（运行时读 NBT 和 state）。这些检查不替代客户端实测。DH 的上游解码验证见 [DH 离线验证](PROTOCOL-DH.md#11-离线验证)。
+- 生成结构前进入 `../_projects/tools/housenbt/`。依赖 Python `nbtlib` / Pillow 和本地 `minecraft-data` 1.21.1。`python import_rs.py` 导人类件；其余三族分别跑 `python gen.py recipes._legacy_house_dwarf`（模块后缀换 `elf` 或 `orc`）；`python props_build.py` 生成耕地、篝火、风车、码头、畜栏和哨塔，哨塔也可单跑 `python _build_tower.py`。`import_props.py` 只用于复现现有导入来源，采用产物前按上表核对许可。生成物先留在 `out/`，只挑本次确认的 NBT 装入资源目录；再回到仓库根目录运行 `python ../_projects/tools/housenbt/emit_table.py` 和两项结构检查。上限在 `wbstruct/check.py`；三族帐篷与兽人大屋是尺寸例外。
+- 改运行时代码后准备进游戏测源码版时，退出 WorldBox，清掉游戏目录 `worldbox_Data/StreamingAssets/mods/NML/CompiledMods/YG_WORLDBOX_MCBRIDGE.dll` 及同名 `.pdb`，再让 NML 编译。文档和离线工具修改不清缓存。看模组目录的 `mod.log`：`[dirty]` / `[perf]` 查采集，`[mc]` 查区块，`[player]` 查化身，`[dh]` 查远景；别留下临时日志和产物。
+- 查协议以 1.21.1 的 `GameProtocols` / 包的 `STREAM_CODEC` 为准，查 WorldBox 以当前 build API 为准；DH 以 [3.4.1 上游源码](https://gitlab.com/distant-horizons-team/distant-horizons/-/tree/3.4.1) 及其固定的核心子模块为准。开发机的 `INTERNALS.md` 是 [.gitignore](.gitignore) 忽略的本地实现笔记，不是仓库阅读前置。
+
+## 发版打包
+
+提交按主题拆分，写清做了什么、为什么；推送和发版只在明确要求时做。发版前先按[结构来源](#结构来源)核对第三方资源的分发许可和署名。
+
+1. 按指定版本更新 [mod.json](mod.json)。`wbmod-check` 校验源码，再运行 `dotnet build ../_projects/tools/wbmc-dist/wbmc-dist.csproj -c Release --no-incremental`。发布 DLL 用游戏自己的 Mono 引用编译，别用 `wbmod-check` 的 DLL 代替。
+2. 从 `../_projects/tools/wbmc-dist/bin/Release/` 取新生成的 `KANAZAWA_WORLDBOX_MCBRIDGE.dll` / `.pdb`，放进 `../_projects/dist-package/WorldBoxMcBridge/`，配 [mod.json](mod.json)、[icon.png](icon.png)、[LICENSE](LICENSE) 和完整的 [Resources](Resources)。只有存在实际用到的 `GameResources/` 时才带上；旧 `mc_player` 贴图已移除。发包时同步核对上面的第三方资源署名和许可说明。
+3. **只给暂存目录的 `mod.json` 加 `"modType": 1`**，文件用 UTF-8；仓库的源码版保持原样。输出到仓库自己的 `dist/KANAZAWA_WorldBoxMcBridge_<版本>.zip`（不放到 `mods/dist/`），压缩包内顶层目录为 `WorldBoxMcBridge/`。
+4. 检查压缩包根目录、版本、`modType`、注册表和结构文件数量，核对 DLL 来自本次构建。明确要求上传时再上传，并下载一次复核发布资产。发布说明用 UTF-8，不加 emoji。

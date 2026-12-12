@@ -1,103 +1,108 @@
-# 协议说明
+# Minecraft 协议（Java 1.21.1 / 767）
 
-> 架构、文件分工、高度管线、调试方式见 **[README.md](README.md)**。
->
-> 本文件只记线格式（wire format）细节。早期版本描述的是一个 27031 端口的 JSON/TCP 桥，
-> 那套方案已经废弃，内容全部重写。
+开发入口、坐标、地形和调试见 [AGENTS.md](AGENTS.md)；远景载荷另见 [PROTOCOL-DH.md](PROTOCOL-DH.md)。本页只记桥接实际使用的包和容易写错的字段。包号按 **状态 + 方向** 查；参照 1.21.1 的 `GameProtocols` / `ConfigurationProtocols` 注册顺序和各包的 `STREAM_CODEC`。`cb` 表示服务端发给客户端，`sb` 表示客户端发给服务端。编号为十进制。
 
-服务端跑在 WorldBox 进程内，监守 `0.0.0.0:25565`，协议版本 **767**（Minecraft 1.21.1）。
+## 帧与连接流程
 
-## 连接流程
+帧由 [McWire.cs](Code/Mc/McWire.cs) 写成 `VarInt 长度` + `VarInt 包 id` + `包体`；长度含包 id，不含自身。本桥接为离线登录，不做 Mojang 会话认证、加密或压缩。MC 字符串是 `VarInt 字节数 + UTF-8`；定长数值用大端。
 
-```
-handshake(0) → status(1) 或 login(2)
-login:  serverbound hello(0) → clientbound game_profile(2) → serverbound login_acknowledged(3)
+```text
+handshake sb(0) → status(1) 或 login(2)
+status: sb request(0) → cb response(0)，另有 ping/pong(1)
+login:  sb hello(0) → cb game_profile(2) → sb login_acknowledged(3)
 configuration:
-        clientbound 回放 Resources/registry_blob.bin（73384 B，12 帧，原样字节流）：
-          select_known_packs → registry_data × 9 → update_tags → finish_configuration
-        serverbound finish_configuration(3)
-play:   clientbound login(43) → game_event(34, 13) → set_chunk_cache_center(84)
-        → update_view_distance(85) → initialize_world_border(37)
-        → chunk_batch_start(13) → level_chunk_with_light(39) × N → chunk_batch_finished(12)
-        → player_position(64) → 出生点 3×3 区块再发一次
-        之后：keep_alive(38) 每 2~3 s；地形变化时重发区块；
-              玩家跨区块时先发 set_chunk_cache_center，再推新区块
+  cb select_known_packs(14) → registry_data(7) × 9 → update_tags(13)
+  → custom_payload(1)：minecraft:register，登记 DH 通道
+  → cb finish_configuration(3)；等 sb finish_configuration(3)
+play:
+  cb login(43)
+  → game_event(34，事件 13：等待区块)
+  → set_chunk_cache_center(84) → set_chunk_cache_radius(85)
+  → initialize_border(37) → player_position(64)
+  → chunk_batch_start(13) → level_chunk_with_light(39) × N → chunk_batch_finished(12)
+  → 再发 player_position(64)，再补发出生点周围 3×3 区块（地图内）
 ```
 
-**标签必须下发**：客户端的方块 / 物品 / 流体 / 实体标签全部来自配置阶段的 `update_tags`，
-不发就全是空的。原版流体渲染按 `#minecraft:lava` 挑贴图和染色（`LiquidBlockRenderer.tesselate`），
-标签为空时岩浆会被画成水；水里的浮力、梯子和藤蔓的攀爬也按标签判定，同样失效。
-装了 Fabric API 的客户端按流体对象挑贴图，所以只有原版客户端看得出来。
-blob 里的 `update_tags` 是从原版服务端抓的，重新生成用 `tools/add_vanilla_tags.py`（用法见文件头）；
-动态注册表的标签按条目下标引用，脚本只保留条目顺序和 blob 一致的注册表。
+- [registry_blob.bin](Resources/registry_blob.bin) 当前为 **73,384 字节、12 帧**，包号为 `14, 7×9, 13, 3`。运行时 [McServer.cs](Code/Mc/McServer.cs) 原样回放这些帧，只在最后一帧前插入 DH 登记。`update_tags` 缺失会让原版依赖标签的流体渲染或攀爬失效。刷新标签用 [add_vanilla_tags.py](tools/add_vanilla_tags.py)；它只保留内置注册表或条目顺序一致的动态注册表标签，运行会改写资源，检查 blob 时只读即可。
+- Play `login` 的 `SpawnInfo` 由 [McLoginBody.cs](Code/Mc/McLoginBody.cs) 写入。这里 `gamemode=1`（创造模式），维度类型 id 为 `0`，1.21.1 的包没有 `seaLevel` 字段。该游戏模式不代表桥接接了完整的创造模式操作。
+- 首次坐标要在区块前送达；移动跨区块时也必须先发新中心再发区块。客户端缓存半径为 `max(2, viewDistance) + 3`，其外的包会被丢弃并出现 `Ignoring chunk since it's not in the view range`。服务端若已记作发过，回头不会立即补发。
+- 之后约每 2–3 秒发一次 `keep_alive`；地形变了按哈希重发已发送区块。`player_position` 的相对标志是 `u8`，当前全零（绝对坐标）；后面才是 `VarInt teleportId`。
 
-**顺序是有讲究的**：客户端的区块存储是个「观察区中心 ± 半径」的窗口
-（`ClientChunkCache.Storage`，半径 = `max(2, viewDistance) + 3`），窗口外的
-`level_chunk_with_light` 会被直接丢掉，日志里就是
-`Ignoring chunk since it's not in the view range`。所以 **先发中心、再推区块**；
-先推再告诉中心，那批区块会石沉大海，而我们这边又已经记账成「发过」，那片地就再也不下发了。
-不申请 `update_view_distance` 的话窗口大小由登录包里的值决定，可能小于我们推的半径。
+## Play 包号速查
 
-## 包 id 速查（1.21.1）
+| cb 包 | id | sb 包 | id |
+|---|---:|---|---:|
+| `add_entity` | 1 | `accept_teleportation` | 0 |
+| `chunk_batch_finished` | 12 | `chunk_batch_received` | 8 |
+| `chunk_batch_start` | 13 | `custom_payload` | 18 |
+| `custom_payload` | 25 | `debug_sample_subscription`（不是插件载荷） | 19 |
+| `entity_event`（`entity_status`） | 31 | `interact`（`use_entity`） | 22 |
+| `game_event` | 34 | `keep_alive` | 24 |
+| `hurt_animation` | 36 | `move_player_pos` | 26 |
+| `initialize_border`（`initialize_world_border`） | 37 | `move_player_pos_rot` | 27 |
+| `keep_alive` | 38 | `move_player_rot` | 28 |
+| `level_chunk_with_light` | 39 | `swing` | 54 |
+| `login` | 43 | | |
+| `move_entity_pos`（`rel_entity_move`） | 46 | | |
+| `move_entity_pos_rot`（`entity_move_look`） | 47 | | |
+| `move_entity_rot`（`entity_look`） | 48 | | |
+| `player_position` | 64 | | |
+| `remove_entities` | 66 | | |
+| `rotate_head` | 72 | | |
+| `set_chunk_cache_center` | 84 | | |
+| `set_chunk_cache_radius`（`update_view_distance`） | 85 | | |
+| `set_entity_data` | 88 | | |
+| `teleport_entity` | 112 | | |
 
-| 方向 | 名称 | id |
-|---|---|---|
-| cb | add_entity | 1 |
-| cb | chunk_batch_finished | 12 |
-| cb | chunk_batch_start | 13 |
-| cb | custom_payload | 25 |
-| cb | keep_alive | 38 |
-| cb | level_chunk_with_light | 39 |
-| cb | login | 43 |
-| cb | remove_entities | 66 |
-| cb | set_entity_data | 88 |
-| cb | teleport_entity | 112 |
-| cb | game_event | 34 |
-| cb | initialize_world_border | 37 |
-| cb | player_position | 64 |
-| cb | set_chunk_cache_center | 84 |
-| cb | update_view_distance | 85 |
-| sb | accept_teleportation | 0 |
-| sb | chunk_batch_received | 8 |
-| sb | keep_alive | 24 |
-| sb | move_player_pos | 26 |
-| sb | move_player_pos_rot | 27 |
+## 实体包体
 
-## 几个容易错的字段
+实现分在 [McEntityBody.cs](Code/Mc/McEntityBody.cs)（组包）和 [McEntitySync.cs](Code/Mc/McEntitySync.cs)（同步）。`entity_type` 是客户端内置 id，不在同步注册表里；外观映射见 [EntityMap.cs](Code/Mc/EntityMap.cs)。
 
-`add_entity`
+| 包 | 字段（顺序固定） |
+|---|---|
+| `add_entity` | `VarInt id`、`UUID(16B)`、`VarInt type`、`double x,y,z`、`u8 pitch,yaw,headYaw`、`VarInt data`、`i16 vx,vy,vz` |
+| `teleport_entity` | `VarInt id`、`double x,y,z`、`u8 yaw,pitch`、`bool onGround` |
+| `move_entity_pos` / `move_entity_pos_rot` / `move_entity_rot` | `VarInt id` ＋ 位置包才有 `i16 dx,dy,dz` ＋ 朝向包才有 `u8 yaw,pitch` ＋ `bool onGround` |
+| `rotate_head` | `VarInt id`、`u8 headYaw` |
+| `hurt_animation` | `VarInt id`、**`float yaw`** |
+| `entity_event` | **`i32 id`**（不是 VarInt）、`u8 eventId`，`3` 是死亡 |
+| `remove_entities` | `VarInt count`、`VarInt id` × count |
+| `interact`（sb） | `VarInt targetId`、`VarInt action`、依动作带参数、最后 `bool usingSecondaryAction`。桥接只处理 `action=1`（攻击，无动作参数）。 |
+
+相对位移单位 `1/4096` 方块，角度字节单位 `1/256` 圈。出生先发 `add_entity` 和元数据，再用 `teleport_entity` 对齐客户端 `VecDeltaCodec` 的基准；超出位移范围也用传送重置基准。死亡先发事件，留时间给客户端播动画，再发移除。
+
+`set_entity_data`：`VarInt entityId` ＋ `[u8 index, VarInt serializerId, value]` 重复 ＋ `u8 0xFF`。**索引在前，序列化器在后**。
+
+| 元数据 | 索引 | 序列化器 | 值 |
+|---|---:|---:|---|
+| 自定义名 | 2 | 6 `OPTIONAL_COMPONENT` | `bool present` 后接网络 NBT 文本组件（存在时） |
+| 名字始终可见 | 3 | 8 `BOOLEAN` | `bool` |
+| 幼年体 | 16 | 8 `BOOLEAN` | `bool` |
+| 村民外观 | 18 | **19** `VILLAGER_DATA` | 三个 `VarInt`：村民变体、职业、等级 |
+
+村民变体 id 是 `desert=0, jungle=1, plains=2, savanna=3, snow=4, swamp=5, taiga=6`，**不是**区块群系注册表 id。序列化器写成 `20` 会按其他类型解码并导致断线。样例（实体 7）：沼泽村民、职业 0、等级 1 为 `07 12 13 05 00 01 FF`；幼年为 `07 10 08 01 FF`。
+
+## 区块包体
+
+```text
+level_chunk_with_light:
+  i32 cx, i32 cz, NBT heightmaps, VarInt chunkDataLength, bytes chunkData
+  VarInt blockEntityCount（桥接写 0）
+  BitSet skyLightMask / blockLightMask / emptySkyLightMask / emptyBlockLightMask
+  array<byte[]> skyLight, array<byte[]> blockLight
+
+section（每个区块有 24 个，自 y=-64 起）：
+  i16 nonAirCount → 方块调色板容器（4096 项）→ 群系调色板容器（64 项）
 ```
-VarInt id │ UUID(16B) │ VarInt entityType │ double x,y,z │ byte pitch,yaw,headYaw
-│ VarInt data │ short vx,vy,vz
-```
 
-`set_entity_data`
-```
-VarInt entityId │ [ u8 index │ VarInt serializerId │ value ]× │ u8 0xFF
-```
-**索引在前、序列化器在后**（照 `SynchedEntityData$DataValue.write` 的字节码）。
-`OPTIONAL_COMPONENT`(6) 的编码是 `bool present` + NBT 组件（`ByteBufCodecs.optional`）。
+容器开头是 `u8 bits`，末尾是 `VarInt longCount` + 大端 `i64` 数组。每个 long 填 `floor(64 / bits)` 个值，值不跨 long 边界。群系是 `4×4×4`，索引 `((y*4 + z)*4 + x)`。
 
-`level_chunk_with_light`
-```
-i32 x │ i32 z │ NBT heightmaps │ buffer chunkData │ array blockEntities
-│ BitSet skyLightMask / blockLightMask / emptySkyLightMask / emptyBlockLightMask
-│ array skyLight │ array blockLight
-```
-段内调色板容器：`byte bits` → 调色板 → `VarInt longCount` + longs。
-**bits == 0 时调色板只有值、没有 count**（`SingleValuePalette.write`）。
+| 模式 | 群系位宽 | 方块位宽（原版） | `bits` 之后、`longCount` 之前 |
+|---|---|---|---|
+| 单值 | `0` | `0` | **只写一个 `VarInt id`，没有调色板 count**；随后写 `longCount=0` |
+| 局部表 | `1/2/3` | `4..8` | `VarInt count` + `count` 个 `VarInt id`，数组存局部下标 |
+| 全局表 | `6`（本项目注册表 64 项） | `15` | **不写调色板**，数组直接存全局 id；群系为 7 个 longs |
 
-每个 section 是「方块容器 + 群系容器」两段，群系容器同样格式但索引序和位宽不同：
+群系的 `4/5` 会被客户端按全局位宽处理，不是更多的局部档。当前 [McChunkBody.cs](Code/Mc/McChunkBody.cs#L1549-L1689) 里，方块超过 256 种时的全局表分支仍会写局部表；别把它当成已支持的格式。改容器时除了跑本地解析，还要按原版 `PalettedContainer` / `SingleValuePalette` 核对。
 
-```
-群系：4×4×4，索引 ((y*4 + z)*4 + x)
-bits 0     单值      → VarInt 1 │ VarInt id │ VarInt 0
-bits 1/2/3 2/4/8 个  → 调色板 │ VarInt n │ longs = ceil(64 / (64/bits))
-bits 6     全局      → **没有调色板** │ longs = 7（数组里直接是注册表下标）
-```
-
-`PalettedContainer.read` 是拿 bits 反推存储的（`Strategy.SECTION_BIOMES.getConfiguration`），
-所以 4、5 这种值会被当成全局调色板 —— 只允许 0/1/2/3/6。
-
-网络 NBT（`NbtIo.writeAnyTag`）**没有长度前缀**，但数组长度是定长 `int` 不是 VarInt。
-这两点都踩过。
+高度图是无根名的网络 NBT，没有长度前缀；NBT 数组长度是定长 `i32`，不是 VarInt。桥接的 `MOTION_BLOCKING` 和 `WORLD_SURFACE` 共用一份按地形和水面算出的列高表，没有扫描摆完的建筑。主世界每列 9 位，256 列装入 37 个 longs。
