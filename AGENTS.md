@@ -93,7 +93,7 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 
 ## 结构文件（房子 / 道路 / 耕地 / 市政建筑）
 
-[结构目录](Resources/structures) 有 62 份 gzip NBT：四族各五档房子和一顶帐篷，各有正常/废墟两版（48 份）；另有 14 份地物资源。下表是仓库正常版的占地 `X×Z`，不是 WorldBox 的建筑地块大小。
+[结构目录](Resources/structures) 有 59 份 gzip NBT：四族各五档房子和一顶帐篷，各有正常/废墟两版（48 份）；另有 11 份地物资源。下表是仓库正常版的占地 `X×Z`，不是 WorldBox 的建筑地块大小。
 
 | 档位（WorldBox 等级） | 人类 | 兽人 | 精灵 | 矮人 |
 |---|---:|---:|---:|---:|
@@ -114,7 +114,6 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 |---|---|
 | 人类房子和帐篷、教堂、畜栏 | [Repurposed Structures](https://github.com/TelepathicGrunt/RepurposedStructures)，本地来源包 `7.5.22+1.21.1-fabric` 标注 LGPL-3.0。取 `villages/oak/houses`、`outposts/birch/tent1`、`villages/birch/houses/temple_4` 与橡木村 `animal_pen_1`。 |
 | 矮人、精灵、兽人房子和帐篷 | 分别从 Minecraft 1.21.1 的 `village/snowy`、`village/taiga`、`village/savanna` 结构裁切、换材质、转门、派生废墟；三族对应 `recipes/_legacy_house_<race>.py`。 |
-| 市场、雕塑、矿洞（现有资源） | [Moog's Voyager Structures 5.2.0](https://modrinth.com/mod/moogs-voyager-structures/version/CzbK2Bgj) 的 `1_21_0` 目录：`stall/red_stall`、`other_decoration/villager_statue`、`other_decoration/mine_with_campsite`（裁铁轨坑口）。[该版本的 `COPYING.md`](https://github.com/Moog-s-Mods/MoogsVoyagerStructures/blob/5.2.0-1.21/COPYING.md) 明确区分代码与资产：`.nbt` 为 FinnDog（Moog）保留全部权利，不适用项目页的 MIT 标注或 JAR 的 LGPL-3.0 标注。含这三件的版本再次分发前，需确认已有书面许可，或者换掉它们。 |
 | 广场、井 | 原版沙漠广场 `square_01` / 平原村 `plains_meeting_point_1` 裁改。 |
 | 耕地、篝火、风车、码头、哨塔、旧道路贴片 | 本地生成。 |
 
@@ -136,7 +135,7 @@ python ../_projects/tools/housenbt/check_all.py
 ```
 
 - 按改动选检查：水位和岩岸用 `watercheck`；高度/区块字节看 `heightcheck`；群系、实体映射/元数据分别用 `biomecheck` / `entitycheck`；`treecheck` 看方块和 ASCII 预览；结构同时跑 `check_all.py`（清单、尺寸、门与废墟配对）和 `structcheck`（运行时读 NBT 和 state）。这些检查不替代客户端实测。DH 的上游解码验证见 [DH 离线验证](PROTOCOL-DH.md#11-离线验证)。
-- 生成结构前进入 `../_projects/tools/housenbt/`。依赖 Python `nbtlib` / Pillow 和本地 `minecraft-data` 1.21.1。`python import_rs.py` 导人类件；其余三族分别跑 `python gen.py recipes._legacy_house_dwarf`（模块后缀换 `elf` 或 `orc`）；`python props_build.py` 生成耕地、篝火、风车、码头、畜栏和哨塔，哨塔也可单跑 `python _build_tower.py`。`import_props.py` 只用于复现现有导入来源，采用产物前按上表核对许可。生成物先留在 `out/`，只挑本次确认的 NBT 装入资源目录；再回到仓库根目录运行 `python ../_projects/tools/housenbt/emit_table.py` 和两项结构检查。上限在 `wbstruct/check.py`；三族帐篷与兽人大屋是尺寸例外。
+- 生成结构前进入 `../_projects/tools/housenbt/`。依赖 Python `nbtlib` / Pillow 和本地 `minecraft-data` 1.21.1。`python import_rs.py` 导人类件；其余三族分别跑 `python gen.py recipes._legacy_house_dwarf`（模块后缀换 `elf` 或 `orc`）；`python props_build.py` 生成耕地、篝火、风车、码头、畜栏和哨塔，哨塔也可单跑 `python _build_tower.py`。`import_props.py` 只用于复现教堂的导入来源。生成物先留在 `out/`，只挑本次确认的 NBT 装入资源目录；再回到仓库根目录运行 `python ../_projects/tools/housenbt/emit_table.py` 和两项结构检查。上限在 `wbstruct/check.py`；三族帐篷与兽人大屋是尺寸例外。
 - 改运行时代码后准备进游戏测源码版时，退出 WorldBox，清掉游戏目录 `worldbox_Data/StreamingAssets/mods/NML/CompiledMods/YG_WORLDBOX_MCBRIDGE.dll` 及同名 `.pdb`，再让 NML 编译。文档和离线工具修改不清缓存。看模组目录的 `mod.log`：`[dirty]` / `[perf]` 查采集，`[mc]` 查区块，`[player]` 查化身，`[dh]` 查远景；别留下临时日志和产物。
 - 查协议以 1.21.1 的 `GameProtocols` / 包的 `STREAM_CODEC` 为准，查 WorldBox 以当前 build API 为准；DH 以 [3.4.1 上游源码](https://gitlab.com/distant-horizons-team/distant-horizons/-/tree/3.4.1) 及其固定的核心子模块为准。开发机的 `INTERNALS.md` 是 [.gitignore](.gitignore) 忽略的本地实现笔记，不是仓库阅读前置。
 

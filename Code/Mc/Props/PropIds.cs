@@ -66,8 +66,5 @@ public static class PropIds
     public const byte Penned = 97;      // 库存/畜栏围栏
     public const byte FarmEmpty = 98;   // 有田没长作物：空耕地
     public const byte Temple = 99;      // 教堂 / 神殿
-    public const byte Market = 100;     // 市场
-    public const byte Mine = 101;       // 矿洞
-    public const byte Statue = 102;     // 雕塑 / 纪念碑
     public const byte Tower = 103;      // 哨塔
 }
