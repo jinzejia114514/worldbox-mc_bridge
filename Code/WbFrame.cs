@@ -48,13 +48,18 @@ public class WbFrame
     /// <summary>w*h 字节：群系下标（索引 = y*w + x）</summary>
     public byte[] biomesBytes;
 
+    /// <summary>
+    /// 当前单位列表。**和地形解耦**：由 <see cref="WbSnapshot.TickActors"/> 独立采集，
+    /// 地形没变的时候这里照样是新的。每次采集都换成一份新表，服务端线程只读、不原地改。
+    /// </summary>
     public List<WbActor> actors = new List<WbActor>();
     public List<WbKingdom> kingdoms = new List<WbKingdom>();
 
     /// <summary>
-    /// 这一帧采到的单位事件（受击 / 死亡）。MC 侧拿它播受伤和死亡动画，
-    /// 所以**不是**只为玩家攻击准备的：WorldBox 里单位互相打、被雷劈、饿死，
-    /// 只要血量掉了或者人没了，都会进这里。
+    /// 最近的单位事件（受击 / 死亡），是**最近几轮的滚动窗口**，不是"这一帧新产生的"。
+    /// MC 侧拿它播受伤和死亡动画，所以**不是**只为玩家攻击准备的：WorldBox 里单位互相打、
+    /// 被雷劈、饿死，只要血量掉了或者人没了，都会进这里。
+    /// 同一批事件会被连续读到好几轮，去重靠 <see cref="WbEvent.gen"/>，见 <see cref="WbSnapshot"/>。
     /// </summary>
     public List<WbEvent> events = new List<WbEvent>();
 
@@ -86,6 +91,12 @@ public class WbEvent
 
     /// <summary>1 = 掉了血（受击），2 = 人没了（死亡）</summary>
     public byte kind;
+
+    /// <summary>
+    /// 事件轮次：同一次采集产生的事件共用一个值，只增不改。
+    /// 事件窗口会保留最近几轮，连接侧只处理比它记下的大的轮次 —— 漏读一轮不会丢，读到同一轮不会重播。
+    /// </summary>
+    public long gen;
 }
 
 public class WbKingdom
@@ -100,8 +111,14 @@ public class WbKingdom
 /// <summary>
 /// 把 <c>MapBox.instance</c> 的状态读成一帧。**只能在 Unity 主线程调用。**
 ///
-/// 关键点：不再每帧扫全图。靠 <see cref="DirtyTiles"/> 收集的脏格子做增量更新，
-/// 另外每 5 秒做一次全图核对（顺便把漏掉的改动补上），避免静默失效。
+/// 两条互相独立的采集线：
+/// <list type="bullet">
+/// <item><see cref="Build"/> 管地形：靠 <see cref="DirtyTiles"/> 收集的脏格子做增量更新，
+/// 另外每 5 秒做一次全图核对（顺便把漏掉的改动补上），避免静默失效。</item>
+/// <item><see cref="TickActors"/> 管单位和事件：自己卡 20 Hz，**完全不看脏格子**。
+/// 单位走路不写 tile、不会把格子标脏，早先把两者放在一起，地形一安静单位就停在原地。</item>
+/// </list>
+/// 两边都往同一份进程级发布槽里写，由 <see cref="WbFrame"/> 一次性交出去。
 /// </summary>
 public static class WbSnapshot
 {
@@ -139,15 +156,21 @@ public static class WbSnapshot
     private static List<WbActor> _lastActors = _noActors;
     private static List<WbKingdom> _lastKingdoms = _noKingdoms;
 
+    // 事件窗口：单位事件按轮次发布，保留最近几轮给还没读到的连接（只在主线程读写）
+    private static readonly List<WbEvent> _eventWindow = new List<WbEvent>();
+    private static List<WbEvent> _lastEvents = new List<WbEvent>();
+    private static long _eventRound;
+
     // 受击/死亡检测用的上一帧快照（只在主线程读写）
     private static readonly Dictionary<long, int> _prevHp = new Dictionary<long, int>();
     private static readonly Dictionary<long, float> _prevX = new Dictionary<long, float>();
     private static readonly Dictionary<long, float> _prevY = new Dictionary<long, float>();
     private static readonly HashSet<long> _seen = new HashSet<long>();
 
-    /// <summary>最近一次采集到的单位/国家（地形没变时也要能拿到最新的）</summary>
+    /// <summary>最近一次采集到的单位/国家/事件（地形没变时也要能拿到最新的）</summary>
     public static List<WbActor> LastActors { get { return _lastActors; } }
     public static List<WbKingdom> LastKingdoms { get { return _lastKingdoms; } }
+    public static List<WbEvent> LastEvents { get { return _lastEvents; } }
 
     /// <summary>服务端告诉我们要采哪一带的单位（WorldBox 格子坐标）</summary>
     public static int FocusTileX = -1;
@@ -159,6 +182,18 @@ public static class WbSnapshot
     /// <summary>单次采集最多收多少个单位</summary>
     public const int ActorLimit = 256;
 
+    /// <summary>
+    /// 单位采集的节拍（秒）。20 Hz 和 <see cref="McEntitySync"/> 那边的平滑假设对得上：
+    /// 连接侧约 45 ms 一 tick，每 tick 朝最新采样点走掉 35% 的差距，采样也是 20 Hz 就不会看到台阶。
+    /// </summary>
+    public const float ActorInterval = 0.05f;
+
+    /// <summary>事件窗口保留的轮数。连接侧 45 ms 一读、采集 50 ms 一轮，留 4 轮足够跨过任何抖动</summary>
+    private const int EventWindowRounds = 4;
+
+    /// <summary>事件窗口的硬上限，防大规模死亡时列表无界膨胀</summary>
+    private const int EventWindowMax = 8192;
+
     // ---- 统计（写进日志，方便看真实开销）----
     public static long FramesBuilt;
     public static long CellsUpdated;
@@ -166,11 +201,102 @@ public static class WbSnapshot
     public static float LastBuildMs;
     public static float MaxBuildMs;
 
+    /// <summary>单位采集跑过多少轮（和 <see cref="FramesBuilt"/> 无关，地形不动时它照样涨）</summary>
+    public static long ActorSamples;
+    public static float LastActorMs;
+    public static float MaxActorMs;
+
     /// <summary>收集单位数据（没有客户端连着时就跳过，省一大笔开销）</summary>
     public static bool WantActors;
 
     /// <summary>
+    /// 采集单位、国家和单位事件。**和地形采集完全无关**，自己按 <see cref="ActorInterval"/> 卡节拍，
+    /// 每帧调一次就行，地形有没有变化都照样刷新。
+    ///
+    /// 只在 Unity 主线程调用。发布出去的三份列表每轮都是新的，服务端线程只读、不原地改。
+    /// </summary>
+    public static void TickActors()
+    {
+        if (!WantActors)
+        {
+            return;         // 没客户端：一个对象都不造
+        }
+        MapBox world = MapBox.instance;
+        if (world == null || MapBox.width <= 0 || MapBox.height <= 0)
+        {
+            return;
+        }
+
+        float now = Time.realtimeSinceStartup;
+        if (now < _nextActorAt)
+        {
+            return;
+        }
+        _nextActorAt = now + ActorInterval;
+
+        var actors = new List<WbActor>(ActorLimit);
+        var kingdoms = new List<WbKingdom>(16);
+        var events = new List<WbEvent>();
+
+        float t0 = Time.realtimeSinceStartup;
+        CollectActors(world, actors, kingdoms, events);
+        float ms = (Time.realtimeSinceStartup - t0) * 1000f;
+
+        LastActorMs = ms;
+        if (ms > MaxActorMs)
+        {
+            MaxActorMs = ms;
+        }
+        ActorSamples++;
+
+        _lastActors = actors;
+        _lastKingdoms = kingdoms;
+        PublishEvents(events);
+    }
+
+    /// <summary>
+    /// 把这一轮新产生的事件挂进发布窗口。
+    ///
+    /// 这里不能"发完就清空"：连接侧约 45 ms 读一次，采集 50 ms 一轮，两边节奏对不齐，
+    /// 总有某一轮会在两次读之间整个过去。所以窗口保留最近 <see cref="EventWindowRounds"/> 轮，
+    /// 靠 <see cref="WbEvent.gen"/> 让每条连接只处理自己没见过的轮次 ——
+    /// 代价是同一批事件会被连续读到几次，去重那一步在连接侧，不能省。
+    /// </summary>
+    private static void PublishEvents(List<WbEvent> fresh)
+    {
+        if (fresh.Count == 0)
+        {
+            return;         // 没新事件：窗口原样留着，别白造一份
+        }
+
+        long round = ++_eventRound;
+        for (int i = 0; i < fresh.Count; i++)
+        {
+            fresh[i].gen = round;
+        }
+        _eventWindow.AddRange(fresh);
+
+        long min = round - EventWindowRounds;
+        int drop = 0;
+        while (drop < _eventWindow.Count && _eventWindow[drop].gen <= min)
+        {
+            drop++;
+        }
+        if (drop > 0)
+        {
+            _eventWindow.RemoveRange(0, drop);
+        }
+        if (_eventWindow.Count > EventWindowMax)
+        {
+            _eventWindow.RemoveRange(0, _eventWindow.Count - EventWindowMax);
+        }
+
+        _lastEvents = new List<WbEvent>(_eventWindow);
+    }
+
+    /// <summary>
     /// 构建一帧。返回 null 表示地形没有任何变化（调用方什么都不用做）。
+    /// 单位部分不受影响：返回 null 时调用方照样可以从 <see cref="LastActors"/> 拿到最新列表。
     /// </summary>
     public static WbFrame Build()
     {
@@ -188,12 +314,6 @@ public static class WbSnapshot
 
         float t0 = Time.realtimeSinceStartup;
         bool sizeChanged = _tiles == null || _w != w || _h != h;
-
-        var frame = new WbFrame();
-        frame.w = w;
-        frame.h = h;
-        frame.paused = WbAccess.IsPaused(world);
-        frame.tick = WbAccess.Year(world);
 
         bool needPublish = false;
 
@@ -273,6 +393,13 @@ public static class WbSnapshot
             return null;
         }
 
+        // 只在真要发布时才造对象：地形不动的时候这里每秒能跑 20 次，白造没用
+        var frame = new WbFrame();
+        frame.w = w;
+        frame.h = h;
+        frame.paused = WbAccess.IsPaused(world);
+        frame.tick = WbAccess.Year(world);
+
         // 发布一份稳定快照
         int slot = _slot;
         _slot = (_slot + 1) % Slots;
@@ -292,20 +419,12 @@ public static class WbSnapshot
         frame.biomes.Clear();
         frame.biomes.AddRange(_biomeList);
 
-        // 单位/国家：没有客户端就直接给空表，别浪费主线程
-        float now2 = Time.realtimeSinceStartup;
-        if (WantActors && now2 >= _nextActorAt)
-        {
-            _nextActorAt = now2 + 0.2f;      // 5 Hz，够兔子走动了
-            CollectActors(world, frame);
-            _lastActors = frame.actors;
-            _lastKingdoms = frame.kingdoms;
-        }
-        else
-        {
-            frame.actors = _lastActors;
-            frame.kingdoms = _lastKingdoms;
-        }
+        // 单位/国家/事件：地形这边完全不碰，只把 <see cref="TickActors"/> 已经发布的那一份挂上去。
+        // 采集节拍在那边管，这里不判断 WantActors、也不卡时间 —— 早先把采集写在这个分支里，
+        // 结果单位走路不写 tile、不产生脏格子，地形一安静单位就整个停住了。
+        frame.actors = _lastActors;
+        frame.kingdoms = _lastKingdoms;
+        frame.events = _lastEvents;
 
         float ms = (Time.realtimeSinceStartup - t0) * 1000f;
         LastBuildMs = ms;
@@ -703,7 +822,11 @@ public static class WbSnapshot
     // 单位
     // ------------------------------------------------------------------
 
-    private static void CollectActors(MapBox world, WbFrame frame)
+    /// <summary>
+    /// 扫一遍单位，把单位、国家和事件分别塞进三份表。
+    /// 输出表由调用方造（每轮一份新的），这里只往里加，不读旧内容。
+    /// </summary>
+    private static void CollectActors(MapBox world, List<WbActor> actors, List<WbKingdom> kingdoms, List<WbEvent> events)
     {
         var kingdomsSeen = new Dictionary<int, Kingdom>();
         var kingdomUnits = new Dictionary<int, int>();
@@ -729,7 +852,7 @@ public static class WbSnapshot
                         continue;
                     }
                 }
-                if (frame.actors.Count >= ActorLimit)
+                if (actors.Count >= ActorLimit)
                 {
                     break;
                 }
@@ -779,7 +902,7 @@ public static class WbSnapshot
                 {
                     if (!hadPrev || prevHp > 0)
                     {
-                        frame.events.Add(new WbEvent { id = ad.id, kind = 2 });
+                        events.Add(new WbEvent { id = ad.id, kind = 2 });
                     }
                     _prevHp[ad.id] = dto.hp;
                     _prevX[ad.id] = ax;
@@ -790,13 +913,13 @@ public static class WbSnapshot
                 _seen.Add(ad.id);
                 if (hadPrev && dto.hp < prevHp)
                 {
-                    frame.events.Add(new WbEvent { id = ad.id, kind = 1 });
+                    events.Add(new WbEvent { id = ad.id, kind = 1 });
                 }
                 _prevHp[ad.id] = dto.hp;
                 _prevX[ad.id] = ax;
                 _prevY[ad.id] = ay;
 
-                frame.actors.Add(dto);
+                actors.Add(dto);
 
                 if (kingdomId != 0 && actor.kingdom != null)
                 {
@@ -828,7 +951,7 @@ public static class WbSnapshot
                         continue;       // 贴边的：当它走出了视野
                     }
                 }
-                frame.events.Add(new WbEvent { id = kv.Key, kind = 2 });
+                events.Add(new WbEvent { id = kv.Key, kind = 2 });
             }
             for (int i = 0; i < gone.Count; i++)
             {
@@ -845,7 +968,7 @@ public static class WbSnapshot
             ColorAsset color = k.getColor();
             int unitsCount;
             kingdomUnits.TryGetValue(kv.Key, out unitsCount);
-            frame.kingdoms.Add(new WbKingdom
+            kingdoms.Add(new WbKingdom
             {
                 id = kv.Key,
                 name = k.name != null ? k.name : "",

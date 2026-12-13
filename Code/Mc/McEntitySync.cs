@@ -70,6 +70,12 @@ public sealed class McEntitySync
     private readonly Dictionary<long, Spawned> _byUnit = new Dictionary<long, Spawned>();
     private readonly Dictionary<int, long> _byEntity = new Dictionary<int, long>();
 
+    /// <summary>
+    /// 已经处理过的事件轮次（<see cref="WbEvent.gen"/>）。WorldBox 那边的事件窗口
+    /// 会保留最近几轮，这里记住处理到哪一轮，避免同一发受击被重播。
+    /// </summary>
+    private long _lastEventRound;
+
     private int _nextId = 1_000_000;
 
     /// <summary>
@@ -108,19 +114,24 @@ public sealed class McEntitySync
         float[] yGrid, int mapW, int mapH, int blocksPerTile,
         double radiusBlocks, int maxEntities, long selfUnitId)
     {
-        if (frame == null || frame.actors == null || yGrid == null)
+        // 列表引用先抓成局部变量：主线程每 50 ms 就换一份新的单位表，
+        // 边遍历边读 frame.actors 会拿到两份不同的表，越界或者漏读。
+        // 换表本身是整份替换、发布后不再改，抓到这个引用就是稳定快照。
+        List<WbActor> list = frame != null ? frame.actors : null;
+        if (list == null || yGrid == null)
         {
             return;
         }
+        int count = list.Count;
 
         double r2 = radiusBlocks * radiusBlocks;
         var alive = new HashSet<long>();
         var toSpawn = new List<WbActor>();
         var toMove = new List<WbActor>();
 
-        for (int i = 0; i < frame.actors.Count; i++)
+        for (int i = 0; i < count; i++)
         {
-            WbActor a = frame.actors[i];
+            WbActor a = list[i];
             if (a == null || !a.alive)
             {
                 continue;
@@ -353,21 +364,32 @@ public sealed class McEntitySync
     }
 
     /// <summary>
-    /// 处理这一帧的单位事件：受击发 hurt_animation，死亡发 entity_status(3) 并把实体标成
+    /// 处理单位事件：受击发 hurt_animation，死亡发 entity_status(3) 并把实体标成
     /// 「正在死」—— 删除逻辑会跳过它，等动画演完再 remove。
+    ///
+    /// <para>WorldBox 那边事件是**滚动窗口**发布的（最近几轮都还在表里），
+    /// 所以这里必须按 <see cref="WbEvent.gen"/> 去重：处理过的轮次记在
+    /// <c>_lastEventRound</c> 上，只处理更大的。不去重的话，同一发受击会在窗口的
+    /// 每一轮里重播一次，单位会一直闪红。</para>
     /// </summary>
     private void ConsumeEvents(NetworkStream s, WbFrame frame, long nowMs)
     {
-        if (frame.events == null || frame.events.Count == 0)
+        List<WbEvent> events = frame != null ? frame.events : null;
+        if (events == null || events.Count == 0)
         {
             return;
         }
-        for (int i = 0; i < frame.events.Count; i++)
+        long newest = _lastEventRound;
+        for (int i = 0; i < events.Count; i++)
         {
-            WbEvent ev = frame.events[i];
-            if (ev == null)
+            WbEvent ev = events[i];
+            if (ev == null || ev.gen <= _lastEventRound)
             {
-                continue;
+                continue;       // 这一轮已经处理过（或者更老的）
+            }
+            if (ev.gen > newest)
+            {
+                newest = ev.gen;
             }
             Spawned sp;
             if (!_byUnit.TryGetValue(ev.id, out sp))
@@ -397,6 +419,7 @@ public sealed class McEntitySync
                 McWire.Send(s, McWire.Frame(McEntityBody.PlayHurtAnimation, b => b.Write(hurt, 0, hurt.Length)));
             }
         }
+        _lastEventRound = newest;
     }
 
     /// <summary>MC 实体 id → WorldBox 单位 id（玩家攻击要用）；查不到返回 -1</summary>

@@ -11,12 +11,20 @@ namespace WbMcBridge
     /// 职责：把当前 WorldBox 世界采集成一帧（<see cref="WbFrame"/>），
     /// 供同进程内的 Minecraft 1.21.1 服务端（<see cref="McServer"/>）使用。
     ///
-    /// 采集是**增量**的：靠 <see cref="DirtyTiles"/> 在 <c>MapBox.setTileDirty</c> 上挂的钩子，
-    /// 只重算真正被改过的格子；没有改动时这一帧几乎零开销。
+    /// 采集分两条互不影响的线，每条自己在 <see cref="WbSnapshot"/> 里卡节拍：
+    /// <list type="bullet">
+    /// <item>地形是**增量**的：靠 <see cref="DirtyTiles"/> 在 <c>MapBox.setTileDirty</c> 上挂的钩子，
+    /// 只重算真正被改过的格子；没有改动时这一帧几乎零开销。</item>
+    /// <item>单位和事件不看脏格子，固定 20 Hz。单位走路不写 tile，这两条必须分开跑。</item>
+    /// </list>
+    /// 所以这里每帧都调 <see cref="WbSnapshot.TickActors"/>，不管地形有没有变。
     /// </summary>
     public class Main : BasicMod<Main>
     {
-        /// <summary>采集间隔。脏格子驱动，所以可以设得很短（50 ms ≈ 20 Hz）。</summary>
+        /// <summary>
+        /// 主循环节拍（50 ms ≈ 20 Hz）。地形增量更新和单位采集都以它为上限，
+        /// 各自内部再按自己的间隔卡一次。
+        /// </summary>
         public const float FrameInterval = 0.05f;
 
         private static McServer _mc;
@@ -85,11 +93,16 @@ namespace WbMcBridge
                     return;
                 }
 
-                // 没有客户端就不采单位数据（这块最贵，2000 个单位每帧要造 2000 个对象）
+                // 没有客户端就不采单位数据（这块最贵，一个单位一个对象）
                 WbSnapshot.WantActors = _mc != null && _mc.HasClients;
 
                 // MC 玩家在 WorldBox 里的人类化身（主线程）
                 McPlayerActor.Tick();
+
+                // 单位这一条线自己卡 20 Hz 节拍，和地形有没有变化无关。
+                // 必须放在 Build() 外面：单位走路不写 tile，不会产生脏格子，
+                // 早先把它塞在发布地形帧的分支里，地形一安静单位就整个停住。
+                WbSnapshot.TickActors();
 
                 WbFrame frame = WbSnapshot.Build();
                 if (frame != null)
@@ -98,28 +111,21 @@ namespace WbMcBridge
                     _latest = frame;
                 }
 
-                // 单位数据是独立刷新的：地形没变时也要让服务端拿到最新的单位列表
+                // 最新一帧可能还是上一轮发布的地形，单位/国家/事件每次都要换成当前那份
                 WbFrame cur = _latest;
                 if (cur != null)
                 {
                     cur.actors = WbSnapshot.LastActors;
                     cur.kingdoms = WbSnapshot.LastKingdoms;
+                    cur.events = WbSnapshot.LastEvents;
                 }
 
-                if (frame == null)
-                {
-                    return;
-                }
-
+                // 统计不看地形有没有变：actorSamples 和 seq 的涨速对比，
+                // 就是「两条采集线是不是真的分开了」最直接的证据
                 if (now >= _nextStatAt)
                 {
                     _nextStatAt = now + 10f;
-                    Log(string.Format(
-                        "[perf] frames={0} cells={1} verifyFixes={2} build={3:0.00}ms max={4:0.00}ms gc={5}KB seq={6} actors={7}",
-                        WbSnapshot.FramesBuilt, WbSnapshot.CellsUpdated, WbSnapshot.VerifyFixes,
-                        WbSnapshot.LastBuildMs, WbSnapshot.MaxBuildMs,
-                        GC.GetTotalMemory(false) / 1024,
-                        frame.seq, frame.actors != null ? frame.actors.Count : 0));
+                    LogStat();
                 }
             }
             catch (Exception e)
@@ -127,6 +133,19 @@ namespace WbMcBridge
                 // 单帧失败不能让整个模组挂掉
                 Log("[main] frame build failed: " + e);
             }
+        }
+
+        private static void LogStat()
+        {
+            Log(string.Format(
+                "[perf] frames={0} cells={1} verifyFixes={2} build={3:0.00}ms max={4:0.00}ms "
+                + "actorSamples={5} actor={6:0.00}ms max={7:0.00}ms gc={8}KB seq={9} actors={10}",
+                WbSnapshot.FramesBuilt, WbSnapshot.CellsUpdated, WbSnapshot.VerifyFixes,
+                WbSnapshot.LastBuildMs, WbSnapshot.MaxBuildMs,
+                WbSnapshot.ActorSamples, WbSnapshot.LastActorMs, WbSnapshot.MaxActorMs,
+                GC.GetTotalMemory(false) / 1024,
+                _latest != null ? _latest.seq : 0,
+                WbSnapshot.LastActors != null ? WbSnapshot.LastActors.Count : 0));
         }
 
         private static readonly object _logLock = new object();
