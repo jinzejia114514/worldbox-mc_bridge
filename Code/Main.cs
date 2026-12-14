@@ -2,6 +2,7 @@ using System;
 using System.Reflection;
 using NeoModLoader.api;
 using UnityEngine;
+using WbMcBridge.Be;
 
 namespace WbMcBridge
 {
@@ -72,9 +73,18 @@ namespace WbMcBridge
             // 删 WbSpeedCap.cs 和这一行就完全恢复，别的地方没有依赖。
             WbSpeedCap.Install();
 
+            // Java 版：进程内 1.21.1 服务端，TCP 25565
             _mc = new McServer(_modFolder);
             bool ok = _mc.Start();
             Log(ok ? "[main] Minecraft server ready on 25565" : "[main] MC server failed to start");
+
+            // 基岩版：完全独立的另一套，UDP 19132 + 自己的线程和会话表。
+            // 现在只到 RakNet 握手（阶段 1），客户端能发现服务器但还进不来。
+            BeLog.Sink = Log;
+            bool beOk = BeServer.Start(BeServer.DefaultPort, null);
+            Log(beOk
+                ? "[main] bedrock raknet ready on " + BeServer.Port
+                : "[main] bedrock raknet failed to start");
         }
 
         private void Update()
@@ -139,13 +149,14 @@ namespace WbMcBridge
         {
             Log(string.Format(
                 "[perf] frames={0} cells={1} verifyFixes={2} build={3:0.00}ms max={4:0.00}ms "
-                + "actorSamples={5} actor={6:0.00}ms max={7:0.00}ms gc={8}KB seq={9} actors={10}",
+                + "actorSamples={5} actor={6:0.00}ms max={7:0.00}ms gc={8}KB seq={9} actors={10} bedrock=[{11}]",
                 WbSnapshot.FramesBuilt, WbSnapshot.CellsUpdated, WbSnapshot.VerifyFixes,
                 WbSnapshot.LastBuildMs, WbSnapshot.MaxBuildMs,
                 WbSnapshot.ActorSamples, WbSnapshot.LastActorMs, WbSnapshot.MaxActorMs,
                 GC.GetTotalMemory(false) / 1024,
                 _latest != null ? _latest.seq : 0,
-                WbSnapshot.LastActors != null ? WbSnapshot.LastActors.Count : 0));
+                WbSnapshot.LastActors != null ? WbSnapshot.LastActors.Count : 0,
+                BeServer.Describe()));
         }
 
         private static readonly object _logLock = new object();

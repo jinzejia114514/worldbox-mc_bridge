@@ -14,6 +14,7 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 |---|---|
 | 采集、脏格子、WorldBox 兼容 | [Main.cs](Code/Main.cs)、[WbFrame.cs](Code/WbFrame.cs)、[DirtyTiles.cs](Code/DirtyTiles.cs)、[WbAccess.cs](Code/WbAccess.cs)；运行时非公开 API 集中用反射缓存 |
 | 登录、区块发送顺序、视距 | [McServer.cs](Code/Mc/McServer.cs)、[McLoginBody.cs](Code/Mc/McLoginBody.cs)、[McWire.cs](Code/Mc/McWire.cs)；见 [Minecraft 协议](PROTOCOL.md) |
+| 基岩版（RakNet 19132，协议 844） | [BeServer.cs](Code/Be/BeServer.cs) 外壳与会话、[BePackets.cs](Code/Be/BePackets.cs) 登录与开局包、[BeWire.cs](Code/Be/BeWire.cs) 读写与批次、[BeWorld.cs](Code/Be/BeWorld.cs) 区块、[RakNet](Code/Be/RakNet) 传输层；见 [基岩版协议](PROTOCOL-BE.md) |
 | 地表、水面、光照和区块包体 | [McChunkBody.cs](Code/Mc/McChunkBody.cs)；群系和材质见 [WbBiome.cs](Code/Mc/WbBiome.cs) |
 | 单位外观、位置、动作 | [EntityMap.cs](Code/Mc/EntityMap.cs) 管映射，[McEntitySync.cs](Code/Mc/McEntitySync.cs) 管每条连接的状态，[McEntityBody.cs](Code/Mc/McEntityBody.cs) 只组包 |
 | MC 玩家在 WorldBox 的化身和攻击 | [McPlayerActor.cs](Code/McPlayerActor.cs)；临时的全局单位限速在 [WbSpeedCap.cs](Code/WbSpeedCap.cs) |

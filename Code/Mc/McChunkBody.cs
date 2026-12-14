@@ -550,6 +550,77 @@ public static class McChunkBody
         return QuantizeY(SurfaceFSample(yGrid, mapW, mapH, wx, wz, scale), wx, wz);
     }
 
+    /// <summary>
+    /// 一个区块的渲染依赖指纹：覆盖本区块外扩 <paramref name="pad"/> 格 tile，
+    /// 纳入材质、类型段位、地物、群系、平滑后的地表高度和实际水面。
+    ///
+    /// **Java 与基岩两条连接线共用这一份实现**：两边只是包格式不同，
+    /// "哪块需要重发"的判定必须完全一致，否则改一边忘另一边就会出现一边正常一边卡旧图。
+    /// </summary>
+    public static long ChunkContentHash(
+        int cx, int cz, int mapW, int mapH,
+        byte[] tiles, byte[] bases, byte[] props, byte[] biomes,
+        float[] yGrid, short[] waterTop, int blocksPerTile, int pad = 2)
+    {
+        if (tiles == null || mapW <= 0 || mapH <= 0)
+        {
+            return 0L;
+        }
+        if (blocksPerTile < 1)
+        {
+            blocksPerTile = 1;
+        }
+        int span = Math.Max(1, 16 / blocksPerTile);
+        unchecked
+        {
+            long h = 1469598103934665603L;
+            int b0x = cx * span - pad;
+            int b1x = cx * span + span + pad;
+            int b0z = cz * span - pad;
+            int b1z = cz * span + span + pad;
+            for (int tz = b0z; tz <= b1z; tz++)
+            {
+                if (tz < 0 || tz >= mapH)
+                {
+                    continue;
+                }
+                int row = tz * mapW;
+                for (int tx = b0x; tx <= b1x; tx++)
+                {
+                    if (tx < 0 || tx >= mapW)
+                    {
+                        continue;
+                    }
+                    int i = row + tx;
+                    h = (h ^ tiles[i]) * 1099511628211L;
+                    if (bases != null)
+                    {
+                        h = (h ^ bases[i]) * 1099511628211L;
+                    }
+                    if (props != null)
+                    {
+                        h = (h ^ props[i]) * 1099511628211L;
+                    }
+                    if (biomes != null)
+                    {
+                        h = (h ^ biomes[i]) * 1099511628211L;
+                    }
+                    if (yGrid != null)
+                    {
+                        // 量化到 1/64 方块：比抖动幅度细得多，能抓到“只动一点”的变化
+                        h = (h ^ (int)(yGrid[i] * 64f)) * 1099511628211L;
+                    }
+                    if (waterTop != null)
+                    {
+                        // 水面也要进哈希：倒一格水、或者水面被邻格带高，都得重推这片区块
+                        h = (h ^ waterTop[i]) * 1099511628211L;
+                    }
+                }
+            }
+            return h;
+        }
+    }
+
     /// <summary>兼容旧签名：直接从 WorldBox 高度取地表 y</summary>
     public static int SurfaceAt(int wx, int wz, int mapW, int mapH, byte[] heights, int scale)
     {
@@ -1293,7 +1364,7 @@ public static class McChunkBody
         public int[] Biome = new int[64];
     }
 
-    private static Section[] BuildSections(
+    internal static Section[] BuildSections(
         int cx, int cz, int mapW, int mapH, byte[] tileIdx, string[] kinds, float[] yGrid,
         byte[] props, byte[] tileBiomeIdx, string[] biomeNames, int scale, short[] waterTop)
     {
