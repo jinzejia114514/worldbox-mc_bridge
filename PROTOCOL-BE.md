@@ -5,8 +5,15 @@
 这里的每条结论都来自在 1.21.113.01 客户端上的实测：能跑通就保留，跑不通就按 844 的公开协议定义重新核对。
 
 当前服务端已实现：网络设置、登录（解析显示名与 XUID，不做签名校验）、资源包应答、开局包、
-区块推送与地形增量、玩家移动与飞行。**单位同步和战斗只在 Java 侧实现**；入站 Snappy 批次未实现，
-收到会报错断开，目前客户端实际发的是 DEFLATE 或不压缩。
+区块推送与地形增量、玩家移动与飞行、单位同步（AddActor 0x0D / MoveActorAbsolute 0x12 / RemoveActor 0x0E /
+ActorEvent 0x1B）以及攻击（InventoryTransaction 0x1E 的 item_use_on_entity / attack）。
+入站 Snappy 批次未实现，收到会报错断开，目前客户端实际发的是 DEFLATE 或不压缩。
+
+单位同步布局取自 1.21.111 protocol.json：AddActor 的 unique_id 是 zigzag64、runtime_id 是 varuint64，
+朝向为 pitch/yaw/head_yaw/body_yaw 四个 float，attributes/metadata/properties/links 可以留空；
+MoveActorAbsolute 的 Rotation 是 yaw/pitch/head_yaw 各 1 字节（角度 × 256 / 360）。
+InventoryTransaction 里 item_use_on_entity 的 action_type 1 表示攻击，entity_runtime_id 对应
+MoveActorAbsolute 里的 runtime_id。绘制的实体必须在 AvailableActorIdentifiers 白名单里。
 
 ## 登录顺序（844）
 

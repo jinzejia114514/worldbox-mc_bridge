@@ -91,6 +91,7 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 - 自己的 WorldBox 化身按 `AvatarIdOf` 排除，不往自己的客户端发第二个实体；其他玩家可把它看到成普通人类映射。化身用原版 `human`、创建王国并续 `invincible`；断线由主线程销毁化身，清理空王国。
 - 连续位置用相对移动包更新，行进方向平滑转身，必要时用传送重置基准。临时限速钩子改的是 **WorldBox 本体**的单位移动（1.5 格/秒），且只在有 Java 客户端在线时生效；将来替换时移除 [WbSpeedCap.cs](Code/WbSpeedCap.cs) 和 [入口里的 `Install`](Code/Main.cs#L61-L65)。
 - MC 左键攻击通过会话实体 id 找到 WorldBox 单位，排队到主线程调用 `getHit`。受击/死亡动画来自 WorldBox 采样，不只响应玩家攻击。死亡先发 `entity_status(3)`，保留约 1.5 秒再移除，否则客户端来不及播倒地。
+- 基岩版的单位同步在 [BeEntities.cs](Code/Be/BeEntities.cs)：每个已初始化会话在 96 格内最多跟踪 64 个单位，用 AddActor / MoveActorAbsolute / RemoveActor / ActorEvent 下发，种族到实体 identifier 的映射也在这份文件里；攻击来自 InventoryTransaction 的 item_use_on_entity，经 `McPlayerActor.RequestHit` 在主线程结算。发包统一走 [BeOutbound.cs](Code/Be/BeOutbound.cs)。
 
 ## 结构文件（房子 / 道路 / 耕地 / 市政建筑）
 
