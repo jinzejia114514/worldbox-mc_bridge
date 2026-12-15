@@ -63,7 +63,7 @@ namespace WbMcBridge.Be
             BeOutbound.Send(s, BePackets.PlayerEntityDataPacket(1UL));
             // Geyser 的 resetAttributes 会单独发 movement speed（0.1），不发的话地面速度偏快。
             BeOutbound.Send(s, BePackets.MovementAttributePacket(1UL, 0.1f));
-            BeServer.SendAbilities(s, s.Flying);
+            BePlayerInput.SendAbilities(s, s.Flying);
             BeOutbound.Send(s, BePackets.SetTimePacket(6000L));
             BeOutbound.Send(s, BePackets.SetSpawnPositionPacket(spawnX, spawnY, spawnZ));
             BeOutbound.Send(s, BePackets.SetDifficultyPacket(1));
