@@ -291,8 +291,8 @@ public sealed class McServer
         /// <summary>这条连接的 Distant Horizons 会话（DH 客户端自己发起，所以无状态也能跑）</summary>
         public WbMcBridge.DhSession Dh;
         public double PX;
-    /// <summary>上一次「拎回地表」的时间（WbClock.Ms，毫秒），防止连续刷传</summary>
-    public long LastLiftMs;
+        /// <summary>上一次「拎回地表」的时间（WbClock.Ms，毫秒），防止连续刷传</summary>
+        public long LastLiftMs;
         public double PY;
         public double PZ;
         public bool HasPos;
@@ -446,104 +446,100 @@ public sealed class McServer
         Interlocked.Increment(ref _active);
         try
         {
-        // ---- 主循环：收客户端包；地形一变（seq 变）立刻推更新的区块 ----
-        // 10 ms 一轮：帧序号一变就处理，WorldBox 里一改 MC 里约 0.1~0.3 秒跟上。
-        long ka = 0;
-        int tick = 0;
-        while (true)
-        {
-            Thread.Sleep(10);
-
-            // 收包（不阻塞）
-            try
+            // ---- 主循环：收客户端包；地形一变（seq 变）立刻推更新的区块 ----
+            // 10 ms 一轮：帧序号一变就处理，WorldBox 里一改 MC 里约 0.1~0.3 秒跟上。
+            int tick = 0;
+            while (true)
             {
-                while (s.DataAvailable)
+                Thread.Sleep(10);
+
+                // 收包（不阻塞）
+                try
                 {
-                    if (!ReadPacket(s, out id, out body))
+                    while (s.DataAvailable)
                     {
-                        return;
-                    }
-                    if (!HandleServerbound(sess, id, body))
-                    {
-                        return;
+                        if (!ReadPacket(s, out id, out body))
+                        {
+                            return;
+                        }
+                        if (!HandleServerbound(sess, id, body))
+                        {
+                            return;
+                        }
                     }
                 }
-            }
-            catch
-            {
-                return;
-            }
-
-            try
-            {
-                if (++tick >= 150)          // 约 2~3 秒一次 keep-alive（客户端 15 秒收不到就断）
+                catch
                 {
-                    tick = 0;
-                    if (++ka > 0)
+                    return;
+                }
+
+                try
+                {
+                    if (++tick >= 150)          // 约 2~3 秒一次 keep-alive（客户端 15 秒收不到就断）
                     {
+                        tick = 0;
                         McWire.Send(s, McWire.Frame(PlayKeepAlive, b => McWire.WriteLong(b, DateTime.UtcNow.Ticks)));
                     }
-                }
 
-                WbFrame cur = WbMcBridge.Main.LatestFrame;
-                if (cur == null)
-                {
-                    continue;
-                }
-
-                // 换图/开新世界：区块尺寸变了就重来
-                if (cur.w != sess.MapW || cur.h != sess.MapH)
-                {
-                    WbMcBridge.Main.Log("[mc] " + who + ": world size changed "
-                        + sess.MapW + "x" + sess.MapH + " -> " + cur.w + "x" + cur.h + ", reloading");
-                    try
-                    {
-                        sess.Entities.Clear(s);
-                    }
-                    catch
-                    {
-                        // 连接已经断了
-                    }
-                    sess.Sent.Clear();
-                    sess.Hashes.Clear();
-                    if (!ReloadFrame(sess, cur))
+                    WbFrame cur = WbMcBridge.Main.LatestFrame;
+                    if (cur == null)
                     {
                         continue;
                     }
-                    SyncChunks(sess);
-                    continue;
-                }
 
-                // ---- 生物同步：和地形无关，按自己的节奏跑（20 Hz，跟 MC 的 tick 对齐）----
-                // 客户端对实体位置没有"到达插值"以外的平滑（lerpTo 只跑 3 tick），
-                // 发得慢了就是一闪一闪，所以这里按毫秒卡节拍，不用固定增量累加
-                // （主循环 Thread.Sleep(10) 实际约 15 ms 一轮，累加会漂）
-                long nowMs = WbMcBridge.WbClock.Ms;
-                if (sess.HasPos && nowMs - sess.EntMs >= EntityTickMs)
+                    // 换图/开新世界：区块尺寸变了就重来
+                    if (cur.w != sess.MapW || cur.h != sess.MapH)
+                    {
+                        WbMcBridge.Main.Log("[mc] " + who + ": world size changed "
+                            + sess.MapW + "x" + sess.MapH + " -> " + cur.w + "x" + cur.h + ", reloading");
+                        try
+                        {
+                            sess.Entities.Clear(s);
+                        }
+                        catch
+                        {
+                            // 连接已经断了
+                        }
+                        sess.Sent.Clear();
+                        sess.Hashes.Clear();
+                        if (!ReloadFrame(sess, cur))
+                        {
+                            continue;
+                        }
+                        SyncChunks(sess);
+                        continue;
+                    }
+
+                    // ---- 生物同步：和地形无关，按自己的节奏跑（20 Hz，跟 MC 的 tick 对齐）----
+                    // 客户端对实体位置没有"到达插值"以外的平滑（lerpTo 只跑 3 tick），
+                    // 发得慢了就是一闪一闪，所以这里按毫秒卡节拍，不用固定增量累加
+                    // （主循环 Thread.Sleep(10) 实际约 15 ms 一轮，累加会漂）
+                    long nowMs = WbMcBridge.WbClock.Ms;
+                    if (sess.HasPos && nowMs - sess.EntMs >= EntityTickMs)
+                    {
+                        sess.EntMs = nowMs;
+                        sess.Entities.Update(s, cur, sess.PX, sess.PY, sess.PZ,
+                            sess.YGrid, sess.MapW, sess.MapH, BlocksPerTile,
+                            EntityRadiusBlocks, EntityMaxCount,
+                            WbMcBridge.McPlayerActor.AvatarIdOf(sess.SelfId));
+                    }
+
+                    if (cur.seq == sess.FrameSeq)
+                    {
+                        continue;
+                    }
+
+                    RefreshFrame(sess, cur);
+                    // 全量比对已推送的区块。哈希覆盖了每块的渲染依赖范围（含 yGrid），
+                    // 所以“隔壁区块因为边界格变化而渲染变了”这种情况也能抓到。
+                    ResendChanged(sess);
+                }
+                catch (Exception e)
                 {
-                    sess.EntMs = nowMs;
-                    sess.Entities.Update(s, cur, sess.PX, sess.PY, sess.PZ,
-                        sess.YGrid, sess.MapW, sess.MapH, BlocksPerTile,
-                        EntityRadiusBlocks, EntityMaxCount,
-                        WbMcBridge.McPlayerActor.AvatarIdOf(sess.SelfId));
+                    // 不能静默断线：任何异常都要留痕
+                    WbMcBridge.Main.Log("[mc] " + who + " play loop failed: " + e);
+                    return;
                 }
-
-                if (cur.seq == sess.FrameSeq)
-                {
-                    continue;
-                }
-
-                RefreshFrame(sess, cur);
-                // 全量比对已推送的区块。哈希覆盖了每块的渲染依赖范围（含 yGrid），
-                // 所以“隔壁区块因为边界格变化而渲染变了”这种情况也能抓到。
-                ResendChanged(sess);
-            }
-            catch (Exception e)
-            {
-                // 不能静默断线：任何异常都要留痕
-                WbMcBridge.Main.Log("[mc] " + who + " play loop failed: " + e);
-                return;
-            }
             }
         }
         finally
