@@ -57,6 +57,8 @@ namespace WbMcBridge
 
             RotateLog();
             Log("[main] WorldBox MC Bridge loading");
+            // 基岩版日志统一交给 Main.Log 落盘，不再走独立的控制台通道
+            BeLog.Sink = Log;
 
             try
             {
@@ -72,7 +74,6 @@ namespace WbMcBridge
                 Log(ok ? "[main] Minecraft server ready on 25565" : "[main] MC server failed to start");
 
                 // 基岩版：UDP 19132，独立线程与会话表。
-                BeLog.Sink = Log;
                 bool beOk = BeServer.Start(BeServer.DefaultPort, null);
                 Log(beOk
                     ? "[main] bedrock server ready on " + BeServer.Port
