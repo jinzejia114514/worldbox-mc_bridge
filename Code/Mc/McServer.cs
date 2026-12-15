@@ -301,7 +301,6 @@ public sealed class McServer
         public long EntMs;             // 上一次生物同步的时间（WbClock.Ms 毫秒）
         public long LastAttackMs;      // 上一次接受攻击请求的时间（WbClock.Ms 毫秒）
         public readonly Dictionary<long, long> Hashes = new Dictionary<long, long>();
-        public bool Dumped;
     }
 
     private void HandleLoginAndPlay(NetworkStream s, string who, long connId)
@@ -507,7 +506,6 @@ public sealed class McServer
                     }
                     sess.Sent.Clear();
                     sess.Hashes.Clear();
-                    sess.Dumped = false;
                     if (!ReloadFrame(sess, cur))
                     {
                         continue;
@@ -1094,8 +1092,8 @@ public sealed class McServer
             sess.Who, batch.Count, sess.CenterCx, sess.CenterCz, sess.Sent.Count,
             sess.MapW, sess.MapH, maxCx, maxCz));
 
-        DumpDebug(sess);
-        return batch.Count;    }
+        return batch.Count;
+    }
 
     /// <summary>
     /// 逐个比对已推送给客户端的区块，渲染结果变了的重发。
@@ -1209,97 +1207,6 @@ public sealed class McServer
                 }
             }
             return h;
-        }
-    }
-
-    private static void DumpDebug(Session sess)
-    {
-        if (sess.Dumped)
-        {
-            return;
-        }
-        sess.Dumped = true;
-        try
-        {
-            byte[] sample = McChunkBody.Build(0, 0, sess.MapW, sess.MapH, sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, sess.Biomes, sess.BiomeNames, BlocksPerTile, sess.WaterTop);
-            string dir = WbMcBridge.Main.ModFolder;
-            File.WriteAllBytes(Path.Combine(dir, "chunk_0_0.bin"), sample);
-
-            var hist = new int[256];
-            for (int i = 0; i < sess.Heights.Length; i++)
-            {
-                hist[sess.Heights[i]]++;
-            }
-            var sb = new StringBuilder();
-            sb.AppendLine("frame " + sess.MapW + "x" + sess.MapH + " kinds=" + sess.Kinds.Length
-                + " blocksPerTile=" + BlocksPerTile);
-            sb.AppendLine("kinds: " + string.Join(",", sess.Kinds));
-            sb.AppendLine("chunk0x0 body bytes: " + sample.Length);
-            sb.AppendLine();
-            sb.AppendLine("=== WorldBox 高度直方图（按 TileLibrary 分段） ===");
-            int[] bandEdges = { 0, 30, 70, 98, 108, 128, 199, 210, 230, 256 };
-            string[] bandNames = { "deep_ocean(0-29)", "close_ocean(30-69)", "shallow(70-97)", "sand(98-107)",
-                                   "soil_low(108-127)", "soil_high(128-198)", "hills(199-209)",
-                                   "mountains(210-229)", "summit(230-255)" };
-            int minH = 255, maxH = 0;
-            for (int b = 0; b < bandNames.Length; b++)
-            {
-                int sum = 0;
-                for (int h = bandEdges[b]; h < bandEdges[b + 1]; h++)
-                {
-                    sum += hist[h];
-                }
-                if (sum > 0)
-                {
-                    minH = Math.Min(minH, bandEdges[b]);
-                    maxH = Math.Max(maxH, bandEdges[b + 1] - 1);
-                }
-                sb.AppendLine(string.Format("  {0,-20} tiles={1,7}  -> MC y {2}..{3}",
-                    bandNames[b], sum,
-                    McChunkBody.HeightToYInt(bandEdges[b]),
-                    McChunkBody.HeightToYInt(bandEdges[b + 1] - 1)));
-            }
-            sb.AppendLine("  height range observed: " + minH + ".." + maxH);
-
-            // ---- MC 侧：平滑后的 y 网格统计，用来看落差是否连续 ----
-            float minY = float.MaxValue, maxY = float.MinValue;
-            float maxStepX = 0f, maxStepZ = 0f;
-            double sumStep = 0;
-            int nStep = 0;
-            float[] g = sess.YGrid;
-            for (int z = 0; z < sess.MapH; z++)
-            {
-                for (int x = 0; x < sess.MapW; x++)
-                {
-                    float v = g[z * sess.MapW + x];
-                    if (v < minY) minY = v;
-                    if (v > maxY) maxY = v;
-                    if (x + 1 < sess.MapW)
-                    {
-                        float d = Math.Abs(g[z * sess.MapW + x + 1] - v);
-                        if (d > maxStepX) maxStepX = d;
-                        sumStep += d;
-                        nStep++;
-                    }
-                    if (z + 1 < sess.MapH)
-                    {
-                        float d = Math.Abs(g[(z + 1) * sess.MapW + x] - v);
-                        if (d > maxStepZ) maxStepZ = d;
-                        sumStep += d;
-                        nStep++;
-                    }
-                }
-            }
-            sb.AppendLine(string.Format("  y range: {0:0.0}..{1:0.0}", minY, maxY));
-            sb.AppendLine(string.Format("  max slope per tile: X={0:0.00} Z={1:0.00}  (1 格 = {2} 方块)",
-                maxStepX, maxStepZ, BlocksPerTile));
-            sb.AppendLine(string.Format("  mean slope per tile: {0:0.000}", nStep > 0 ? sumStep / nStep : 0));
-            File.WriteAllText(Path.Combine(dir, "chunk_debug.txt"), sb.ToString());
-            WbMcBridge.Main.Log("[mc] wrote chunk_0_0.bin (" + sample.Length + " B) + chunk_debug.txt");
-        }
-        catch (Exception e)
-        {
-            WbMcBridge.Main.Log("[mc] debug dump failed: " + e.Message);
         }
     }
 
