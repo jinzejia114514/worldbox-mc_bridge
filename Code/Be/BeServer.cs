@@ -251,7 +251,7 @@ namespace WbMcBridge.Be
                         // 客户端请求的视距。请求值不可信也不要紧，授予值一定夹在
                         // [MinGrantedRadius, MaxGrantedRadius] 里，和我们实际推的区块数对齐。
                         int want = body.ZigZag32();
-                        if (!body.Ok || want < 1 || !s.StartGameSent || BisectStartGameOnly || BisectSkipSecondHalf)
+                        if (!body.Ok || want < 1 || !s.StartGameSent)
                         {
                             break;
                         }
@@ -261,10 +261,7 @@ namespace WbMcBridge.Be
                             granted = MinGrantedRadius;
                         }
                         BeLog.Info("[be] chunk radius request " + want + " → 授予 " + granted);
-                        if (!BisectSkipChunkRadius)
-                        {
-                            Send(s, BePackets.ChunkRadiusUpdatedPacket(granted));
-                        }
+                        Send(s, BePackets.ChunkRadiusUpdatedPacket(granted));
                         StartChunkPush(s, granted);
                         break;
                     }
@@ -434,26 +431,6 @@ namespace WbMcBridge.Be
             }
         }
 
-        /// <summary>二分定位用：true = 只发 StartGame，不发任何随附包和区块</summary>
-        public static bool BisectStartGameOnly = false;
-
-        /// <summary>二分第二刀：true = 发所有随附包，但不发区块</summary>
-        public static bool BisectSkipChunks = false;
-
-        /// <summary>二分第三刀：true = 只发到 SetCommandsEnabled，后面的全跳过</summary>
-        public static bool BisectSkipSecondHalf = false;
-
-        /// <summary>二分用：true = 跳过 BiomeDefinitionList（它影响 spawnBiomeType 的解析）</summary>
-        public static bool BisectSkipBiome = false;
-
-        /// <summary>二分用：true = 跳过 CreativeContent（顺序还没跟客户端核对过）</summary>
-        public static bool BisectSkipCreative = true;
-
-        /// <summary>单变量：true = 不发 ChunkRadiusUpdated。
-        /// 现在 0x46 只回客户端的 RequestChunkRadius，这条开关只影响"要不要应答"。
-        /// 主动推 0x46 会让客户端在 Level 建好之前改半径并崩，别再加回去。</summary>
-        public static bool BisectSkipChunkRadius = false;
-
         /// <summary>
         /// 授予的视距下限/上限。上限就是我们推的区块半径。
         ///
@@ -492,11 +469,6 @@ namespace WbMcBridge.Be
                 1L, 1L, s.PlayerX, s.PlayerY, s.PlayerZ,
                 s.Protocol > 0 ? s.Protocol : BeServer.AdvertisedProtocol,
                 "WorldBox", spawnX, spawnY, spawnZ));
-            if (BisectStartGameOnly)
-            {
-                BeLog.Info("[be] BISECT: 只发 StartGame，其余包全部跳过");
-                return;
-            }
             // 能力表要在开局包之后立刻发：创造模式没有它，客户端拿不到 may_fly 和纵向飞行速度，
             // 前后左右能走、上下完全不动。
             // 但**先发玩家实体元数据**：flags 里没有 affected_by_gravity 的话客户端根本没有重力，
@@ -510,11 +482,6 @@ namespace WbMcBridge.Be
             Send(s, BePackets.SetSpawnPositionPacket(spawnX, spawnY, spawnZ));
             Send(s, BePackets.SetDifficultyPacket(1));
             Send(s, BePackets.SetCommandsEnabledPacket(false));
-            if (BisectSkipSecondHalf)
-            {
-                BeLog.Info("[be] BISECT: 只发到 SetCommandsEnabled，后续包全跳过");
-                return;
-            }
             // 844 里 GameRulesChanged 的二进制格式被重做了（客户端源码里写着
             // "should NOT use legacy read/write anymore"），我们手写的 varuint 计数会被拒，
             // 直接不发。它只是同步游戏规则，缺了不影响进服和铺地形。
@@ -523,20 +490,15 @@ namespace WbMcBridge.Be
             // 每个元素有 id / is_spawnable / is_summonable / runtime_identifier。
             // 以前发空 compound 会踩客户端的 assert（"Tag missing idlist"）。
             Send(s, BePackets.AvailableActorIdentifiersPacket());
-            if (!BisectSkipBiome)
-            {
-                // 结构已按 Cloudburst v844 逐字段核对：数量 → [字符串下标 + 定义(short LE id)
-                // + 5 float + 颜色 + rain + tags? + chunkGen?] → 字符串表
-                Send(s, BePackets.BiomeDefinitionListPacket());
-            }
+            // 结构已按 Cloudburst v844 逐字段核对：数量 → [字符串下标 + 定义(short LE id)
+            // + 5 float + 颜色 + rain + tags? + chunkGen?] → 字符串表
+            Send(s, BePackets.BiomeDefinitionListPacket());
             if (s.Protocol == 844 && _itemRegistry844 != null)
             {
                 Send(s, _itemRegistry844);
             }
-            if (!BisectSkipCreative)
-            {
-                Send(s, BePackets.CreativeContentPacket());
-            }
+            // CreativeContent（104）暂不发送，创造物品栏保持原样；
+            // 这个包的内容和顺序还没有对着客户端核对过。
 
             // 这里**不**发 ChunkRadiusUpdated，也不推区块。
             //
@@ -549,9 +511,8 @@ namespace WbMcBridge.Be
         /// <summary>客户端请求视距之后才开始推区块。</summary>
         private static void StartChunkPush(RakNetSession s, int radius)
         {
-            if (s.Terrain == null || BisectSkipChunks)
+            if (s.Terrain == null)
             {
-                BeLog.Info("[be] BISECT: 不发区块，也不发 NCU");
                 return;
             }
 
@@ -652,7 +613,7 @@ namespace WbMcBridge.Be
             }
             BeWorld.Terrain previous = s.Terrain;
             s.Terrain = fresh;
-            if (s.ChunkRadius <= 0 || BisectSkipChunks)
+            if (s.ChunkRadius <= 0)
             {
                 return;
             }
@@ -677,7 +638,7 @@ namespace WbMcBridge.Be
         /// </summary>
         private static void SendTerrainDelta(RakNetSession s, BeWorld.Terrain previous)
         {
-            if (previous == null || s.Terrain == null || s.ChunkRadius <= 0 || BisectSkipChunks)
+            if (previous == null || s.Terrain == null || s.ChunkRadius <= 0)
             {
                 return;
             }
