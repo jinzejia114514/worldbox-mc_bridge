@@ -34,7 +34,9 @@ namespace WbMcBridge.Be
         }
 
         /// <summary>
-        /// MoveActorAbsolute（0x12）：runtime_id、flags、位置、Rotation(yaw/pitch/head_yaw，各 1 字节)。
+        /// MoveActorAbsolute（0x12）：runtime_id、flags、位置、三个 byterot。
+        /// 线序是 pitch / yaw / head_yaw（PocketMine 的 decodePayload 与 Cloudburst 的
+        /// MoveEntityAbsoluteSerializer 都是先 pitch 再 yaw；protocol.json 里的 Rotation 把顺序写反了）。
         /// flags：1 on_ground，2 teleport。
         /// </summary>
         public static byte[] MoveActorAbsolutePacket(long runtimeId, float x, float y, float z,
@@ -45,8 +47,8 @@ namespace WbMcBridge.Be
                 w.VarULong((ulong)runtimeId);
                 w.U8(flags);
                 w.Vec3(x, y, z);
-                w.U8(ByteRotation(yaw));
                 w.U8(ByteRotation(pitch));
+                w.U8(ByteRotation(yaw));
                 w.U8(ByteRotation(headYaw));
             });
         }
