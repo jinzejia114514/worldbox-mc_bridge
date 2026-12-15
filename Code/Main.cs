@@ -145,9 +145,10 @@ namespace WbMcBridge
                 }
 
                 // 没有客户端就不采单位数据（这块最贵，一个单位一个对象）
-                WbSnapshot.WantActors = _mc != null && _mc.HasClients;
+                bool javaClients = _mc != null && _mc.HasClients;
+                WbSnapshot.WantActors = javaClients || BeServer.PlayersInGame > 0;
                 // 单位限速只服务于 Java 侧的单位同步；没人看的时候别改游戏本体
-                WbSpeedCap.Enabled = WbSnapshot.WantActors;
+                WbSpeedCap.Enabled = javaClients;
 
                 // MC 玩家在 WorldBox 里的人类化身（主线程）
                 McPlayerActor.Tick();

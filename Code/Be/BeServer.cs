@@ -30,6 +30,8 @@ namespace WbMcBridge.Be
 
         private static RakNetListener _listener;
         private static byte[] _itemRegistry844;
+        /// <summary>已完成初始化（0x71）的基岩玩家数，主线程据此决定要不要采集单位。</summary>
+        public static volatile int PlayersInGame;
         /// <summary>WorldBox 化身连接 id 分配器（负数，和 Java 侧的 SelfId 错开）</summary>
         private static int _nextPlayerActorId = -1;
 
@@ -147,6 +149,13 @@ namespace WbMcBridge.Be
         private static void OnLeave(RakNetSession s)
         {
             _pushes.Remove(s);
+            BeEntities.Remove(s);
+            if (s.PlayerInitialized)
+            {
+                s.PlayerInitialized = false;
+                PlayersInGame--;
+            }
+            s.LastAttackMs = 0L;
             if (s.PlayerActorId != 0)
             {
                 // 主线程会把化身单位销毁；这里只摘条目。
@@ -482,7 +491,31 @@ namespace WbMcBridge.Be
                                 BeLog.Info("[be] flight ON at y=" + s.PlayerY.ToString("0.00"));
                             }
                         }
-                        if (headerOk) UpdatePlayerView(s, x, y, z, pitch, yaw);
+                        if (headerOk)
+                        {
+                            UpdatePlayerView(s, x, y, z, pitch, yaw);
+                            BeEntities.Tick(s, RakNetClock.Ms);
+                        }
+                        break;
+                    }
+
+                case BePackets.InventoryTransaction:
+                    {
+                        // 客户端左键实体走 InventoryTransaction 的 item_use_on_entity(3) / attack(1)
+                        long runtimeId;
+                        if (BeEntities.TryReadAttack(body, out runtimeId))
+                        {
+                            long nowAtk = WbMcBridge.WbClock.Ms;
+                            if (nowAtk - s.LastAttackMs >= McServer.PlayerAttackIntervalMs)
+                            {
+                                s.LastAttackMs = nowAtk;
+                                long unitId;
+                                if (BeEntities.TryGetUnit(s, runtimeId, out unitId))
+                                {
+                                    WbMcBridge.McPlayerActor.RequestHit(s.PlayerActorId, unitId, McServer.PlayerAttackDamage);
+                                }
+                            }
+                        }
                         break;
                     }
 
@@ -563,6 +596,7 @@ namespace WbMcBridge.Be
                         if (body.Ok && body.Remaining == 0 && runtimeId == 1 && s.PlayerSpawnSent && !s.PlayerInitialized)
                         {
                             s.PlayerInitialized = true;
+                            PlayersInGame++;
                             BeLog.Info("[be] local player initialized, " + s.Remote);
                         }
                         else if (!s.PlayerInitialized)
@@ -871,6 +905,12 @@ namespace WbMcBridge.Be
             if (session.PlayerActorId != 0)
             {
                 WbMcBridge.McPlayerActor.Set(session.PlayerActorId, session.PlayerName, tileX, tileZ, true);
+            }
+            // 没有 Java 客户端时，单位采集以基岩玩家的位置为焦点
+            if (WbMcBridge.Main.Server == null || !WbMcBridge.Main.Server.HasClients)
+            {
+                WbSnapshot.FocusTileX = tileX;
+                WbSnapshot.FocusTileZ = tileZ;
             }
             RefreshTerrain(session);
             int cx = (int)Math.Floor(x / 16);

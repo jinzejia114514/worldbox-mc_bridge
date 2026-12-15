@@ -90,6 +90,8 @@ namespace WbMcBridge.Be.RakNet
         internal long NextTerrainRefreshMs;
         /// <summary>WorldBox 化身用的连接 id（负数，避开 Java 侧的正数 SelfId）</summary>
         internal int PlayerActorId;
+        /// <summary>上一次接受攻击请求的时间（WbClock.Ms），和 Java 侧使用同一个冷却间隔。</summary>
+        internal long LastAttackMs;
         /// <summary>每个已发区块发送时的内容指纹，WorldBox 改地形后据此决定重发</summary>
         internal readonly Dictionary<long, long> ChunkHashes = new Dictionary<long, long>();
         internal readonly HashSet<long> SentChunks = new HashSet<long>();
