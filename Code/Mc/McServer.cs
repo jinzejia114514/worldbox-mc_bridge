@@ -288,7 +288,7 @@ public sealed class McServer
         /// <summary>这条连接的 Distant Horizons 会话（DH 客户端自己发起，所以无状态也能跑）</summary>
         public WbMcBridge.DhSession Dh;
         public double PX;
-    /// <summary>上一次「拎回地表」的时间（Environment.TickCount，毫秒），防止连续刷传</summary>
+    /// <summary>上一次「拎回地表」的时间（WbClock.Ms，毫秒），防止连续刷传</summary>
     public long LastLiftMs;
         public double PY;
         public double PZ;
@@ -516,7 +516,7 @@ public sealed class McServer
                 // 客户端对实体位置没有"到达插值"以外的平滑（lerpTo 只跑 3 tick），
                 // 发得慢了就是一闪一闪，所以这里按毫秒卡节拍，不用固定增量累加
                 // （主循环 Thread.Sleep(10) 实际约 15 ms 一轮，累加会漂）
-                long nowMs = Environment.TickCount;
+                long nowMs = WbMcBridge.WbClock.Ms;
                 if (sess.HasPos && nowMs - sess.EntMs >= EntityTickMs)
                 {
                     sess.EntMs = nowMs;
@@ -576,7 +576,7 @@ public sealed class McServer
                 int gx = (int)Math.Floor(x);
                 int gz = (int)Math.Floor(z);
                 int groundY = McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, gx, gz, BlocksPerTile);
-                long nowMs = Environment.TickCount;
+                long nowMs = WbMcBridge.WbClock.Ms;
                 if (y < groundY - 3 && nowMs - sess.LastLiftMs > 600)
                 {
                     sess.LastLiftMs = nowMs;

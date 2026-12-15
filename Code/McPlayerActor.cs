@@ -41,7 +41,7 @@ namespace WbMcBridge
             public bool SpawnFailed;
             public bool RealmFailed;
 
-            /// <summary>下一次补无敌状态的时间点（Environment.TickCount）</summary>
+            /// <summary>下一次补无敌状态的时间点（WbClock.Ms，单调毫秒）</summary>
             public long InvincibleAt;
         }
 
@@ -229,7 +229,7 @@ namespace WbMcBridge
                 // 化身无敌：挂 WorldBox 自己的 "invincible" 状态。
                 // 状态是带计时的，到期就掉，所以隔几秒续一次；
                 // 生效点在 `Actor.canBeAttacked`：`!hasHealth() || is_invincible` 直接返回 false。
-                long nowInv = Environment.TickCount;
+                long nowInv = WbClock.Ms;
                 if (e.Unit != null && !e.Unit.isRekt() && nowInv >= e.InvincibleAt)
                 {
                     if (WbAccess.AddStatus(e.Unit, "invincible", InvincibleSeconds))

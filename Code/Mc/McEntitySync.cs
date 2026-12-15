@@ -32,7 +32,7 @@ public sealed class McEntitySync
         public double SampleZ;
         public bool HasSample;
 
-        /// <summary>死亡动画放完之前先别删实体（Environment.TickCount 时间点，0 = 没在死）</summary>
+        /// <summary>死亡动画放完之前先别删实体（WbClock.Ms 时间点，0 = 没在死）</summary>
         public long DyingUntil;
     }
 
@@ -163,7 +163,7 @@ public sealed class McEntitySync
 
         // 受击 / 死亡：**必须排在删除之前**，否则「这一帧发现它死了」会先被下面的删除逻辑
         // 把实体 remove 掉，死亡动画还没开始就没了。
-        long nowMs = Environment.TickCount;
+        long nowMs = WbMcBridge.WbClock.Ms;
         ConsumeEvents(s, frame, nowMs);
 
         // 消失的：死亡 / 走远 / 从帧里掉了
