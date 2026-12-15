@@ -836,15 +836,15 @@ public sealed class McServer
         {
             return false;
         }
-        if (frame.tilesBytes == null && frame.tiles == null)
+        if (frame.tilesBytes == null)
         {
             return false;
         }
         sess.MapW = frame.w;
         sess.MapH = frame.h;
-        sess.Tiles = BytesOf(frame.tilesBytes, frame.tiles);
-        sess.Heights = BytesOf(frame.heightsBytes, frame.heights);
-        sess.Bases = BytesOf(frame.basesBytes, frame.bases);
+        sess.Tiles = frame.tilesBytes;
+        sess.Heights = frame.heightsBytes;
+        sess.Bases = frame.basesBytes;
         sess.Props = frame.propsBytes;
         sess.YGrid = McChunkBody.BuildYGrid(sess.Heights, sess.Bases, sess.MapW, sess.MapH, sess.YGrid);
         sess.Kinds = frame.kinds.ToArray();
@@ -855,16 +855,6 @@ public sealed class McServer
         sess.FrameSeq = frame.seq;
         RefreshDh(sess);
         return true;
-    }
-
-    /// <summary>优先用同进程的 byte[]，没有才回退到 base64（旧路径）</summary>
-    private static byte[] BytesOf(byte[] direct, string base64)
-    {
-        if (direct != null)
-        {
-            return direct;
-        }
-        return base64 != null ? Convert.FromBase64String(base64) : null;
     }
 
     private static void RefreshFrame(Session sess, WbFrame frame)

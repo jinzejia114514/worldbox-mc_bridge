@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Newtonsoft.Json;
 using UnityEngine;
 using WbMcBridge;
 
@@ -62,11 +61,6 @@ public class WbFrame
     /// 同一批事件会被连续读到好几轮，去重靠 <see cref="WbEvent.gen"/>，见 <see cref="WbSnapshot"/>。
     /// </summary>
     public List<WbEvent> events = new List<WbEvent>();
-
-    /// <summary>base64 形式（只在需要走 JSON 的旧路径时才有值）</summary>
-    public string tiles;
-    public string heights;
-    public string bases;
 }
 
 public class WbActor
@@ -977,16 +971,6 @@ public static class WbSnapshot
                 cities = k.cities != null ? k.cities.Count : 0,
             });
         }
-    }
-
-    /// <summary>序列化成一帧 JSON 字节（旧路径用，主链路不走这个）</summary>
-    public static byte[] ToJsonBytes(WbFrame frame)
-    {
-        frame.tiles = frame.tilesBytes != null ? Convert.ToBase64String(frame.tilesBytes) : null;
-        frame.heights = frame.heightsBytes != null ? Convert.ToBase64String(frame.heightsBytes) : null;
-        frame.bases = frame.basesBytes != null ? Convert.ToBase64String(frame.basesBytes) : null;
-        string json = JsonConvert.SerializeObject(frame, Formatting.None);
-        return System.Text.Encoding.UTF8.GetBytes(json);
     }
 
     /// <summary>下一帧强制全图重扫（换图 / 世界重载时用）</summary>
