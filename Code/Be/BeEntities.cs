@@ -357,10 +357,9 @@ namespace WbMcBridge.Be
         /// 布局：Transaction = legacy + transaction_type + actions + data；
         /// transaction_type = 3(item_use_on_entity) 时 data 以 entity_runtime_id、action_type(1=attack) 开头。
         /// </summary>
-        internal static bool TryReadAttack(BeReader r, out long runtimeId, out string diag)
+        internal static bool TryReadAttack(BeReader r, out long runtimeId)
         {
             runtimeId = 0L;
-            diag = null;
 
             int legacyRequestId = r.ZigZag32();
             if (legacyRequestId != 0)
@@ -368,7 +367,6 @@ namespace WbMcBridge.Be
                 uint legacy = r.VarUInt();
                 if (!r.Ok || legacy > 512u)
                 {
-                    diag = "bad legacy count " + legacy + " ok=" + r.Ok;
                     return false;
                 }
                 for (uint i = 0; i < legacy; i++)
@@ -390,7 +388,6 @@ namespace WbMcBridge.Be
             uint actions = r.VarUInt();
             if (!r.Ok || actions > 512u)
             {
-                diag = "bad tx header type=" + txType + " actions=" + actions + " ok=" + r.Ok;
                 return false;
             }
             for (uint i = 0; i < actions; i++)
@@ -409,7 +406,6 @@ namespace WbMcBridge.Be
                 SkipItem(r);
                 if (!r.Ok)
                 {
-                    diag = "action parse failed at " + i + "/" + actions + " type=" + txType;
                     return false;
                 }
             }
@@ -420,8 +416,6 @@ namespace WbMcBridge.Be
             }
             runtimeId = (long)r.VarULong();
             uint actionType = r.VarUInt();
-            diag = "type=" + txType + " runtime=" + runtimeId + " action=" + actionType
-                + " ok=" + r.Ok + " remaining=" + r.Remaining;
             return r.Ok && actionType == 1u;
         }
 
