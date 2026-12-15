@@ -34,6 +34,9 @@ namespace WbMcBridge
         /// </summary>
         public const float MaxTilesPerSecond = 1.5f;
 
+        /// <summary>只在有 Java 客户端在线时生效，没人连的时候 WorldBox 单位保持原速。</summary>
+        public static volatile bool Enabled;
+
         public static bool Ready { get; private set; }
 
         public static bool Install()
@@ -48,11 +51,11 @@ namespace WbMcBridge
                     return false;
                 }
                 MethodInfo postfix = AccessTools.Method(typeof(WbSpeedCap), "Postfix",
-                    new[] { typeof(float).MakeByRefType(), typeof(object[]) });
+                    new[] { typeof(float).MakeByRefType(), typeof(float) });
                 var harmony = new Harmony("yg.worldbox.mcbridge.speedcap");
                 harmony.Patch(target, postfix: new HarmonyMethod(postfix));
                 Ready = true;
-                Main.Log("[speed] unit speed capped at " + MaxTilesPerSecond + " tiles/s (temporary)");
+                Main.Log("[speed] unit speed cap hook installed (" + MaxTilesPerSecond + " tiles/s while a client is online)");
                 return true;
             }
             catch (Exception e)
@@ -63,16 +66,16 @@ namespace WbMcBridge
         }
 
         /// <summary>
-        /// Harmony postfix：<c>__result</c> 是这一帧的位移（格），<c>__args[0]</c> 是 pElapsed（秒）。
+        /// Harmony postfix：<c>__result</c> 是这一帧的位移（格），<c>pElapsed</c> 是帧时长（秒）。
         /// 超过 上限×帧时长 就压回去。
         /// </summary>
-        public static void Postfix(ref float __result, object[] __args)
+        public static void Postfix(ref float __result, float pElapsed)
         {
-            float elapsed = (__args != null && __args.Length > 0) ? (float)__args[0] : Time.deltaTime;
-            if (elapsed <= 0f)
+            if (!Enabled)
             {
-                elapsed = Time.deltaTime;
+                return;
             }
+            float elapsed = pElapsed > 0f ? pElapsed : Time.deltaTime;
             float cap = MaxTilesPerSecond * elapsed;
             if (__result > cap)
             {
