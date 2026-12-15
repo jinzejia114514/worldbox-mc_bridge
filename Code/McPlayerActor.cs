@@ -75,8 +75,14 @@ namespace WbMcBridge
         /// <summary>挂上去的无敌状态时长（秒），比续期间隔长很多，保证不会断档</summary>
         private const float InvincibleSeconds = 60f;
 
+        /// <summary>待结算攻击队列上限，超过就丢，避免刷包把主线程拖死。</summary>
+        private const int MaxPendingHits = 256;
+
+        /// <summary>攻击距离（WorldBox 格）。MC 的触及距离换算过来约 1.1 格，留足延迟余量。</summary>
+        private const float MaxHitRangeTiles = 3f;
+
         /// <summary>服务端线程调用：玩家打中了某个 WorldBox 单位，记下来到主线程去结算</summary>
-        public static void RequestHit(long unitId, float damage)
+        public static void RequestHit(int connId, long unitId, float damage)
         {
             if (unitId <= 0L || damage <= 0f)
             {
@@ -84,12 +90,17 @@ namespace WbMcBridge
             }
             lock (_lock)
             {
-                _hits.Add(new HitRequest { UnitId = unitId, Damage = damage });
+                if (_hits.Count >= MaxPendingHits)
+                {
+                    return;
+                }
+                _hits.Add(new HitRequest { ConnId = connId, UnitId = unitId, Damage = damage });
             }
         }
 
         private struct HitRequest
         {
+            public int ConnId;
             public long UnitId;
             public float Damage;
         }
@@ -338,33 +349,59 @@ namespace WbMcBridge
             }
 
             var units = world.units.getSimpleList();
-            if (units == null)
+            if (units == null || units.Count == 0)
             {
                 return;
             }
+            // 一批命中只建一次 id → Actor 表，避免每次命中都线性扫一遍全图单位
+            var byId = new Dictionary<long, Actor>(units.Count);
+            for (int i = 0; i < units.Count; i++)
+            {
+                Actor a = units[i];
+                if (a == null || a.isRekt())
+                {
+                    continue;
+                }
+                ActorData ad = WbAccess.Data(a);
+                if (ad != null)
+                {
+                    byId[ad.id] = a;
+                }
+            }
             for (int h = 0; h < hits.Length; h++)
             {
-                Actor target = null;
-                for (int i = 0; i < units.Count; i++)
+                Actor target;
+                if (!byId.TryGetValue(hits[h].UnitId, out target) || target == null || target.isRekt())
                 {
-                    Actor a = units[i];
-                    if (a == null || a.isRekt())
-                    {
-                        continue;
-                    }
-                    ActorData ad = WbAccess.Data(a);
-                    if (ad != null && ad.id == hits[h].UnitId)
-                    {
-                        target = a;
-                        break;
-                    }
+                    continue;
                 }
-                if (target == null)
+                if (!WithinReach(hits[h].ConnId, target))
                 {
                     continue;
                 }
                 WbAccess.GetHit(target, hits[h].Damage);
             }
+        }
+
+        /// <summary>目标是否还在发起攻击的玩家身边（主线程调用，读的是最新的世界位置）。</summary>
+        private static bool WithinReach(int connId, Actor target)
+        {
+            int tx;
+            int tz;
+            lock (_lock)
+            {
+                Entry e;
+                if (!_entries.TryGetValue(connId, out e))
+                {
+                    return false;
+                }
+                tx = e.TileX;
+                tz = e.TileZ;
+            }
+            Vector2 cp = target.current_position;
+            float dx = cp.x - (tx + 0.5f);
+            float dy = cp.y - (tz + 0.5f);
+            return dx * dx + dy * dy <= MaxHitRangeTiles * MaxHitRangeTiles;
         }
     }
 }

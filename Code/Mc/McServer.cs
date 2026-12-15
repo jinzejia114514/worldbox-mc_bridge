@@ -39,6 +39,9 @@ public sealed class McServer
     /// <summary>玩家左键一次的伤害。WorldBox 里普通人类血量约 100，这里一下 15，六七下打死。</summary>
     public const float PlayerAttackDamage = 15f;
 
+    /// <summary>两次攻击请求的最短间隔（毫秒），客户端刷攻击包也不会超过这个频率。</summary>
+    public const long PlayerAttackIntervalMs = 200;
+
     /// <summary>空群系名表：老帧 / 反序列化出 null 时用它兜底，别让采集端少给字段把服务端线程炸了</summary>
     private static readonly string[] BiomeNamesEmpty = new string[0];
 
@@ -295,7 +298,8 @@ public sealed class McServer
         public bool HasPos;
         public int SelfId;
         public string Name = "player";
-        public long EntMs;             // 上一次生物同步的时间（Environment.TickCount64）
+        public long EntMs;             // 上一次生物同步的时间（WbClock.Ms 毫秒）
+        public long LastAttackMs;      // 上一次接受攻击请求的时间（WbClock.Ms 毫秒）
         public readonly Dictionary<long, long> Hashes = new Dictionary<long, long>();
         public bool Dumped;
     }
@@ -631,11 +635,17 @@ public sealed class McServer
                 int action = McWire.ReadVarInt(body);
                 if (action == 1)
                 {
+                    long nowAtk = WbMcBridge.WbClock.Ms;
+                    if (nowAtk - sess.LastAttackMs < PlayerAttackIntervalMs)
+                    {
+                        return true;
+                    }
+                    sess.LastAttackMs = nowAtk;
                     long unit = sess.Entities.UnitOf(targetEntity);
                     if (unit > 0L)
                     {
                         // 不能在这里碰 Unity 对象：丢进主线程队列，下一帧在 WbSnapshot 那边结算
-                        WbMcBridge.McPlayerActor.RequestHit(unit, PlayerAttackDamage);
+                        WbMcBridge.McPlayerActor.RequestHit(sess.SelfId, unit, PlayerAttackDamage);
                     }
                 }
                 return true;
