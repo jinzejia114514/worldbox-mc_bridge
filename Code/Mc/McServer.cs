@@ -309,7 +309,7 @@ public sealed class McServer
             WbMcBridge.Main.Log("[mc] " + who + ": expected login start");
             return;
         }
-        string username = McWire.ReadString(body, 64);
+        string username = SanitizeUsername(McWire.ReadString(body, 64));
         WbMcBridge.Main.Log("[mc] " + who + ": login start for " + username);
 
         Guid uuid = Guid.NewGuid();
@@ -1303,6 +1303,25 @@ public sealed class McServer
         {
             // ignore
         }
+    }
+
+    /// <summary>MC 用户名只留 1~16 个字母数字下划线；这个名字会直接写进 WorldBox 单位名。</summary>
+    private static string SanitizeUsername(string raw)
+    {
+        if (string.IsNullOrEmpty(raw))
+        {
+            return "player";
+        }
+        var sb = new StringBuilder(16);
+        for (int i = 0; i < raw.Length && sb.Length < 16; i++)
+        {
+            char c = raw[i];
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')
+            {
+                sb.Append(c);
+            }
+        }
+        return sb.Length == 0 ? "player" : sb.ToString();
     }
 
     private static int FloorDiv(int a, int b)
