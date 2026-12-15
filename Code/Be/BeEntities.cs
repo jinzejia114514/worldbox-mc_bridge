@@ -17,6 +17,10 @@ namespace WbMcBridge.Be
         private const float SyncRadiusBlocks = 96f;
         private const long UpdateIntervalMs = 50L;
         private const long DeathAnimationMs = 1500L;
+        /// <summary>小于这个位移（方块）的抖动不改变朝向，和 Java 侧一致。</summary>
+        private const float TurnThreshold = 0.03f;
+        /// <summary>每 50 ms 最多转多少度，避免单位转向时头部瞬间甩过去。</summary>
+        private const float MaxTurnPerTick = 30f;
 
         private sealed class Entity
         {
@@ -140,17 +144,31 @@ namespace WbMcBridge.Be
                     float mx = bx - e.X;
                     float mz = bz - e.Z;
                     float moved2 = mx * mx + mz * mz;
-                    if (moved2 > 0.0004f)
+                    float yaw = e.Yaw;
+                    if (moved2 >= TurnThreshold * TurnThreshold)
                     {
-                        e.Yaw = (float)(Math.Atan2(mz, mx) * 180.0 / Math.PI) - 90f;
+                        float want = WrapDegrees((float)(Math.Atan2(mz, mx) * 180.0 / Math.PI) - 90f);
+                        float turn = WrapDegrees(want - e.Yaw);
+                        if (turn > MaxTurnPerTick)
+                        {
+                            turn = MaxTurnPerTick;
+                        }
+                        else if (turn < -MaxTurnPerTick)
+                        {
+                            turn = -MaxTurnPerTick;
+                        }
+                        yaw = WrapDegrees(e.Yaw + turn);
                     }
-                    if (moved2 > 0.02f || Math.Abs(by - e.Y) > 0.01f)
+                    bool moved = moved2 > 0.02f || Math.Abs(by - e.Y) > 0.01f;
+                    bool turned = Math.Abs(WrapDegrees(yaw - e.Yaw)) > 0.05f;
+                    if (moved || turned)
                     {
                         byte flags = moved2 > 64f ? (byte)0x02 : (byte)0x01;
                         e.X = bx;
                         e.Y = by;
                         e.Z = bz;
-                        BeOutbound.Send(s, BePackets.MoveActorAbsolutePacket(e.RuntimeId, bx, by, bz, 0f, e.Yaw, e.Yaw, flags));
+                        e.Yaw = yaw;
+                        BeOutbound.Send(s, BePackets.MoveActorAbsolutePacket(e.RuntimeId, bx, by, bz, 0f, yaw, yaw, flags));
                     }
                 }
             }
@@ -181,6 +199,20 @@ namespace WbMcBridge.Be
                     st.UnitByRuntime.Remove(e.RuntimeId);
                 }
             }
+        }
+
+        private static float WrapDegrees(float degrees)
+        {
+            degrees %= 360f;
+            if (degrees >= 180f)
+            {
+                degrees -= 360f;
+            }
+            else if (degrees < -180f)
+            {
+                degrees += 360f;
+            }
+            return degrees;
         }
 
         private static void HandleEvents(RakNetSession s, SessionState st, WbFrame frame, long now)
