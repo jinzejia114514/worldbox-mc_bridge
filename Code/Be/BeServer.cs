@@ -255,16 +255,17 @@ namespace WbMcBridge.Be
                             var payload = Newtonsoft.Json.Linq.JObject.Parse(JwtPayload((string)chain[i]));
                             ReadExtraData(payload, ref name, ref xuid);
                         }
-                        catch
+                        catch (Exception e)
                         {
-                            // 跳过解析不了的链节点
+                            BeLog.Info("[be] login chain token skipped: " + e.Message);
                         }
                     }
                 }
             }
-            catch
+            catch (Exception e)
             {
                 // 令牌不是标准 JWT 就保持默认名
+                BeLog.Info("[be] login token parse failed: " + e.Message);
             }
         }
 

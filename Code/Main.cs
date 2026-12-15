@@ -238,9 +238,9 @@ namespace WbMcBridge
                     System.IO.File.Move(path, old);
                 }
             }
-            catch
+            catch (Exception e)
             {
-                // 轮转失败不影响启动
+                UnityEngine.Debug.LogWarning("[WbMcBridge] rotate log failed: " + e.Message);
             }
         }
 
@@ -277,8 +277,9 @@ namespace WbMcBridge
                             _logWriter.Dispose();
                         }
                     }
-                    catch
+                    catch (Exception)
                     {
+                        // 连关闭都失败，只能丢掉这个写入器
                     }
                     _logWriter = null;
                 }

@@ -26,6 +26,7 @@ namespace WbMcBridge
     internal static class WbAccess
     {
         private const BindingFlags Any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        private static int _wheatLevelWarned;
 
         private static readonly FieldInfo ActorDataField = typeof(Actor).GetField("data", Any);
         private static readonly FieldInfo MapStatsField = typeof(MapBox).GetField("map_stats", Any);
@@ -176,9 +177,13 @@ namespace WbMcBridge
                         return (int)v;
                     }
                 }
-                catch
+                catch (Exception e)
                 {
-                    // 落到下面的兜底
+                    // 落到下面的兜底；只报一次，免得每块麦田都刷日志
+                    if (System.Threading.Interlocked.Exchange(ref _wheatLevelWarned, 1) == 0)
+                    {
+                        Main.Log("[wheat] getCurrentLevel failed, using animData_index: " + e.Message);
+                    }
                 }
             }
             return b.animData_index;

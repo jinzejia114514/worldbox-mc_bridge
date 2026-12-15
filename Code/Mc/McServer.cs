@@ -152,9 +152,9 @@ public sealed class McServer
                 _listener.Stop();
             }
         }
-        catch
+        catch (Exception e)
         {
-            // ignore
+            WbMcBridge.Main.Log("[mc] stop listener failed: " + e.Message);
         }
         _listener = null;
         WbMcBridge.Main.Log("[mc] stopped");
@@ -233,9 +233,9 @@ public sealed class McServer
             {
                 client.Close();
             }
-            catch
+            catch (Exception e)
             {
-                // ignore
+                WbMcBridge.Main.Log("[mc] " + who + " close failed: " + e.Message);
             }
         }
     }
@@ -496,9 +496,9 @@ public sealed class McServer
                         {
                             sess.Entities.Clear(s);
                         }
-                        catch
+                        catch (Exception e)
                         {
-                            // 连接已经断了
+                            WbMcBridge.Main.Log("[mc] " + who + " entity clear failed: " + e.Message);
                         }
                         sess.Sent.Clear();
                         sess.Hashes.Clear();
@@ -1202,9 +1202,9 @@ public sealed class McServer
         {
             McWire.Send(s, McWire.Frame(0, b => McWire.WriteString(b, "{\"text\":\"" + reason + "\"}")));
         }
-        catch
+        catch (Exception e)
         {
-            // ignore
+            WbMcBridge.Main.Log("[mc] disconnect send failed: " + e.Message);
         }
     }
 
@@ -1255,8 +1255,9 @@ public sealed class McServer
         {
             len = McWire.ReadVarInt(s);
         }
-        catch
+        catch (Exception e)
         {
+            WbMcBridge.Main.Log("[mc] packet length read failed: " + e.Message);
             return false;
         }
         if (len <= 0 || len > maxLen)

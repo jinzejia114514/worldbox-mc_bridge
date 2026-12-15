@@ -58,9 +58,9 @@ namespace WbMcBridge
             {
                 new Harmony(HarmonyId).UnpatchSelf();
             }
-            catch
+            catch (Exception e)
             {
-                // 卸载失败不影响主流程
+                Main.Log("[dirty] unpatch failed: " + e.Message);
             }
             Ready = false;
         }

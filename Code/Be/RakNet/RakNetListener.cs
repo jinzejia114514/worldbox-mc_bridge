@@ -77,6 +77,7 @@ namespace WbMcBridge.Be.RakNet
 
         public long BytesIn;
         public long BytesOut;
+        public int SendErrors;
         public long DatagramsIn;
         public long DatagramsOut;
 
@@ -135,8 +136,9 @@ namespace WbMcBridge.Be.RakNet
                     _sock.Close();
                 }
             }
-            catch
+            catch (Exception e)
             {
+                BeLog.Info("[be] raknet close: " + e.Message);
             }
             _sock = null;
             if (_thread != null && _thread.IsAlive)
@@ -145,8 +147,9 @@ namespace WbMcBridge.Be.RakNet
                 {
                     _thread.Join(500);
                 }
-                catch
+                catch (Exception e)
                 {
+                    BeLog.Info("[be] raknet thread join: " + e.Message);
                 }
             }
             _thread = null;
@@ -183,12 +186,22 @@ namespace WbMcBridge.Be.RakNet
                 s.SendTo(data, 0, len, SocketFlags.None, to);
                 BytesOut += len;
             }
-            catch (SocketException)
+            catch (SocketException se)
             {
-                // UDP 发送失败基本等同于对方没了，交给超时回收
+                // UDP 发送失败基本等同于对方没了，交给超时回收；错误码记一次方便排查
+                SendErrors++;
+                if (SendErrors == 1 || SendErrors % 1000 == 0)
+                {
+                    BeLog.Info("[be] raknet send error: " + se.SocketErrorCode + " (total " + SendErrors + ")");
+                }
             }
-            catch (ObjectDisposedException)
+            catch (ObjectDisposedException e)
             {
+                SendErrors++;
+                if (SendErrors == 1 || SendErrors % 1000 == 0)
+                {
+                    BeLog.Info("[be] raknet send after close: " + e.Message + " (total " + SendErrors + ")");
+                }
             }
         }
 
