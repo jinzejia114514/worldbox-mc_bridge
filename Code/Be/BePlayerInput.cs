@@ -90,7 +90,8 @@ namespace WbMcBridge.Be
         {
             // 客户端左键实体走 InventoryTransaction 的 item_use_on_entity(3) / attack(1)
             long runtimeId;
-            if (BeEntities.TryReadAttack(body, out runtimeId))
+            string diag;
+            if (BeEntities.TryReadAttack(body, out runtimeId, out diag))
             {
                 long nowAtk = WbMcBridge.WbClock.Ms;
                 if (nowAtk - s.LastAttackMs >= McServer.PlayerAttackIntervalMs)
@@ -99,9 +100,18 @@ namespace WbMcBridge.Be
                     long unitId;
                     if (BeEntities.TryGetUnit(s, runtimeId, out unitId))
                     {
+                        BeLog.Info("[be] attack " + diag + " unit=" + unitId);
                         WbMcBridge.McPlayerActor.RequestHit(s.PlayerActorId, unitId, McServer.PlayerAttackDamage);
                     }
+                    else
+                    {
+                        BeLog.Info("[be] attack target not mapped: " + diag);
+                    }
                 }
+            }
+            else if (diag != null)
+            {
+                BeLog.Info("[be] invtx not attack: " + diag);
             }
         }
 
