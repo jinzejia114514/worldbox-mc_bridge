@@ -118,6 +118,7 @@ namespace WbMcBridge.Be
                 return false;
             }
             _listener = l;
+            BeOutbound.Attach(l);
             // 开局前把关键包体的实际长度写进日志，方便核对运行中的包体版本。
             BeLog.Info("[be] 包体长度 rpi=" + BePackets.ResourcePacksInfoPacket().Length
                 + " stack=" + BePackets.ResourcePackStackPacket(AdvertisedProtocol).Length
@@ -130,6 +131,7 @@ namespace WbMcBridge.Be
         {
             RakNetListener l = _listener;
             _listener = null;
+            BeOutbound.Detach(l);
             if (l != null)
             {
                 l.Stop();
@@ -350,7 +352,7 @@ namespace WbMcBridge.Be
                         int protocol = (body.U8() << 24) | (body.U8() << 16) | (body.U8() << 8) | body.U8();
                         s.Protocol = protocol;
                         // 649（1.20.60）起，谈完网络设置之后批次才带算法字节；844 在这之后
-                        SendPlain(s, BePackets.NetworkSettingsPacket(1));
+                        BeOutbound.SendPlain(s, BePackets.NetworkSettingsPacket(1));
                         // 0x8F 自己是裸批次；发完之后才启用"前缀 + 压缩"
                         s.PrefixedCompression = protocol >= 649;
                         break;
@@ -835,7 +837,7 @@ namespace WbMcBridge.Be
                     {
                         continue;       // 改动太大，留给整列重发
                     }
-                    SendMany(s, packets);
+                    BeOutbound.SendMany(s, packets);
                     budget -= changed;
                     chunks++;
                     total += changed;
@@ -845,34 +847,6 @@ namespace WbMcBridge.Be
             if (total > 0)
             {
                 BeLog.Info("[be] terrain delta: " + total + " blocks / " + chunks + " chunks");
-            }
-        }
-
-        /// <summary>
-        /// 多个包合成一个批次发。方块更新一次几百条，逐包压缩光是 deflate 的包头开销就比数据大，
-        /// 合成批次后带宽和 CPU 都省，客户端也会在同一帧里应用，不会看到逐格刷出来的过程。
-        /// </summary>
-        private static void SendMany(RakNetSession s, List<byte[]> packets)
-        {
-            RakNetListener l = _listener;
-            if (l == null || packets.Count == 0)
-            {
-                return;
-            }
-            const int perBatch = 64;
-            for (int i = 0; i < packets.Count; i += perBatch)
-            {
-                int n = packets.Count - i;
-                if (n > perBatch)
-                {
-                    n = perBatch;
-                }
-                var group = new byte[n][];
-                for (int k = 0; k < n; k++)
-                {
-                    group[k] = packets[i + k];
-                }
-                l.Send(s, BePackets.Batch(s.PrefixedCompression, group));
             }
         }
 
@@ -1003,17 +977,6 @@ namespace WbMcBridge.Be
                 }
             }
         }
-        /// <summary>不压缩、不带前缀地发一个包（只用于 NetworkSettings 本身）</summary>
-        private static void SendPlain(RakNetSession s, byte[] packet)
-        {
-            RakNetListener l = _listener;
-            if (l == null)
-            {
-                return;
-            }
-            l.Send(s, BeBatch.Encode(new List<byte[]> { packet }, BeBatch.AlgoNone, true, false));
-        }
-
         /// <summary>
         /// 切飞行时按 Dragonfly 的 `SendGameMode` 顺序发：
         /// 先 SetPlayerGameType（让客户端重新应用移动模式），再发能力表。
@@ -1030,20 +993,7 @@ namespace WbMcBridge.Be
 
         private static void Send(RakNetSession s, byte[] packet)
         {
-            RakNetListener l = _listener;
-            if (l == null)
-            {
-                return;
-            }
-            byte[] batch = BePackets.Batch(s.PrefixedCompression, packet);
-            int id = (int)BeBatch.UnpackId(new BeReader(packet).VarUInt());
-            // 区块包每秒几十个，逐包写日志会把网络线程拖慢到推不满窗口。
-            if (id != BePackets.LevelChunk)
-            {
-                BeLog.Info("[be] >> 0x" + id.ToString("x2")
-                    + " body=" + packet.Length + "B batch=" + batch.Length + "B");
-            }
-            l.Send(s, batch);
+            BeOutbound.Send(s, packet);
         }
     }
 }
