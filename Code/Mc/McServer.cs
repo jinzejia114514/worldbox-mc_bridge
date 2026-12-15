@@ -194,13 +194,13 @@ public sealed class McServer
 
             int id;
             MemoryStream body;
-            if (!ReadPacket(s, out id, out body) || id != 0)
+            if (!ReadPacket(s, MaxHandshakePacketBytes, out id, out body) || id != 0)
             {
                 WbMcBridge.Main.Log("[mc] " + who + ": bad handshake");
                 return;
             }
             int protocol = McWire.ReadVarInt(body);
-            string host = McWire.ReadString(body);
+            string host = McWire.ReadString(body, 256);
             body.ReadByte();
             body.ReadByte();
             int nextState = McWire.ReadVarInt(body);
@@ -241,7 +241,7 @@ public sealed class McServer
     {
         int id;
         MemoryStream body;
-        if (!ReadPacket(s, out id, out body) || id != 0)
+        if (!ReadPacket(s, MaxHandshakePacketBytes, out id, out body) || id != 0)
         {
             return;
         }
@@ -251,7 +251,7 @@ public sealed class McServer
                     + "\"description\":{\"text\":\"WorldBox (live)\"}}";
         McWire.Send(s, McWire.Frame(0, b => McWire.WriteString(b, json)));
 
-        if (ReadPacket(s, out id, out body) && id == 1)
+        if (ReadPacket(s, MaxHandshakePacketBytes, out id, out body) && id == 1)
         {
             long payload = 0;
             for (int i = 0; i < 8; i++)
@@ -304,12 +304,12 @@ public sealed class McServer
     {
         int id;
         MemoryStream body;
-        if (!ReadPacket(s, out id, out body) || id != 0)
+        if (!ReadPacket(s, MaxHandshakePacketBytes, out id, out body) || id != 0)
         {
             WbMcBridge.Main.Log("[mc] " + who + ": expected login start");
             return;
         }
-        string username = McWire.ReadString(body);
+        string username = McWire.ReadString(body, 64);
         WbMcBridge.Main.Log("[mc] " + who + ": login start for " + username);
 
         Guid uuid = Guid.NewGuid();
@@ -321,7 +321,7 @@ public sealed class McServer
             b.WriteByte(0);             // strict error handling = false
         }));
 
-        if (ReadPacket(s, out id, out body) && id == SbLoginAck)
+        if (ReadPacket(s, MaxHandshakePacketBytes, out id, out body) && id == SbLoginAck)
         {
             WbMcBridge.Main.Log("[mc] " + who + ": login acknowledged");
         }
@@ -344,7 +344,7 @@ public sealed class McServer
         bool finished = false;
         for (int i = 0; i < 32 && !finished; i++)
         {
-            if (!ReadPacket(s, out id, out body))
+            if (!ReadPacket(s, MaxHandshakePacketBytes, out id, out body))
             {
                 return;
             }
@@ -1311,8 +1311,19 @@ public sealed class McServer
         return q;
     }
 
+    /// <summary>play 阶段单帧上限（区块/自定义载荷在客户端侧也不需要更大）。</summary>
+    private const int MaxPlayPacketBytes = 8 * 1024 * 1024;
+
+    /// <summary>握手 / 状态 / 登录 / 配置阶段单帧上限，这些包都很小。</summary>
+    private const int MaxHandshakePacketBytes = 64 * 1024;
+
     /// <summary>读一整帧，返回包 id 和剩余字段（body 读完即空）</summary>
     private static bool ReadPacket(Stream s, out int id, out MemoryStream body)
+    {
+        return ReadPacket(s, MaxPlayPacketBytes, out id, out body);
+    }
+
+    private static bool ReadPacket(Stream s, int maxLen, out int id, out MemoryStream body)
     {
         id = -1;
         body = null;
@@ -1325,7 +1336,7 @@ public sealed class McServer
         {
             return false;
         }
-        if (len <= 0 || len > 8 * 1024 * 1024)
+        if (len <= 0 || len > maxLen)
         {
             return false;
         }

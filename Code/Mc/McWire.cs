@@ -54,9 +54,17 @@ public static class McWire
         s.Write(bytes, 0, bytes.Length);
     }
 
-    public static string ReadString(Stream s)
+    public static string ReadString(Stream s, int maxBytes)
     {
         int len = ReadVarInt(s);
+        if (len < 0 || len > maxBytes)
+        {
+            throw new InvalidDataException("string length " + len + " out of range (max " + maxBytes + ")");
+        }
+        if (s.CanSeek && s.Length - s.Position < len)
+        {
+            throw new EndOfStreamException("string length " + len + " exceeds remaining bytes");
+        }
         byte[] buf = new byte[len];
         int read = 0;
         while (read < len)
