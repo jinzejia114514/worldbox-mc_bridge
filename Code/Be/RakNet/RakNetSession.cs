@@ -65,6 +65,9 @@ namespace WbMcBridge.Be.RakNet
 
         /// <summary>客户端在 Bedrock 侧报的协议号，Login 之前是 0</summary>
         public int Protocol;
+        /// <summary>登录包里的显示名 / XUID，只用于日志和 WorldBox 化身名；没有鉴权。</summary>
+        public string PlayerName = "Bedrock";
+        public string PlayerXuid = "";
 
         // Bedrock 开局状态：仅由监听线程访问。
         internal bool StartGameSent;
