@@ -17,7 +17,7 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 | 基岩版（RakNet 19132，协议 844） | [BeServer.cs](Code/Be/BeServer.cs) 外壳与会话、[BePackets.cs](Code/Be/BePackets.cs) 登录与开局包、[BeWire.cs](Code/Be/BeWire.cs) 读写与批次、[BeWorld.cs](Code/Be/BeWorld.cs) 区块、[RakNet](Code/Be/RakNet) 传输层；见 [基岩版协议](PROTOCOL-BE.md) |
 | 地表、水面、光照和区块包体 | [McChunkBody.cs](Code/Mc/McChunkBody.cs)；群系和材质见 [WbBiome.cs](Code/Mc/WbBiome.cs) |
 | 单位外观、位置、动作 | [EntityMap.cs](Code/Mc/EntityMap.cs) 管映射，[McEntitySync.cs](Code/Mc/McEntitySync.cs) 管每条连接的状态，[McEntityBody.cs](Code/Mc/McEntityBody.cs) 只组包 |
-| MC 玩家在 WorldBox 的化身和攻击 | [McPlayerActor.cs](Code/McPlayerActor.cs)；临时的全局单位限速在 [WbSpeedCap.cs](Code/WbSpeedCap.cs) |
+| MC 玩家在 WorldBox 的化身和攻击 | [McPlayerActor.cs](Code/McPlayerActor.cs)；临时的单位限速在 [WbSpeedCap.cs](Code/WbSpeedCap.cs) |
 | 树、小花小草、火山 | [PropCatalog.cs](Code/Mc/Props/PropCatalog.cs) / [PropIds.cs](Code/Mc/Props/PropIds.cs) 登记；[TreeProfile.cs](Code/Mc/Props/TreeProfile.cs)、[TreeShapes.cs](Code/Mc/Props/TreeShapes.cs)、[TreePropBuilder.cs](Code/Mc/Props/TreePropBuilder.cs) 管树形；[PlantTable.cs](Code/Mc/Props/PlantTable.cs) / [PlantProp.cs](Code/Mc/Props/PlantProp.cs) 管小植物，[VolcanoProp.cs](Code/Mc/Props/VolcanoProp.cs) 管火山 |
 | 房子、帐篷、耕地、市政建筑 | [StructCatalog.cs](Code/Mc/Struct/StructCatalog.cs) 管编号，[HousePropBuilder.cs](Code/Mc/Props/HousePropBuilder.cs) 选结构，[StructStamp.cs](Code/Mc/Props/StructStamp.cs) 贴地和补地基；[PropRegistry.cs](Code/Mc/Props/PropRegistry.cs) / [PropWriter.cs](Code/Mc/Props/PropWriter.cs) 遍历和裁到当前区块 |
 | 结构资源与方块状态 | [Resources/structures](Resources/structures)、[StructLibrary.cs](Code/Mc/Struct/StructLibrary.cs)、[StructNbt.cs](Code/Mc/Struct/StructNbt.cs)、[StructBlocks.cs](Code/Mc/Struct/StructBlocks.cs)；[StructBlockTable.cs](Code/Mc/Struct/StructBlockTable.cs) 是生成物 |
@@ -89,7 +89,7 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 
 - `WbActor.race` 存的是 `actor.asset.id`；判断一个单位真的能建文明要看 WorldBox `ActorAsset.civ`（可能从模板继承），别靠名字猜。当前渲染按 id 映射：人类→平原村民，精灵→沼泽村民，矮人→雪地幼年村民，兽人→猪灵蛮兵；其余 `civ_*` 和未知 id 回到平原村民，`acid_gentleman`（也含 `civ_` 形式）是史莱姆。老鼠和蛇用蠹虫，兔子只是一种映射。
 - 自己的 WorldBox 化身按 `AvatarIdOf` 排除，不往自己的客户端发第二个实体；其他玩家可把它看到成普通人类映射。化身用原版 `human`、创建王国并续 `invincible`；断线由主线程销毁化身，清理空王国。
-- 连续位置用相对移动包更新，行进方向平滑转身，必要时用传送重置基准。临时限速钩子改的是 **WorldBox 本体**的单位移动（1.5 格/秒）；将来替换时移除 [WbSpeedCap.cs](Code/WbSpeedCap.cs) 和 [入口里的 `Install`](Code/Main.cs#L61-L65)。
+- 连续位置用相对移动包更新，行进方向平滑转身，必要时用传送重置基准。临时限速钩子改的是 **WorldBox 本体**的单位移动（1.5 格/秒），且只在有 Java 客户端在线时生效；将来替换时移除 [WbSpeedCap.cs](Code/WbSpeedCap.cs) 和 [入口里的 `Install`](Code/Main.cs#L61-L65)。
 - MC 左键攻击通过会话实体 id 找到 WorldBox 单位，排队到主线程调用 `getHit`。受击/死亡动画来自 WorldBox 采样，不只响应玩家攻击。死亡先发 `entity_status(3)`，保留约 1.5 秒再移除，否则客户端来不及播倒地。
 
 ## 结构文件（房子 / 道路 / 耕地 / 市政建筑）
@@ -136,7 +136,7 @@ python ../_projects/tools/housenbt/check_all.py
 ```
 
 - 按改动选检查：水位和岩岸用 `watercheck`；高度/区块字节看 `heightcheck`；群系、实体映射/元数据分别用 `biomecheck` / `entitycheck`；`treecheck` 看方块和 ASCII 预览；结构同时跑 `check_all.py`（清单、尺寸、门与废墟配对）和 `structcheck`（运行时读 NBT 和 state）。这些检查不替代客户端实测。DH 的上游解码验证见 [DH 离线验证](PROTOCOL-DH.md#11-离线验证)。
-- 生成结构前进入 `../_projects/tools/housenbt/`。依赖 Python `nbtlib` / Pillow 和本地 `minecraft-data` 1.21.1。`python import_rs.py` 导人类件；其余三族分别跑 `python gen.py recipes._legacy_house_dwarf`（模块后缀换 `elf` 或 `orc`）；`python props_build.py` 生成耕地、篝火、风车、码头、畜栏和哨塔，哨塔也可单跑 `python _build_tower.py`。`import_props.py` 只用于复现教堂的导入来源。生成物先留在 `out/`，只挑本次确认的 NBT 装入资源目录；再回到仓库根目录运行 `python ../_projects/tools/housenbt/emit_table.py` 和两项结构检查。上限在 `wbstruct/check.py`；三族帐篷与兽人大屋是尺寸例外。
+- 生成结构前进入 `../_projects/tools/housenbt/`。依赖 Python `nbtlib` / Pillow 和本地 `minecraft-data` 1.21.1。`python import_rs.py` 导人类件；其余三族分别跑 `python gen.py recipes._legacy_house_dwarf`（模块后缀换 `elf` 或 `orc`）；`python props_build.py` 生成耕地、篝火、风车、码头、畜栏和哨塔，哨塔也可单跑 `python _build_tower.py`。`import_props.py` 只用于复现教堂的导入来源。生成物先留在 `out/`，只挑本次确认的 NBT 装入资源目录；再回到仓库根目录运行 `python tools/emit_table.py` 和两项结构检查。`tools/` 里带的是查表生成器及其依赖（`emit_table.py` + `wbstruct/states.py`、`vanilla.py`），需要 Python `nbtlib` 和 1.21.1 的 `blocks.json`（默认找 `../_projects/tools/chunkcheck/node_modules`，可用环境变量 `WB_BLOCKS_JSON` 指定）。结构生成的其余脚本仍在本机 `../_projects/tools/housenbt/`；上限在 `wbstruct/check.py`；三族帐篷与兽人大屋是尺寸例外。
 - 改运行时代码后准备进游戏测源码版时，退出 WorldBox，清掉游戏目录 `worldbox_Data/StreamingAssets/mods/NML/CompiledMods/YG_WORLDBOX_MCBRIDGE.dll` 及同名 `.pdb`，再让 NML 编译。文档和离线工具修改不清缓存。看模组目录的 `mod.log`：`[dirty]` / `[perf]` 查采集，`[mc]` 查区块，`[player]` 查化身，`[dh]` 查远景；别留下临时日志和产物。
 - 查协议以 1.21.1 的 `GameProtocols` / 包的 `STREAM_CODEC` 为准，查 WorldBox 以当前 build API 为准；DH 以 [3.4.1 上游源码](https://gitlab.com/distant-horizons-team/distant-horizons/-/tree/3.4.1) 及其固定的核心子模块为准。开发机的 `INTERNALS.md` 是 [.gitignore](.gitignore) 忽略的本地实现笔记，不是仓库阅读前置。
 
