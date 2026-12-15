@@ -4,7 +4,7 @@
 /// 由 `tools/emit_table.py` 生成：把 mod 里所有 `.nbt` 用到的
 /// 方块状态（名字 + 属性）映射到 MC 1.21.1 的全局 state id。**不要手改。**
 ///
-/// 共 273 个状态，来自 59 个结构文件。重新生成：
+/// 共 273 个状态，来自 58 个结构文件。重新生成：
 ///     python tools/emit_table.py
 /// </summary>
 internal static class StructBlockTable

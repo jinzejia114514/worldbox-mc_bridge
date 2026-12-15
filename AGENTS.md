@@ -94,7 +94,7 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 
 ## 结构文件（房子 / 道路 / 耕地 / 市政建筑）
 
-[结构目录](Resources/structures) 有 59 份 gzip NBT：四族各五档房子和一顶帐篷，各有正常/废墟两版（48 份）；另有 11 份地物资源。下表是仓库正常版的占地 `X×Z`，不是 WorldBox 的建筑地块大小。
+[结构目录](Resources/structures) 有 58 份 gzip NBT：四族各五档房子和一顶帐篷，各有正常/废墟两版（48 份）；另有 10 份地物资源。下表是仓库正常版的占地 `X×Z`，不是 WorldBox 的建筑地块大小。
 
 | 档位（WorldBox 等级） | 人类 | 兽人 | 精灵 | 矮人 |
 |---|---:|---:|---:|---:|
@@ -106,8 +106,8 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 | 市政厅（`hall`） | 17×11 | 9×13 | 13×11 | 7×10 |
 
 - 一个 WorldBox 建筑只由 `building.current_tile` 出编号。普通房放不下会往小档退，厅最多退到大屋。正常版和废墟版保持同一占地、同一锚点；正门朝 MC `+z`，导入时旋转 `facing`，楼梯 `shape` 和门 `hinge` 的相对语义不变。
-- 道路由 `TileType.road` 作为地表铺 `dirt_path`，不占建筑编号；`prop_road_norm.nbt` 是旧资源，运行时不用它。空耕地看 `t.Type.farm_field`，麦田建筑按成长等级选有麦或空田，两种 NBT 都逐列贴地。四种 `watch_tower_*` 共用 [哨塔](Resources/structures/prop_tower_norm.nbt)（占地 7×7，实际高 17 方块）。
-- 房子按锚点落地，用圆石裙边补坡；码头仍按 `max(地面, 62)` 落位，并朝岸偏移两个方块。房子换源或加结构后，用 `emit_table.py` 从最终 NBT 重生方块状态表，别手改生成表；未知状态会按空气处理。
+- 道路由 `TileType.road` 作为地表铺 `dirt_path`，不占建筑编号。空耕地看 `t.Type.farm_field`，麦田建筑按成长等级选有麦或空田，两种 NBT 都逐列贴地。四种 `watch_tower_*` 共用 [哨塔](Resources/structures/prop_tower_norm.nbt)（占地 7×7，实际高 17 方块）。
+- 房子按锚点落地，用圆石裙边补坡；码头仍按 `max(地面, 62)` 落位，并朝岸偏移两个方块。房子换源或加结构后，用 `python tools/emit_table.py` 从最终 NBT 重生方块状态表，别手改生成表；未知状态会按空气处理。
 
 ### 结构来源
 
@@ -116,7 +116,7 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 | 人类房子和帐篷、教堂、畜栏 | [Repurposed Structures](https://github.com/TelepathicGrunt/RepurposedStructures)，本地来源包 `7.5.22+1.21.1-fabric` 标注 LGPL-3.0。取 `villages/oak/houses`、`outposts/birch/tent1`、`villages/birch/houses/temple_4` 与橡木村 `animal_pen_1`。 |
 | 矮人、精灵、兽人房子和帐篷 | 分别从 Minecraft 1.21.1 的 `village/snowy`、`village/taiga`、`village/savanna` 结构裁切、换材质、转门、派生废墟；三族对应 `recipes/_legacy_house_<race>.py`。 |
 | 广场、井 | 原版沙漠广场 `square_01` / 平原村 `plains_meeting_point_1` 裁改。 |
-| 耕地、篝火、风车、码头、哨塔、旧道路贴片 | 本地生成。 |
+| 耕地、篝火、风车、码头、哨塔 | 本地生成。 |
 
 项目本身见 [LICENSE](LICENSE)。引入新资源时记录版本、原路径、改动来源和许可；现有约定是不从带 NC / ND 等限制的结构包引入改编件。
 
