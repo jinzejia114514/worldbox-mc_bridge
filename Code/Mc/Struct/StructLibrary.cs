@@ -10,6 +10,7 @@ internal static class StructLibrary
 {
     private static readonly Dictionary<string, StructDef> _cache = new Dictionary<string, StructDef>(StringComparer.Ordinal);
     private static readonly HashSet<string> _missing = new HashSet<string>(StringComparer.Ordinal);
+    private static readonly object _lock = new object();
     private static string _dir;
     private static bool _warned;
 
@@ -33,39 +34,43 @@ internal static class StructLibrary
         {
             return null;
         }
-        StructDef def;
-        if (_cache.TryGetValue(id, out def))
+        // 连接线程（Java）和基岩线程都会同时查结构库，字典本身不保证并发安全。
+        lock (_lock)
         {
+            StructDef def;
+            if (_cache.TryGetValue(id, out def))
+            {
+                return def;
+            }
+            if (_missing.Contains(id) || _dir == null)
+            {
+                return null;
+            }
+            string path = Path.Combine(_dir, id + ".nbt");
+            if (!File.Exists(path))
+            {
+                _missing.Add(id);
+                if (!_warned)
+                {
+                    _warned = true;
+                    WbMcBridge.Main.Log("[struct] missing " + id + ".nbt (that prop will be skipped)");
+                }
+                return null;
+            }
+            try
+            {
+                def = StructNbt.Read(id, File.ReadAllBytes(path));
+            }
+            catch (Exception e)
+            {
+                _missing.Add(id);
+                WbMcBridge.Main.Log("[struct] load failed " + id + ": " + e.Message);
+                return null;
+            }
+            _cache[id] = def;
             return def;
         }
-        if (_missing.Contains(id) || _dir == null)
-        {
-            return null;
-        }
-        string path = Path.Combine(_dir, id + ".nbt");
-        if (!File.Exists(path))
-        {
-            _missing.Add(id);
-            if (!_warned)
-            {
-                _warned = true;
-                WbMcBridge.Main.Log("[struct] missing " + id + ".nbt (that prop will be skipped)");
-            }
-            return null;
-        }
-        try
-        {
-            def = StructNbt.Read(id, File.ReadAllBytes(path));
-        }
-        catch (Exception e)
-        {
-            _missing.Add(id);
-            WbMcBridge.Main.Log("[struct] load failed " + id + ": " + e.Message);
-            return null;
-        }
-        _cache[id] = def;
-        return def;
     }
 
-    public static int LoadedCount { get { return _cache.Count; } }
+    public static int LoadedCount { get { lock (_lock) { return _cache.Count; } } }
 }
