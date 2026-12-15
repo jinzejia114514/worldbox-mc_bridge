@@ -95,13 +95,15 @@ namespace WbMcBridge.Be
             float radius2 = SyncRadiusBlocks * SyncRadiusBlocks;
 
             st.Seen.Clear();
+            // 玩家自己在 WorldBox 里的化身不发给本人（和 Java 侧 AvatarIdOf 的规则一致）
+            long selfUnitId = WbMcBridge.McPlayerActor.AvatarIdOf(s.PlayerActorId);
             int count = 0;
             if (frame.actors != null)
             {
                 for (int i = 0; i < frame.actors.Count && count < MaxEntities; i++)
                 {
                     WbActor a = frame.actors[i];
-                    if (a == null)
+                    if (a == null || a.id == selfUnitId)
                     {
                         continue;
                     }
