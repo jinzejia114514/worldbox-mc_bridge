@@ -12,6 +12,9 @@ namespace WbMcBridge
         Wheat = 5,
         Plant = 6,
         Civ = 11,
+        Mineral = 7,
+        Nature = 8,
+        Mob = 9,
         Other = 99,
     }
 
@@ -135,6 +138,9 @@ namespace WbMcBridge
                 case BuildingType.Building_Wheat: return WbBuildingKind.Wheat;
                 case BuildingType.Building_Plant: return WbBuildingKind.Plant;
                 case BuildingType.Building_Civ: return WbBuildingKind.Civ;
+                case BuildingType.Building_Nature: return WbBuildingKind.Nature;
+                case BuildingType.Building_Mob: return WbBuildingKind.Mob;
+                case BuildingType.Building_Mineral: return WbBuildingKind.Mineral;
                 default: return WbBuildingKind.Other;
             }
         }

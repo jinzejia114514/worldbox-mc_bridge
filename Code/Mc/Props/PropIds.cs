@@ -67,4 +67,15 @@ public static class PropIds
     public const byte FarmEmpty = 98;   // 有田没长作物：空耕地
     public const byte Temple = 99;      // 教堂 / 神殿
     public const byte Tower = 103;      // 哨塔
+    public const byte GoldenBrain = 104;
+    public const byte IceTower = 105;
+    public const byte FlameTower = 106;
+    public const byte MineralBones = 107;
+    public const byte MineralAdamantine = 108;
+    public const byte MineralMythril = 109;
+    public const byte MineralGems = 110;
+    public const byte MineralStone = 111;
+    public const byte MineralMetals = 112;
+    public const byte MineralGold = 113;
+    public const byte MineralSilver = 114;
 }

@@ -277,6 +277,17 @@ public static class PropCatalog
         _byCode[PropIds.Penned] = new Entry(new PlacePropBuilder("prop_pen_norm"));
         _byCode[PropIds.Temple] = new Entry(new PlacePropBuilder("prop_temple_norm"));
         _byCode[PropIds.Tower] = new Entry(new PlacePropBuilder("prop_tower_norm"));
+        _byCode[PropIds.GoldenBrain] = new Entry(new PlacePropBuilder("prop_golden_brain_norm"));
+        _byCode[PropIds.IceTower] = new Entry(new PlacePropBuilder("prop_ice_tower_norm"));
+        _byCode[PropIds.FlameTower] = new Entry(new PlacePropBuilder("prop_flame_tower_norm"));
+        _byCode[PropIds.MineralBones] = new Entry(new PlacePropBuilder("prop_mineral_bones_norm"));
+        _byCode[PropIds.MineralAdamantine] = new Entry(new PlacePropBuilder("prop_mineral_adamantine_norm"));
+        _byCode[PropIds.MineralMythril] = new Entry(new PlacePropBuilder("prop_mineral_mythril_norm"));
+        _byCode[PropIds.MineralGems] = new Entry(new PlacePropBuilder("prop_mineral_gems_norm"));
+        _byCode[PropIds.MineralStone] = new Entry(new PlacePropBuilder("prop_mineral_stone_norm"));
+        _byCode[PropIds.MineralMetals] = new Entry(new PlacePropBuilder("prop_mineral_metals_norm"));
+        _byCode[PropIds.MineralGold] = new Entry(new PlacePropBuilder("prop_mineral_gold_norm"));
+        _byCode[PropIds.MineralSilver] = new Entry(new PlacePropBuilder("prop_mineral_silver_norm"));
 
         _overhangIds[PropIds.Bonfire] = "prop_bonfire_norm";
         _overhangIds[PropIds.Plaza] = "prop_plaza_norm";
@@ -284,6 +295,9 @@ public static class PropCatalog
         _overhangIds[PropIds.Penned] = "prop_pen_norm";
         _overhangIds[PropIds.Temple] = "prop_temple_norm";
         _overhangIds[PropIds.Tower] = "prop_tower_norm";
+        _overhangIds[PropIds.GoldenBrain] = "prop_golden_brain_norm";
+        _overhangIds[PropIds.IceTower] = "prop_ice_tower_norm";
+        _overhangIds[PropIds.FlameTower] = "prop_flame_tower_norm";
     }
 
     /// <summary>WorldBox 资产 id → 地物编号（精确表）</summary>
@@ -421,8 +435,32 @@ public static class PropCatalog
                 return wheatLevel > 0 ? PropIds.Farm : PropIds.FarmEmpty;
             case WbMcBridge.WbBuildingKind.Civ:
                 return CodeOfCiv(buildingAssetId, level, ruin);
+            case WbMcBridge.WbBuildingKind.Nature:
+                return buildingAssetId == "golden_brain" ? PropIds.GoldenBrain : PropIds.None;
+            case WbMcBridge.WbBuildingKind.Mob:
+                if (buildingAssetId == "ice_tower") return PropIds.IceTower;
+                if (buildingAssetId == "flame_tower") return PropIds.FlameTower;
+                return PropIds.None;
+            case WbMcBridge.WbBuildingKind.Mineral:
+                return CodeOfMineral(buildingAssetId);
             default:
                 return PropIds.None;
+        }
+    }
+
+    private static byte CodeOfMineral(string id)
+    {
+        switch (id)
+        {
+            case "mineral_bones": return PropIds.MineralBones;
+            case "mineral_adamantine": return PropIds.MineralAdamantine;
+            case "mineral_mythril": return PropIds.MineralMythril;
+            case "mineral_gems": return PropIds.MineralGems;
+            case "mineral_stone": return PropIds.MineralStone;
+            case "mineral_metals": return PropIds.MineralMetals;
+            case "mineral_gold": return PropIds.MineralGold;
+            case "mineral_silver": return PropIds.MineralSilver;
+            default: return PropIds.None;
         }
     }
 
