@@ -500,6 +500,9 @@ namespace WbMcBridge.Be
         public const byte AlgoSnappy = 0x01;
         public const byte AlgoNone = 0xFF;
 
+        /// <summary>单个批次解压后的字节上限，超过就按坏包处理。</summary>
+        public const int MaxInflatedBytes = 4 * 1024 * 1024;
+
         /// <summary>包头：bit 0-9 包 id，bit 10-11 发送方子客户端，bit 12-13 目标子客户端。**是 VarInt，不是普通字节**</summary>
         public static uint PackHeader(int packetId, int senderSubClient, int targetSubClient)
         {
@@ -646,7 +649,7 @@ namespace WbMcBridge.Be
             byte[] raw = Inflate(packed, 0, packed.Length, 0);
             if (raw == null)
             {
-                error = "DEFLATE 解压失败";
+                error = "DEFLATE 解压失败或超过 " + MaxInflatedBytes + " 字节上限";
                 return null;
             }
             return SplitPackets(raw, 0, raw.Length, out error);
@@ -695,7 +698,18 @@ namespace WbMcBridge.Be
                 using (var ds = new DeflateStream(input, CompressionMode.Decompress))
                 using (var output = new MemoryStream(expected > 0 ? expected : 4096))
                 {
-                    ds.CopyTo(output);
+                    byte[] buf = new byte[8192];
+                    long total = 0;
+                    int n;
+                    while ((n = ds.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        total += n;
+                        if (total > MaxInflatedBytes)
+                        {
+                            return null;
+                        }
+                        output.Write(buf, 0, n);
+                    }
                     return output.ToArray();
                 }
             }
