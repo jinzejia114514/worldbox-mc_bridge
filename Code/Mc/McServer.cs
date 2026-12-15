@@ -176,13 +176,13 @@ public sealed class McServer
                 continue;
             }
 
-            Interlocked.Increment(ref _connections);
-            var t = new Thread(() => Handle(client)) { IsBackground = true, Name = "McConn" };
+            long connId = Interlocked.Increment(ref _connections);
+            var t = new Thread(() => Handle(client, connId)) { IsBackground = true, Name = "McConn" };
             t.Start();
         }
     }
 
-    private void Handle(TcpClient client)
+    private void Handle(TcpClient client, long connId)
     {
         string who = "?";
         try
@@ -217,7 +217,7 @@ public sealed class McServer
                 return;
             }
 
-            HandleLoginAndPlay(s, who);
+            HandleLoginAndPlay(s, who, connId);
         }
         catch (Exception e)
         {
@@ -300,7 +300,7 @@ public sealed class McServer
         public bool Dumped;
     }
 
-    private void HandleLoginAndPlay(NetworkStream s, string who)
+    private void HandleLoginAndPlay(NetworkStream s, string who, long connId)
     {
         int id;
         MemoryStream body;
@@ -366,7 +366,8 @@ public sealed class McServer
 
         // ---- play ----
         inPlay = true;
-        int entityId = (int)(Connections & 0x7FFFFFFF);
+        // 连接号在 accept 时分配，不能用「当前连接总数」：并发登录或 ping 都会让它抖动
+        int entityId = (int)(connId & 0x7FFFFFFF);
         McWire.Send(s, McWire.Frame(PlayLogin, b =>
         {
             byte[] lb = McLoginBody.Build(entityId);
