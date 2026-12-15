@@ -29,7 +29,7 @@ namespace WbMcBridge
         public const float FrameInterval = 0.05f;
 
         private static McServer _mc;
-        private static WbFrame _latest;
+        private static volatile WbFrame _latest;
         private static string _modFolder = ".";
         private static float _nextFrameAt;
         private static float _nextStatAt;
@@ -169,17 +169,38 @@ namespace WbMcBridge
                 if (frame != null)
                 {
                     frame.seq = ++_seq;
-                    _latest = frame;
+                }
+                else
+                {
+                    // 地形没变：沿用上一帧的地形数组，只把单位/国家/事件换成当前这份。
+                    // 新建一个帧对象整体替换引用，已经发布出去的帧不再被原地修改。
+                    WbFrame prev = _latest;
+                    if (prev == null)
+                    {
+                        return;
+                    }
+                    frame = new WbFrame
+                    {
+                        v = prev.v,
+                        tick = prev.tick,
+                        seq = prev.seq,
+                        w = prev.w,
+                        h = prev.h,
+                        paused = prev.paused,
+                        kinds = prev.kinds,
+                        biomes = prev.biomes,
+                        tilesBytes = prev.tilesBytes,
+                        heightsBytes = prev.heightsBytes,
+                        basesBytes = prev.basesBytes,
+                        propsBytes = prev.propsBytes,
+                        biomesBytes = prev.biomesBytes,
+                    };
                 }
 
-                // 最新一帧可能还是上一轮发布的地形，单位/国家/事件每次都要换成当前那份
-                WbFrame cur = _latest;
-                if (cur != null)
-                {
-                    cur.actors = WbSnapshot.LastActors;
-                    cur.kingdoms = WbSnapshot.LastKingdoms;
-                    cur.events = WbSnapshot.LastEvents;
-                }
+                frame.actors = WbSnapshot.LastActors;
+                frame.kingdoms = WbSnapshot.LastKingdoms;
+                frame.events = WbSnapshot.LastEvents;
+                _latest = frame;
 
                 // 统计不看地形有没有变：actorSamples 和 seq 的涨速对比，
                 // 就是「两条采集线是不是真的分开了」最直接的证据
