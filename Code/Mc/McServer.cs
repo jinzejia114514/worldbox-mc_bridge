@@ -42,6 +42,18 @@ public sealed class McServer
     /// <summary>两次攻击请求的最短间隔（毫秒），客户端刷攻击包也不会超过这个频率。</summary>
     public const long PlayerAttackIntervalMs = 200;
 
+    /// <summary>登录后等第一帧的最长时间（100 ms 一轮，最多 15 秒）。</summary>
+    private const int WorldWaitAttempts = 150;
+
+    /// <summary>configuration 阶段最多收多少个包。</summary>
+    private const int MaxConfigPackets = 32;
+
+    /// <summary>keep-alive 的主循环轮数（每轮约 10 ms）。</summary>
+    private const int KeepAliveTicks = 150;
+
+    /// <summary>掉地拎回的最短间隔（毫秒）。</summary>
+    private const long LiftCooldownMs = 600;
+
     /// <summary>空群系名表：老帧 / 反序列化出 null 时用它兜底，别让采集端少给字段把服务端线程炸了</summary>
     private static readonly string[] BiomeNamesEmpty = new string[0];
 
@@ -345,7 +357,7 @@ public sealed class McServer
         WbMcBridge.Main.Log("[mc] " + who + ": sent " + _configBlob.Length + " bytes of configuration");
 
         bool finished = false;
-        for (int i = 0; i < 32 && !finished; i++)
+        for (int i = 0; i < MaxConfigPackets && !finished; i++)
         {
             if (!ReadPacket(s, MaxHandshakePacketBytes, out id, out body))
             {
@@ -380,7 +392,7 @@ public sealed class McServer
         var sess = new Session { S = s, Who = who, SelfId = entityId, Name = username, Dh = dh };
         // 世界还没加载完就先等一会儿（最多 15 秒），别直接把人踢掉
         WbFrame first = null;
-        for (int i = 0; i < 150 && first == null; i++)
+        for (int i = 0; i < WorldWaitAttempts && first == null; i++)
         {
             first = WbMcBridge.Main.LatestFrame;
             if (first == null)
@@ -475,7 +487,7 @@ public sealed class McServer
 
                 try
                 {
-                    if (++tick >= 150)          // 约 2~3 秒一次 keep-alive（客户端 15 秒收不到就断）
+                    if (++tick >= KeepAliveTicks)          // 约 2~3 秒一次 keep-alive（客户端 15 秒收不到就断）
                     {
                         tick = 0;
                         McWire.Send(s, McWire.Frame(PlayKeepAlive, b => McWire.WriteLong(b, DateTime.UtcNow.Ticks)));
@@ -575,7 +587,7 @@ public sealed class McServer
                 int gz = (int)Math.Floor(z);
                 int groundY = McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, gx, gz, BlocksPerTile);
                 long nowMs = WbMcBridge.WbClock.Ms;
-                if (y < groundY - 3 && nowMs - sess.LastLiftMs > 600)
+                if (y < groundY - 3 && nowMs - sess.LastLiftMs > LiftCooldownMs)
                 {
                     sess.LastLiftMs = nowMs;
                     SendPosition(sess.S, x, groundY + 1, z);
