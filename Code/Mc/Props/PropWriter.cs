@@ -39,12 +39,48 @@ internal sealed class PropWriter
         {
             return false;
         }
-        if (tx == _owner.TileX && tz == _owner.TileZ)
+        // 跨格大结构（风车、哨塔等）在自己的足印内优先，盖住伸进相邻格的方块
+        if (PropCatalog.ClaimsColumn(_owner.Code, _owner.TileX, _owner.TileZ, scale, wx, wz))
         {
             return true;
         }
+        if (tx == _owner.TileX && tz == _owner.TileZ)
+        {
+            // 自己的格子被相邻的大结构足印罩住时让位，否则会把风车等切掉一块
+            return !ClaimedByNeighbourOverhang(tx, tz, scale, wx, wz);
+        }
         byte other = _owner.Props[tz * _owner.MapW + tx];
         return other < PropIds.TentBase;
+    }
+
+    private bool ClaimedByNeighbourOverhang(int tx, int tz, int scale, int wx, int wz)
+    {
+        for (int dz = -1; dz <= 1; dz++)
+        {
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                if (dx == 0 && dz == 0)
+                {
+                    continue;
+                }
+                int nx = tx + dx;
+                int nz = tz + dz;
+                if (nx < 0 || nz < 0 || nx >= _owner.MapW || nz >= _owner.MapH)
+                {
+                    continue;
+                }
+                if (nx == _owner.TileX && nz == _owner.TileZ)
+                {
+                    continue;
+                }
+                byte code = _owner.Props[nz * _owner.MapW + nx];
+                if (code != 0 && PropCatalog.ClaimsColumn(code, nx, nz, scale, wx, wz))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public void Add(int wx, int y, int wz, int block)
@@ -144,6 +180,10 @@ internal struct PropContext
             return false;
         }
         if (tx == TileX && tz == TileZ)
+        {
+            return true;
+        }
+        if (PropCatalog.ClaimsColumn(Code, TileX, TileZ, scale, wx, wz))
         {
             return true;
         }

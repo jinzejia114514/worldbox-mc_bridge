@@ -15,6 +15,33 @@ using System.Collections.Generic;
 /// </summary>
 public static class PropCatalog
 {
+    /// <summary>
+    /// 结构比一格（scale×scale 方块）大的地物：它们的方块会伸进相邻 WorldBox 格子。
+    /// 这些结构在自己的足印范围内优先，相邻格的普通建筑/耕地不能把它们盖掉。
+    /// </summary>
+    private static readonly Dictionary<byte, string> _overhangIds = new Dictionary<byte, string>();
+
+    /// <summary>方块列是否落在某个地物的结构足印里（用于跨格大结构的优先级）。</summary>
+    public static bool ClaimsColumn(byte code, int tileX, int tileZ, int scale, int wx, int wz)
+    {
+        string id;
+        if (!_overhangIds.TryGetValue(code, out id))
+        {
+            return false;
+        }
+        StructDef def = StructLibrary.Get(id);
+        if (def == null)
+        {
+            return false;
+        }
+        int s = Math.Max(1, scale);
+        int ax = tileX * s + s / 2;
+        int az = tileZ * s + s / 2;
+        int ox = ax - def.W / 2;
+        int oz = az - def.D / 2;
+        return wx >= ox && wx < ox + def.W && wz >= oz && wz < oz + def.D;
+    }
+
     /// <summary>编号 → 生成器 + 树种参数</summary>
     private static readonly Dictionary<byte, Entry> _byCode = new Dictionary<byte, Entry>
     {
@@ -250,6 +277,13 @@ public static class PropCatalog
         _byCode[PropIds.Penned] = new Entry(new PlacePropBuilder("prop_pen_norm"));
         _byCode[PropIds.Temple] = new Entry(new PlacePropBuilder("prop_temple_norm"));
         _byCode[PropIds.Tower] = new Entry(new PlacePropBuilder("prop_tower_norm"));
+
+        _overhangIds[PropIds.Bonfire] = "prop_bonfire_norm";
+        _overhangIds[PropIds.Plaza] = "prop_plaza_norm";
+        _overhangIds[PropIds.Windmill] = "prop_windmill_norm";
+        _overhangIds[PropIds.Penned] = "prop_pen_norm";
+        _overhangIds[PropIds.Temple] = "prop_temple_norm";
+        _overhangIds[PropIds.Tower] = "prop_tower_norm";
     }
 
     /// <summary>WorldBox 资产 id → 地物编号（精确表）</summary>
