@@ -8,12 +8,11 @@ namespace WbMcBridge.Be
     /// <summary>
     /// 基岩版服务端的外壳：一个 RakNet 监听器 + 每条连接一个会话。
     ///
-    /// 和 Java 那套 <c>McServer</c> **完全独立**：独立端口、独立线程、独立状态机，
+    /// 自己和 Java 那套 <c>McServer</c> 完全独立：独立端口、独立线程、独立状态机，
     /// 两边只在"读 <c>WbFrame</c> 世界快照"这一点上共用数据源。
     ///
-    /// 当前进度（阶段 1）：只听 RakNet、只做离线握手。
-    /// 客户端能发现服务器、能完成三次握手，然后会发 RequestNetworkSettings / Login，
-    /// 这两个包现在只记日志不回话 —— 阶段 2 才处理。
+    /// 处理网络设置、登录、资源包、开局包和区块推送，也接收玩家移动与飞行请求。
+    /// 地形按 <see cref="BeWorld.Terrain"/> 的快照编码成 844 协议包；单位同步与战斗目前只在 Java 侧实现。
     /// </summary>
     public static class BeServer
     {
