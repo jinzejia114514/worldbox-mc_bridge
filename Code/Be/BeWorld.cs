@@ -41,7 +41,7 @@ namespace WbMcBridge.Be
                 _biomes = Copy(frame.biomesBytes, cells);
                 _kinds = frame.kinds == null ? Array.Empty<string>() : frame.kinds.ToArray();
                 _biomeNames = frame.biomes == null ? Array.Empty<string>() : frame.biomes.ToArray();
-                _heights = McChunkBody.BuildYGrid(heights, bases, Width, Depth);
+                _heights = McChunkBody.BuildYGrid(heights, bases, Width, Depth, null);
                 _waterTop = McChunkBody.BuildWaterTop(_tiles, _kinds, _heights, Width, Depth, null, Scale);
             }
 

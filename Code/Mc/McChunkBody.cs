@@ -149,26 +149,16 @@ public static class McChunkBody
     // 高度图：WorldBox 高度 → MC y 网格，并做平滑
     // ------------------------------------------------------------------
 
-    /// <summary>把 WorldBox 的 height 字节图转成 MC 的 y 网格（float），并做平滑</summary>
-    public static float[] BuildYGrid(byte[] heights, int mapW, int mapH)
-    {
-        return BuildYGrid(heights, null, mapW, mapH);
-    }
-
     /// <summary>
-    /// 把 WorldBox 的 height + 类型段位（<c>TileType.height_min</c>）转成 MC 地表 y 网格。
+    /// 把 WorldBox 的 height + 类型段位（<c>TileType.height_min</c>）转成 MC 地表 y 网格，并做平滑。
     ///
     /// WorldBox 的 <c>WorldTile.Height</c> 只在开图时算一次，玩家用工具改地形时
     /// <c>MapAction.increaseTile/decreaseTile</c> 只换 tile 类型、**不写 Height**。
     /// 所以地形形状必须以“当前类型所属的高度段”为准：保留 Height 在**原段内的比例**，
     /// 再映射进当前类型的段里。类型没变时结果是原值，类型变了地形就会跟着升降。
+    ///
+    /// <paramref name="reuse"/> 是调用方给的表（服务端每个会话一张，避免每秒重分配几 MB），可为 null。
     /// </summary>
-    public static float[] BuildYGrid(byte[] heights, byte[] bases, int mapW, int mapH)
-    {
-        return BuildYGrid(heights, bases, mapW, mapH, null);
-    }
-
-    /// <summary>同上，但复用调用方给的表（服务端每个会话一张，避免每秒重分配几 MB）</summary>
     public static float[] BuildYGrid(byte[] heights, byte[] bases, int mapW, int mapH, float[] reuse)
     {
         int n = mapW * mapH;
