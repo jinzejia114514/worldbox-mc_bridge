@@ -45,27 +45,18 @@ namespace WbMcBridge
 
         protected override void OnModLoad()
         {
-            Log("[main] WorldBox MC Bridge loading");
             try
             {
                 _modFolder = GetDeclaration().FolderPath;
-                // 每次启动重写日志，避免越滚越大
-                try
-                {
-                    string p0 = System.IO.Path.Combine(_modFolder, "mod.log");
-                    if (System.IO.File.Exists(p0))
-                    {
-                        System.IO.File.Delete(p0);
-                    }
-                }
-                catch
-                {
-                }
             }
             catch (Exception e)
             {
+                _modFolder = ".";
                 Log("[main] cannot resolve mod folder, using cwd: " + e.Message);
             }
+
+            RotateLog();
+            Log("[main] WorldBox MC Bridge loading");
 
             try
             {
@@ -231,23 +222,66 @@ namespace WbMcBridge
                 BeServer.Describe()));
         }
 
-        private static readonly object _logLock = new object();
-
-        public static void Log(string message)
+        /// <summary>上一次的 mod.log 留作 mod.log.1，避免重启就丢掉上一局的日志。</summary>
+        private static void RotateLog()
         {
-            UnityEngine.Debug.Log("[WbMcBridge] " + message);
-            // 同时落盘：Unity 的 Player.log 在这台机器上不刷新，只能自己写
             try
             {
-                lock (_logLock)
+                string path = System.IO.Path.Combine(_modFolder, "mod.log");
+                string old = path + ".1";
+                if (System.IO.File.Exists(path))
                 {
-                    string path = System.IO.Path.Combine(_modFolder, "mod.log");
-                    System.IO.File.AppendAllText(path, message + "\n");
+                    if (System.IO.File.Exists(old))
+                    {
+                        System.IO.File.Delete(old);
+                    }
+                    System.IO.File.Move(path, old);
                 }
             }
             catch
             {
-                // 写不了就算了，别让日志害死模组
+                // 轮转失败不影响启动
+            }
+        }
+
+        private static readonly object _logLock = new object();
+        private static System.IO.StreamWriter _logWriter;
+
+        public static void Log(string message)
+        {
+            UnityEngine.Debug.Log("[WbMcBridge] " + message);
+            // 同时落盘：Unity 的 Player.log 在这台机器上不刷新，只能自己写。
+            // 常驻一个 StreamWriter，省掉每条日志开关一次文件的成本。
+            lock (_logLock)
+            {
+                try
+                {
+                    if (_logWriter == null)
+                    {
+                        string dir = string.IsNullOrEmpty(_modFolder) ? "." : _modFolder;
+                        _logWriter = new System.IO.StreamWriter(
+                            System.IO.Path.Combine(dir, "mod.log"), true, new System.Text.UTF8Encoding(false))
+                        {
+                            AutoFlush = true,
+                        };
+                    }
+                    _logWriter.WriteLine(message);
+                }
+                catch
+                {
+                    // 写不了就算了，别让日志害死模组
+                    try
+                    {
+                        if (_logWriter != null)
+                        {
+                            _logWriter.Dispose();
+                        }
+                    }
+                    catch
+                    {
+                    }
+                    _logWriter = null;
+                }
             }
         }
     }
