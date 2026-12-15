@@ -378,10 +378,10 @@ namespace WbMcBridge.Be
         /// <summary>
         /// 下发的实体标识表，**直接等于客户端自带的原版实体定义集合**。
         ///
-        /// 内容必须与客户端认的 identifier 完全一致，共 125 条。
-        /// 以前是手挑的，里面混进了 <c>minecraft:evoker</c>（真实 id 是
-        /// <c>evocation_illager</c>）和 <c>minecraft:item</c>，客户端碰到不认识的 id
-        /// 会整包解析失败——表现就是"不崩但报错断开"。别再手写这张表。
+        /// 内容必须与客户端认的 identifier 完全一致，共 125 条，表跟着原版资源包的实体定义走。
+        /// 手挑容易混进不存在的 id（例如 <c>minecraft:evoker</c> 的真实 id 是
+        /// <c>evocation_illager</c>，以及 <c>minecraft:item</c>），客户端碰到不认识的 id
+        /// 会整包解析失败，表现为不崩但报错断开。
         /// </summary>
         public static readonly string[] DefaultActorIds = new string[]
         {
@@ -492,10 +492,10 @@ namespace WbMcBridge.Be
         /// `abilitiesSet` = 这一层"支持哪些能力"（有没有这个开关），
         /// `abilityValues` = 每个能力"当前开还是关"。
         ///
-        /// 之前我把同一个掩码同时写进两个字段，于是发 `flying=false` 时把 Flying 位从**两个**位集里都删了。
-        /// 客户端看到的是"这个层里根本没有 flying 这个能力"，于是**不会去把飞行改回 false**，
-        /// 自己还停在飞行态 —— 表现就是解除飞行后一直无重力、慢慢往上飘。
-        /// 现在 Flying 始终留在 abilitiesSet 里，只在 abilityValues 里跟着状态开关。
+        /// 两个位集不能用同一个掩码：发 `flying=false` 时如果把 Flying 位从 abilitiesSet 里也删掉，
+        /// 客户端会认为这一层根本没有 flying 能力，于是**不会把飞行改回 false**，自己停在飞行态，
+        /// 表现就是解除飞行后一直无重力、慢慢往上飘。
+        /// 所以 Flying 始终留在 abilitiesSet 里，只在 abilityValues 里跟着状态开关。
         ///
         /// AbilityLayer 的线格式是固定小端：u16 层类型、u32 能力集、u32 值集、
         /// flySpeed、**verticalFlySpeed**、walkSpeed。少写 verticalFlySpeed 会让客户端

@@ -867,7 +867,7 @@ public static class McChunkBody
                   Math.Max(1, WaterSpreadBlocks / Math.Max(1, blocksPerTile)));
 
         // 铺也铺不进去的（地面高过水面）按“碰到方块”处理：那是岸，不留水。
-        // 以前这里会把水面抬到地表 +1，结果岸边挂出一排悬空的水格子。
+        // 把水面抬到地表 +1 会在岸边挂出一排悬空的水格子。
         for (int i = 0; i < n; i++)
         {
             if (water[i] && top[i] <= surf[i])
@@ -1429,7 +1429,7 @@ public static class McChunkBody
                 else
                 {
                     // 只有“水面露头”的过渡带才换成沙滩；**岩浆必须保持岩浆**，
-                    // 之前把 Lava 也一并换成 Sand，导致喷出来的熔岩在世界里全是沙子。
+                    // 把 Lava 也换成 Sand 会让喷出来的熔岩变成沙子。
                     if (surfaceBlock == Blocks.Water)
                     {
                         surfaceBlock = Blocks.Sand;

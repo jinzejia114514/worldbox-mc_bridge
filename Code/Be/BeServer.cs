@@ -118,8 +118,7 @@ namespace WbMcBridge.Be
                 return false;
             }
             _listener = l;
-            // 开局前把关键包体的真实长度打出来：以前靠"日志里的 body=..B"反推源码版本，
-            // 被旧 DLL 骗过一次，这里直接把运行中的长度写出来。
+            // 开局前把关键包体的实际长度写进日志，方便核对运行中的包体版本。
             BeLog.Info("[be] 包体长度 rpi=" + BePackets.ResourcePacksInfoPacket().Length
                 + " stack=" + BePackets.ResourcePackStackPacket(AdvertisedProtocol).Length
                 + " actors=" + BePackets.AvailableActorIdentifiersPacket().Length
@@ -426,8 +425,7 @@ namespace WbMcBridge.Be
                         //   interact_rotation vec2f, tick varint64, delta vec3f, …
                         //
                         // 位编号就是 flag 在数组里的下标：start_flying = 42、stop_flying = 43。
-                        // 以前按"9 字节定长"读，读到的是 LEB128 的分组字节，等于全是垃圾，
-                        // 后面所有字段也跟着错位——这就是"永远收不到起降位"的原因。
+                        // 它是变长编码，按定长字节读会把分组字节当成位集，后面的字段也跟着错位。
                         float pitch = body.F32();
                         float yaw = body.F32();
                         float x = body.F32();
@@ -585,9 +583,8 @@ namespace WbMcBridge.Be
         /// <summary>
         /// 授予的视距下限/上限。上限就是我们推的区块半径。
         ///
-        /// **这里必须和实际推的窗口一致。** 之前上限被夹在 4，但窗口仍按 4+1 圈推，
-        /// 结果客户端渲染距离只有 4 个区块（64 方块），我们多推的那一圈以及更远的区块
-        /// 在客户端是"加载了但不在渲染距离内"：能碰撞、看不见 —— 就是"周围都看不见"的来源。
+        /// **这里必须和实际推的窗口一致。** 窗口就是授予半径，`(2r+1)^2` 个区块，不再多推邻圈。
+        /// 超出渲染距离的区块在客户端是"加载了但看不见"：能碰撞、不显示。
         /// 基岩版一格 WorldBox = 4 方块，8 个区块 = 128 方块已经能看很远，再大只是拖慢首屏。
         /// </summary>
         public const int MinGrantedRadius = 2;
@@ -637,9 +634,9 @@ namespace WbMcBridge.Be
             // "should NOT use legacy read/write anymore"），我们手写的 varuint 计数会被拒，
             // 直接不发。它只是同步游戏规则，缺了不影响进服和铺地形。
             //
-            // AvailableActorIdentifiers 现在是真表：根 compound 里带 idlist，
-            // 每个元素有 id / is_spawnable / is_summonable / runtime_identifier。
-            // 以前发空 compound 会踩客户端的 assert（"Tag missing idlist"）。
+            // AvailableActorIdentifiers 的根 compound 里带 idlist，
+            // 每个元素有 id / is_spawnable / is_summonable / runtime_identifier；
+            // 空 compound 会踩客户端的 assert（"Tag missing idlist"）。
             Send(s, BePackets.AvailableActorIdentifiersPacket());
             // 结构已按 Cloudburst v844 逐字段核对：数量 → [字符串下标 + 定义(short LE id)
             // + 5 float + 颜色 + rain + tags? + chunkGen?] → 字符串表
@@ -780,9 +777,8 @@ namespace WbMcBridge.Be
         /// <summary>
         /// 把 WorldBox 的地形改动以"方块补丁"的形式推下去。
         ///
-        /// 之前每次改动都发整列 LevelChunk，客户端会把整列 24 个子区块的网格全部丢掉重建，
-        /// 看起来就是一改地形就闪。这里只发变化的方块（UpdateBlock），
-        /// 客户端只重建真正变化的子区块，视觉上就没有整列闪一下的现象。
+        /// 只发变化的方块（UpdateBlock），客户端只重建真正变化的子区块。
+        /// 整列 LevelChunk 会让客户端把 24 个子区块的网格全部丢掉重建，改地形时会闪一下。
         ///
         /// 区块没发过、改动数量超过预算、地图尺寸变化时都直接跳过，
         /// 把哈希留旧，交给 RebuildQueue 走整列重发——行为和现在一致，不会漏内容。

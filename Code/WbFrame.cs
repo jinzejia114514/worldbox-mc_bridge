@@ -110,7 +110,7 @@ public class WbKingdom
 /// <item><see cref="Build"/> 管地形：靠 <see cref="DirtyTiles"/> 收集的脏格子做增量更新，
 /// 另外每 5 秒做一次全图核对（顺便把漏掉的改动补上），避免静默失效。</item>
 /// <item><see cref="TickActors"/> 管单位和事件：自己卡 20 Hz，**完全不看脏格子**。
-/// 单位走路不写 tile、不会把格子标脏，早先把两者放在一起，地形一安静单位就停在原地。</item>
+/// 单位走路不写 tile、不会把格子标脏，所以由它单独采集。</item>
 /// </list>
 /// 两边都往同一份进程级发布槽里写，由 <see cref="WbFrame"/> 一次性交出去。
 /// </summary>
@@ -414,8 +414,7 @@ public static class WbSnapshot
         frame.biomes.AddRange(_biomeList);
 
         // 单位/国家/事件：地形这边完全不碰，只把 <see cref="TickActors"/> 已经发布的那一份挂上去。
-        // 采集节拍在那边管，这里不判断 WantActors、也不卡时间 —— 早先把采集写在这个分支里，
-        // 结果单位走路不写 tile、不产生脏格子，地形一安静单位就整个停住了。
+        // 采集节拍在那边管，这里不判断 WantActors、也不卡时间。
         frame.actors = _lastActors;
         frame.kingdoms = _lastKingdoms;
         frame.events = _lastEvents;
@@ -441,8 +440,7 @@ public static class WbSnapshot
     /// 只按 id 子串判断的话，一株小草会被当成整棵树。
     ///
     /// 道路不在这里：它是地形叠加层，地表方块由 <see cref="Material"/> 铺成 `dirt_path`。
-    /// 早先给道路发过地物编号，结果它跟房子抢同一层格子 —— 一格 4×4 的贴片压下来，
-    /// 房子算不出空地，整栋不砌，看着就像「路把房子顶没了」。
+    /// 地物编号与建筑共用同一层格子，道路再占就会和房子抢位置。
     /// </summary>
     public static byte PropCode(WorldTile t)
     {

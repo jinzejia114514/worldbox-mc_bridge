@@ -24,7 +24,7 @@ internal sealed class PropWriter
     /// <summary>
     /// 这一列能不能被当前地物改写：自己的那一格、空地、植被都能；别的建筑（房子 / 道路 /
     /// 耕地 / 井）不能，**哪怕是同一种建筑**（两栋一样的房子挨着也不能互相吃）。
-    /// 树冠以前会直接盖穿隔壁房子的墙，就是靠这一层挡住的。
+    /// 树冠靠这一层检查避免盖穿隔壁房子的墙。
     /// </summary>
     private bool AllowedAt(int wx, int wz)
     {
@@ -61,7 +61,7 @@ internal sealed class PropWriter
     ///
     /// 树叶必须走这个口：原版 `FoliagePlacer.tryPlaceLeaf` 只在
     /// `validTreePos`（空气或可替换方块）上放叶子，所以树冠永远不会吃掉树干；
-    /// 我们之前无条件覆盖，树叶就把树干抹掉了。
+    /// 无条件覆盖会让树叶把树干抹掉。
     /// </summary>
     public void AddIfAir(int wx, int y, int wz, int block)
     {

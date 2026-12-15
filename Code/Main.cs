@@ -152,8 +152,7 @@ namespace WbMcBridge
                 McPlayerActor.Tick();
 
                 // 单位这一条线自己卡 20 Hz 节拍，和地形有没有变化无关。
-                // 必须放在 Build() 外面：单位走路不写 tile，不会产生脏格子，
-                // 早先把它塞在发布地形帧的分支里，地形一安静单位就整个停住。
+                // 单位走路不写 tile、不会产生脏格子，所以独立于 Build() 单独采集。
                 WbSnapshot.TickActors();
 
                 WbFrame frame = WbSnapshot.Build();

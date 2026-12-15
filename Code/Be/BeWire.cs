@@ -473,7 +473,7 @@ namespace WbMcBridge.Be
         /// 依据：Cloudburst <c>BaseBedrockCodecHelper.readBlockPosition</c> 是
         /// <c>readInt / readUnsignedInt / readInt</c>，写端 <c>writeBlockPosition</c>
         /// 是 <c>writeInt / writeUnsignedInt / writeInt</c>。
-        /// 以前这里把 Y 也当 zigzag 读，负 Y 会解成 0x80000000 附近的值。
+        /// Y 若按 zigzag 读，负 Y 会解成 0x80000000 附近的值。
         /// </summary>
         public void BlockPos(out int x, out int y, out int z)
         {

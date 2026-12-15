@@ -1153,8 +1153,8 @@ public sealed class McServer
     /// 一个区块的**渲染依赖**哈希：覆盖本区块外扩 HashPad 格的范围，
     /// 同时包含 tile 类型、类型段位、以及平滑后的地表高度 yGrid。
     ///
-    /// 之前只哈希本区块自己的格子，导致边界格变化时隔壁区块虽然渲染会变、哈希却不变，
-    /// 于是永远不重发，留下一条陈旧接缝。
+    /// 边界格变化时隔壁区块的渲染也会变，所以哈希范围必须外扩 HashPad 格并包含 yGrid，
+    /// 否则那边哈希不变就不会重发，留下一条陈旧接缝。
     /// </summary>
     private static long ChunkHash(int cx, int cz, Session sess)
     {

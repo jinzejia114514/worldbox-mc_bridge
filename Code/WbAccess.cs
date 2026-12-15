@@ -16,12 +16,11 @@ namespace WbMcBridge
     }
 
     /// <summary>
-    /// 少数几个成员在原版程序集里是 internal，必须走反射。
+    /// 少数几个运行时成员不是 public，统一走反射 + 静态缓存。
     ///
-    /// 以前编译时引用的是 NML 的 publicized 程序集，直接写 `actor.data` 也能编过；
-    /// 但只要运行时的 `Assembly-CSharp` 不是 publicized 版本，
-    /// JIT 就会抛 FieldAccessException（`Field 'Actor:data' is inaccessible`）。
-    /// 所以这里统一成反射 + 静态缓存，两条路都能跑。
+    /// 编译时虽然引用 NML 的 publicized 程序集，但运行时的 `Assembly-CSharp` 未必是
+    /// publicized 版本，直接访问会抛 FieldAccessException（`Field 'Actor:data' is inaccessible`）。
+    /// 反射对 publicized 与非 publicized 两种环境都有效。
     /// </summary>
     internal static class WbAccess
     {
