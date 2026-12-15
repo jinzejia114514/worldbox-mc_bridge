@@ -67,24 +67,73 @@ namespace WbMcBridge
                 Log("[main] cannot resolve mod folder, using cwd: " + e.Message);
             }
 
-            DirtyTiles.Install();
+            try
+            {
+                DirtyTiles.Install();
 
-            // 临时手段：把 WorldBox 的单位速度压下来（一格 = MC 四格，原速在 MC 里就是闪现）。
-            // 删 WbSpeedCap.cs 和这一行就完全恢复，别的地方没有依赖。
-            WbSpeedCap.Install();
+                // 临时手段：把 WorldBox 的单位速度压下来（一格 = MC 四格，原速在 MC 里就是闪现）。
+                // 只在有 Java 客户端在线时生效，没人连的时候单位保持原速。
+                WbSpeedCap.Install();
 
-            // Java 版：进程内 1.21.1 服务端，TCP 25565
-            _mc = new McServer(_modFolder);
-            bool ok = _mc.Start();
-            Log(ok ? "[main] Minecraft server ready on 25565" : "[main] MC server failed to start");
+                // Java 版：进程内 1.21.1 服务端，TCP 25565
+                _mc = new McServer(_modFolder);
+                bool ok = _mc.Start();
+                Log(ok ? "[main] Minecraft server ready on 25565" : "[main] MC server failed to start");
 
-            // 基岩版：完全独立的另一套，UDP 19132 + 自己的线程和会话表。
-            // 现在只到 RakNet 握手（阶段 1），客户端能发现服务器但还进不来。
-            BeLog.Sink = Log;
-            bool beOk = BeServer.Start(BeServer.DefaultPort, null);
-            Log(beOk
-                ? "[main] bedrock raknet ready on " + BeServer.Port
-                : "[main] bedrock raknet failed to start");
+                // 基岩版：UDP 19132，独立线程与会话表。
+                BeLog.Sink = Log;
+                bool beOk = BeServer.Start(BeServer.DefaultPort, null);
+                Log(beOk
+                    ? "[main] bedrock server ready on " + BeServer.Port
+                    : "[main] bedrock server failed to start");
+            }
+            catch (Exception e)
+            {
+                Log("[main] startup failed, rolling back: " + e);
+                Rollback();
+            }
+        }
+
+        /// <summary>启动中途失败：停掉已经起来的服务、撤掉已经装上的补丁，别留半截状态。</summary>
+        private static void Rollback()
+        {
+            try
+            {
+                BeServer.Stop();
+            }
+            catch (Exception e)
+            {
+                Log("[main] rollback bedrock: " + e.Message);
+            }
+            try
+            {
+                if (_mc != null)
+                {
+                    _mc.Stop();
+                }
+            }
+            catch (Exception e)
+            {
+                Log("[main] rollback java server: " + e.Message);
+            }
+            try
+            {
+                WbSpeedCap.Uninstall();
+            }
+            catch (Exception e)
+            {
+                Log("[main] rollback speed cap: " + e.Message);
+            }
+            try
+            {
+                DirtyTiles.Uninstall();
+            }
+            catch (Exception e)
+            {
+                Log("[main] rollback dirty hook: " + e.Message);
+            }
+            _mc = null;
+            _latest = null;
         }
 
         private void Update()

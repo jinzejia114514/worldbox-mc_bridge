@@ -16,6 +16,8 @@ namespace WbMcBridge
     /// </summary>
     public static class DirtyTiles
     {
+        private const string HarmonyId = "yg.worldbox.mcbridge.dirty";
+
         /// <summary>脏格子太多就直接标记“全脏”，走整图重扫</summary>
         private const int Cap = 200000;
 
@@ -37,7 +39,7 @@ namespace WbMcBridge
                     return false;
                 }
                 MethodInfo postfix = AccessTools.Method(typeof(DirtyTiles), "Postfix", new[] { typeof(WorldTile) });
-                var harmony = new Harmony("yg.worldbox.mcbridge.dirty");
+                var harmony = new Harmony(HarmonyId);
                 harmony.Patch(target, postfix: new HarmonyMethod(postfix));
                 Ready = true;
                 Main.Log("[dirty] hooked MapBox.setTileDirty -> incremental terrain updates");
@@ -48,6 +50,19 @@ namespace WbMcBridge
                 Main.Log("[dirty] hook failed, falling back to full rescan: " + e);
                 return false;
             }
+        }
+
+        public static void Uninstall()
+        {
+            try
+            {
+                new Harmony(HarmonyId).UnpatchSelf();
+            }
+            catch
+            {
+                // 卸载失败不影响主流程
+            }
+            Ready = false;
         }
 
         /// <summary>Harmony postfix：原方法签名 setTileDirty(WorldTile pTile)</summary>

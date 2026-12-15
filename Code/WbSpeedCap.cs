@@ -34,6 +34,8 @@ namespace WbMcBridge
         /// </summary>
         public const float MaxTilesPerSecond = 1.5f;
 
+        private const string HarmonyId = "yg.worldbox.mcbridge.speedcap";
+
         /// <summary>只在有 Java 客户端在线时生效，没人连的时候 WorldBox 单位保持原速。</summary>
         public static volatile bool Enabled;
 
@@ -52,7 +54,7 @@ namespace WbMcBridge
                 }
                 MethodInfo postfix = AccessTools.Method(typeof(WbSpeedCap), "Postfix",
                     new[] { typeof(float).MakeByRefType(), typeof(float) });
-                var harmony = new Harmony("yg.worldbox.mcbridge.speedcap");
+                var harmony = new Harmony(HarmonyId);
                 harmony.Patch(target, postfix: new HarmonyMethod(postfix));
                 Ready = true;
                 Main.Log("[speed] unit speed cap hook installed (" + MaxTilesPerSecond + " tiles/s while a client is online)");
@@ -63,6 +65,20 @@ namespace WbMcBridge
                 Main.Log("[speed] hook failed, speed cap off: " + e);
                 return false;
             }
+        }
+
+        public static void Uninstall()
+        {
+            try
+            {
+                new Harmony(HarmonyId).UnpatchSelf();
+            }
+            catch
+            {
+                // 卸载失败不影响主流程
+            }
+            Ready = false;
+            Enabled = false;
         }
 
         /// <summary>
