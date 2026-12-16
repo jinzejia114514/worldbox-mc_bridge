@@ -655,7 +655,7 @@ namespace WbMcBridge.Rpg
                     {
                         RpgQuestProgress q = lease.Quests[i];
                         if (q != null && RpgTownRules.IsOpenState(q.State) &&
-                            RpgTownRules.FailQuest(q, "city_lost", out _))
+                            RpgTownRules.ExpireQuest(q, "city_lost", out _))
                             dirty = true;
                     }
                 }
@@ -681,7 +681,7 @@ namespace WbMcBridge.Rpg
                     if (!hasTower)
                     {
                         if (towerConfirmedMissing &&
-                            RpgTownRules.FailQuest(q, "destination_lost", out _)) dirty = true;
+                            RpgTownRules.ExpireQuest(q, "destination_lost", out _)) dirty = true;
                     }
                     else if (PlayerNearTileLocked(lease, towerX, towerY,
                         RpgTownRules.WatchTowerArrivalRadiusBlocks))
