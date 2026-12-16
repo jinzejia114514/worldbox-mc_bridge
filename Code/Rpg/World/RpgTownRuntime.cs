@@ -504,19 +504,29 @@ namespace WbMcBridge.Rpg
             bool dirty = false;
             if (!cityOk)
             {
-                for (int i = 0; i < lease.Quests.Count; i++)
+                // city_not_found/city_dead 才代表可确认的城镇消失；world_loading、world_unavailable、
+                // world_adapter_error、city_empty 等都可能是瞬时装载/适配状态，不能永久判任务失败。
+                bool confirmedLost = string.Equals(cityError, "city_not_found", StringComparison.Ordinal) ||
+                    string.Equals(cityError, "city_dead", StringComparison.Ordinal);
+                if (confirmedLost)
                 {
-                    RpgQuestProgress q = lease.Quests[i];
-                    if (q != null && RpgTownRules.IsOpenState(q.State) &&
-                        RpgTownRules.FailQuest(q, "city_lost", out _))
-                        dirty = true;
+                    for (int i = 0; i < lease.Quests.Count; i++)
+                    {
+                        RpgQuestProgress q = lease.Quests[i];
+                        if (q != null && RpgTownRules.IsOpenState(q.State) &&
+                            RpgTownRules.FailQuest(q, "city_lost", out _))
+                            dirty = true;
+                    }
                 }
                 return dirty;
             }
 
             int herbCount = lease.Inventory != null ? lease.Inventory.Count(RpgTownRules.ItemHerb) : 0;
             int towerX, towerY;
-            bool hasTower = RpgTownWorld.TryFindWatchTower(city, out towerX, out towerY, out _);
+            string towerError;
+            bool hasTower = RpgTownWorld.TryFindWatchTower(city, out towerX, out towerY, out towerError);
+            bool towerConfirmedMissing = string.Equals(towerError, "watch_tower_not_found",
+                StringComparison.Ordinal);
             for (int i = 0; i < lease.Quests.Count; i++)
             {
                 RpgQuestProgress q = lease.Quests[i];
@@ -529,7 +539,8 @@ namespace WbMcBridge.Rpg
                 {
                     if (!hasTower)
                     {
-                        if (RpgTownRules.FailQuest(q, "destination_lost", out _)) dirty = true;
+                        if (towerConfirmedMissing &&
+                            RpgTownRules.FailQuest(q, "destination_lost", out _)) dirty = true;
                     }
                     else if (PlayerNearTileLocked(lease, towerX, towerY, WatchTowerArrivalBlocks))
                     {
@@ -548,7 +559,7 @@ namespace WbMcBridge.Rpg
             if (templateId == RpgTownRules.QuestBanditPatrol)
             {
                 int ax, ay;
-                if (!TryGetCityAnchor(city, out ax, out ay))
+                if (!RpgTownWorld.TryGetCityTile(city, out ax, out ay))
                 {
                     error = "city_anchor_missing";
                     return false;
@@ -1201,7 +1212,8 @@ namespace WbMcBridge.Rpg
             string error;
             if (!TryResolveCityLocked(lease, out city, out error)) return;
             int ax, ay;
-            if (!TryGetCityAnchor(city, out ax, out ay)) return;
+            // 巡路区域始终跟随真实城镇锚格，不随可配置营地坐标移动。
+            if (!RpgTownWorld.TryGetCityTile(city, out ax, out ay)) return;
             float dx = targetX - (ax + 0.5f);
             float dy = targetY - (ay + 0.5f);
             bool inRegion = dx * dx + dy * dy <= QuestBanditRadiusTiles * QuestBanditRadiusTiles;
