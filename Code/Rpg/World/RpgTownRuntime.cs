@@ -113,6 +113,13 @@ namespace WbMcBridge.Rpg
                     valid = false;
                     return;
                 }
+                if (string.Equals(q.Key, RpgTownRules.QuestHerbSupply, StringComparison.Ordinal) &&
+                    !string.IsNullOrEmpty(q.TurnInItemKey) &&
+                    !string.Equals(q.TurnInItemKey, RpgTownRules.ItemHerb, StringComparison.Ordinal))
+                {
+                    valid = false;
+                    return;
+                }
             }
         }
 
@@ -418,24 +425,98 @@ namespace WbMcBridge.Rpg
         {
             if (_options != null && _options.WorkbenchX >= 0 && _options.WorkbenchY >= 0)
             {
-                tx = _options.WorkbenchX;
-                ty = _options.WorkbenchY;
-                return true;
+                Building building;
+                string assetId, error;
+                // 配置工作台锚点必须落在当前可用建筑的真实占地上；被毁或填错时退回城镇锚格。
+                if (RpgTownWorld.TryGetResourceBuildingAt(_options.WorkbenchX, _options.WorkbenchY,
+                        out building, out assetId, out error))
+                {
+                    tx = _options.WorkbenchX;
+                    ty = _options.WorkbenchY;
+                    return true;
+                }
             }
-            return TryGetCityAnchor(city, out tx, out ty);
+            return RpgTownWorld.TryGetCityTile(city, out tx, out ty);
+        }
+
+        private static string RoleKey(string role)
+        {
+            return _epoch + "|" + (_options != null ? _options.CityId : 0L) + "|" + role;
+        }
+
+        private static Actor ResolveGiverLocked(City city)
+        {
+            string key = RoleKey("giver");
+            long boundId;
+            Actor actor = null;
+            if (TownRoleBindings.TryGetValue(key, out boundId))
+            {
+                actor = MapBox.instance.units.get(boundId);
+                if (actor == null || !RpgTownWorld.IsAliveGiver(actor, city, RpgTownRules.QuestBanditPatrol))
+                    actor = null;
+            }
+            if (actor == null)
+            {
+                string error;
+                if (RpgTownWorld.FindGiver(city, RpgTownRules.QuestBanditPatrol, out actor, out error) &&
+                    actor != null)
+                    TownRoleBindings[key] = ActorIdOf(actor);
+                else
+                {
+                    TownRoleBindings.Remove(key);
+                    actor = null;
+                }
+            }
+            return actor;
+        }
+
+        private static Actor ResolveMerchantLocked(City city, Actor giver)
+        {
+            string key = RoleKey("merchant");
+            long boundId;
+            Actor actor = null;
+            if (TownRoleBindings.TryGetValue(key, out boundId))
+            {
+                actor = MapBox.instance.units.get(boundId);
+                if (actor == null || ReferenceEquals(actor, giver) || !RpgTownWorld.IsAliveMerchant(actor, city))
+                    actor = null;
+            }
+            if (actor == null)
+            {
+                string error;
+                if (RpgTownWorld.FindMerchant(city, giver, out actor, out error) && actor != null)
+                    TownRoleBindings[key] = ActorIdOf(actor);
+                else
+                {
+                    TownRoleBindings.Remove(key);
+                    actor = null;
+                }
+            }
+            return actor;
         }
 
         private static bool TryResolveRoles(City city, out Actor giver, out Actor merchant)
         {
-            giver = null;
-            merchant = null;
-            string error;
-            if (!RpgTownWorld.FindGiver(city, RpgTownRules.QuestBanditPatrol, out giver, out error) ||
-                giver == null)
-                return false;
-            if (!RpgTownWorld.FindMerchant(city, giver, out merchant, out error))
-                merchant = null;
-            return true;
+            giver = ResolveGiverLocked(city);
+            merchant = ResolveMerchantLocked(city, giver);
+            return giver != null;
+        }
+
+        private static bool TryGetCityGiverSpecies(City city, string templateId, out string species)
+        {
+            species = null;
+            if (city == null || city.units == null || string.IsNullOrEmpty(templateId)) return false;
+            int budget = Math.Min(city.units.Count, RpgTownWorld.ResidentCandidateBudget);
+            for (int i = 0; i < budget; i++)
+            {
+                Actor a = city.units[i];
+                if (a == null || !a.isAlive() || a.asset == null || string.IsNullOrEmpty(a.asset.id)) continue;
+                if (!RpgTownRules.IsTownSpecies(a.asset.id) ||
+                    !RpgTownRules.IsGiverSpeciesAllowed(templateId, a.asset.id)) continue;
+                species = a.asset.id;
+                return true;
+            }
+            return false;
         }
 
         private static long ActorIdOf(Actor actor)
@@ -1034,14 +1115,17 @@ namespace WbMcBridge.Rpg
         private static List<RpgTownMessage> AcceptQuestLocked(RpgLease lease, City city, Actor giver, string templateId)
         {
             string error;
-            if (!CheckQuestTargetReadyLocked(lease, city, templateId, out error))
+            bool targetReady = CheckQuestTargetReadyLocked(lease, city, templateId, out error);
+            if (!targetReady)
                 return TownFail("暂不可接： " + error);
             RpgQuestProgress accepted;
             string giverSpecies = giver != null && giver.asset != null ? giver.asset.id : null;
-            if (string.IsNullOrEmpty(giverSpecies))
-                giverSpecies = RpgTownRules.TownSpecies.Count > 0 ? RpgTownRules.TownSpecies[0] : "human";
+            if (string.IsNullOrEmpty(giverSpecies) &&
+                !TryGetCityGiverSpecies(city, templateId, out giverSpecies))
+                return TownFail("城镇里没有真实存在的、能发布该委托的居民物种。");
             if (!RpgTownRules.TryAccept(lease.Quests, templateId, _options.CityId.ToString(),
-                giverSpecies, true, true, null, out accepted, out error) || accepted == null)
+                giverSpecies, city != null && city.isAlive(), targetReady, null, out accepted, out error) ||
+                accepted == null)
                 return TownFail("无法接取委托：" + error);
             lease.Quests.Add(accepted);
             lease.Dirty = true;
