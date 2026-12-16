@@ -263,6 +263,11 @@ namespace WbMcBridge.Rpg
                     {
                         error = "当前不是死亡状态";
                     }
+                    else if (request.Lease.TownBusy)
+                    {
+                        // 候选写盘/死亡收尾尚未完成：先结算候选、归还光标并排后续保存，再允许复活。
+                        error = "上一笔城镇结算正在保存，请稍候再重生";
+                    }
                     else
                     {
                         ok = SpawnAvatarLocked(request.Lease, request.TileX, request.TileY, false, out error);
