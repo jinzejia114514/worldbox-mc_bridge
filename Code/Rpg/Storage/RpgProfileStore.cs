@@ -22,6 +22,9 @@ namespace WbMcBridge.Rpg
         public long CityId { get; set; }
         public int CampX { get; set; } = -1;
         public int CampY { get; set; } = -1;
+        public int WorkbenchX { get; set; } = -1;
+        public int WorkbenchY { get; set; } = -1;
+        public List<RpgResourceNodeOption> ResourceNodes { get; set; }
 
         internal static RpgOptions Read(string modFolder)
         {
@@ -46,6 +49,24 @@ namespace WbMcBridge.Rpg
             }
             if ((options.CampX == -1) != (options.CampY == -1) || options.CampX < -1 || options.CampY < -1 || options.CityId < 0)
                 throw new InvalidDataException("Invalid RPG camp coordinates or city ID.");
+            if ((options.WorkbenchX == -1) != (options.WorkbenchY == -1) ||
+                options.WorkbenchX < -1 || options.WorkbenchY < -1)
+                throw new InvalidDataException("Invalid RPG workbench coordinates.");
+            if (options.ResourceNodes != null)
+            {
+                int count = 0;
+                var ids = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = 0; i < options.ResourceNodes.Count; i++)
+                {
+                    RpgResourceNodeOption node = options.ResourceNodes[i];
+                    if (node == null || string.IsNullOrWhiteSpace(node.NodeId) ||
+                        string.IsNullOrWhiteSpace(node.AssetId) || string.IsNullOrWhiteSpace(node.ItemKey) ||
+                        node.TileX < 0 || node.TileY < 0 || node.Count <= 0 || node.Count > 64 ||
+                        !ids.Add(node.NodeId) || !RpgTownRules.TryGetItem(node.ItemKey, out _))
+                        throw new InvalidDataException("Invalid RPG resource node definition.");
+                    if (++count > 64) throw new InvalidDataException("Too many RPG resource nodes.");
+                }
+            }
             return options;
         }
 
@@ -55,6 +76,16 @@ namespace WbMcBridge.Rpg
                 throw new InvalidDataException("Invalid RPG save directory.");
             return Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         }
+    }
+
+    internal sealed class RpgResourceNodeOption
+    {
+        public string NodeId { get; set; }
+        public int TileX { get; set; }
+        public int TileY { get; set; }
+        public string AssetId { get; set; }
+        public string ItemKey { get; set; }
+        public int Count { get; set; } = 1;
     }
 
     /// <summary>
@@ -75,6 +106,7 @@ namespace WbMcBridge.Rpg
         public RpgStack Cursor { get; set; }
         public List<RpgStack> PendingRewards { get; set; }
         public int SelectedHotbar { get; set; }
+        public List<RpgQuestProgress> Quests { get; set; }
 
         internal static RpgProfile New() { return new RpgProfile { SchemaVersion = CurrentSchema }; }
 

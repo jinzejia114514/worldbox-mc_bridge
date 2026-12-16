@@ -44,6 +44,7 @@ namespace WbMcBridge.Rpg
                 }
             }
             if (SelectedHotbar < 0 || SelectedHotbar > 8) valid = false;
+            RpgRuntime.ValidateTownProfile(Quests, ref valid);
         }
     }
 
@@ -159,7 +160,7 @@ namespace WbMcBridge.Rpg
             lock (Gate)
             {
                 if (!IsCurrentLeaseLocked(lease) || !lease.Started || lease.Inventory == null ||
-                    lease.LifeState != RpgLifeState.Alive)
+                    lease.LifeState != RpgLifeState.Alive || lease.TownBusy || lease.TownBlocked)
                     return false;
                 if (click.ContainerId != 0 || click.StateId != lease.InventoryStateId)
                     return false;
@@ -188,7 +189,8 @@ namespace WbMcBridge.Rpg
         {
             lock (Gate)
             {
-                if (!IsCurrentLeaseLocked(lease) || lease.Inventory == null) return false;
+                if (!IsCurrentLeaseLocked(lease) || lease.Inventory == null || lease.TownBusy || lease.TownBlocked)
+                    return false;
                 bool changed = ReturnCursorToInventoryOrPendingLocked(lease);
                 return changed;
             }
@@ -244,7 +246,8 @@ namespace WbMcBridge.Rpg
             if (hand != 0) return;       // P2 只接主手；副手 45 不参与玩法
             lock (Gate)
             {
-                if (!IsCurrentLeaseLocked(lease) || !lease.Started || lease.LifeState != RpgLifeState.Alive)
+                if (!IsCurrentLeaseLocked(lease) || !lease.Started || lease.LifeState != RpgLifeState.Alive ||
+                    lease.TownBusy || lease.TownBlocked)
                     return;
                 if (lease.PendingUseItemIntents < 4) lease.PendingUseItemIntents++;
             }

@@ -58,6 +58,15 @@ namespace WbMcBridge.Rpg
         internal long LastItemUseMs;
         internal int PendingUseItemIntents;
         internal RpgPlayerView VisibilityView;
+
+        // P3 城镇菜单令牌、任务与交易串行状态（主线程）
+        internal List<RpgQuestProgress> Quests;
+        internal readonly Dictionary<string, RpgTownToken> TownTokens = new Dictionary<string, RpgTownToken>(StringComparer.Ordinal);
+        internal long TownNextCheckMs;
+        internal long TownMenuRevision;
+        internal bool TownBusy;
+        internal bool TownBlocked;
+        internal string TownBlockedReason;
     }
 
     internal struct RpgLeaseView
@@ -496,6 +505,7 @@ namespace WbMcBridge.Rpg
                 ProcessJoinsLocked();
                 ProcessPlayRequestsLocked();
                 TickPlayLocked();
+                TickTownMainThreadLocked();
                 FlushDirtyLeasesLocked();
             }
         }
@@ -748,10 +758,22 @@ namespace WbMcBridge.Rpg
 
         private static void FlushLeaseLocked(RpgLease lease, string reason)
         {
-            if (lease == null || lease.Profile == null) return;
+            FlushLeaseWithCompletionLocked(lease, reason, null);
+        }
+
+        /// <summary>冻结并写入；completion 在写入成功/失败后回调（磁盘线程或当前冻结失败路径）。</summary>
+        private static void FlushLeaseWithCompletionLocked(RpgLease lease, string reason,
+            Action<bool, string> completion)
+        {
+            if (lease == null || lease.Profile == null)
+            {
+                if (completion != null) completion(false, "档案不存在");
+                return;
+            }
             if (lease.ProfilePath == null)
             {
                 lease.Dirty = false;
+                if (completion != null) completion(true, null);
                 return;
             }
             try
@@ -766,6 +788,7 @@ namespace WbMcBridge.Rpg
                         if (captured.SaveError == null || ok) captured.SaveError = ok ? null : error;
                     }
                     if (!ok) Main.Log("[rpg] profile save failed (" + reason + "): " + error);
+                    if (completion != null) completion(ok, error);
                 });
                 lease.Dirty = false;
             }
@@ -773,6 +796,7 @@ namespace WbMcBridge.Rpg
             {
                 lease.SaveError = e.Message;
                 Main.Log("[rpg] profile freeze failed (" + reason + "): " + e.Message);
+                if (completion != null) completion(false, e.Message);
             }
         }
 

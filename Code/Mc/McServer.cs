@@ -61,7 +61,9 @@ public sealed class McServer
 
     // ---- clientbound play 包 id（取自 ferrumc assets/data/packets.json）----
     const int PlayBlockChangedAck = 5;
+    const int PlayCommands = 17;
     const int PlayKeepAlive = 38;
+    const int PlaySystemChat = 108;
     const int PlayChunkData = 39;               // level_chunk_with_light
     const int PlayChunkBatchStart = 13;         // 无字段
     const int PlayChunkBatchFinished = 12;      // VarInt 数量
@@ -107,6 +109,7 @@ public sealed class McServer
 
     // ---- serverbound play 包 id（同一张表）----
     const int SbAcceptTeleportation = 0;
+    const int SbChatCommand = 4;
     const int SbClientCommand = 9;
     const int SbContainerClick = 14;
     const int SbContainerClose = 15;
@@ -347,6 +350,8 @@ public sealed class McServer
         public long RpgLastSentLifeId = -1L;
         public long RpgInventoryRevision = -1L;
         public int RpgInventoryStateId = -1;
+        public long LastRpgNpcInteractMs;
+        public long LastRpgNpcInteractUnit;
         public string Name = "player";
         public long EntMs;             // 上一次生物同步的时间（WbClock.Ms 毫秒）
         public long LastAttackMs;      // 上一次接受攻击请求的时间（WbClock.Ms 毫秒）
@@ -446,6 +451,8 @@ public sealed class McServer
         {
             McWire.Send(s, McWire.Frame(PlayAbilities,
                 b => WbMcBridge.Rpg.McRpgStateWire.WriteAbilities(b)));
+            McWire.Send(s, McWire.Frame(PlayCommands,
+                b => WbMcBridge.Rpg.McRpgTextWire.WriteCommands(b)));
         }
 
         var sess = new Session
@@ -878,6 +885,47 @@ public sealed class McServer
                 WbMcBridge.Rpg.RpgRuntime.RequestUseItem(sess.Lease, hand);
                 return true;
             }
+            case SbChatCommand:
+            {
+                if (sess.Lease == null) return true;
+                string chatCommand;
+                try { chatCommand = McWire.ReadString(body, 256); }
+                catch { return true; }
+                string trimmed = (chatCommand ?? string.Empty).Trim();
+                if (!trimmed.StartsWith("wbrpg", StringComparison.OrdinalIgnoreCase) &&
+                    !trimmed.StartsWith("/wbrpg", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                SendTownMessages(sess, WbMcBridge.Rpg.RpgRuntime.RequestTownCommand(sess.Lease, trimmed, 8000));
+                return true;
+            }
+            case SbUseItemOn:
+            {
+                if (sess.Lease == null) return true;
+                int hand;
+                long packedPos;
+                try
+                {
+                    hand = McWire.ReadVarInt(body);
+                    packedPos = ReadInt64(body);
+                    McWire.ReadVarInt(body); // direction
+                    if (body.Length - body.Position < 13) return true;
+                    body.Position += 12;     // cursor xyz floats
+                    body.ReadByte();         // insideBlock
+                    int sequence = McWire.ReadVarInt(body);
+                    if (sequence > 0)
+                    {
+                        McWire.Send(sess.S, McWire.Frame(PlayBlockChangedAck,
+                            b => McWire.WriteVarInt(b, sequence)));
+                    }
+                }
+                catch { return true; }
+                if (hand != 0) return true;
+                int bx, by, bz;
+                DecodeBlockPos(packedPos, out bx, out by, out bz);
+                SendTownMessages(sess, WbMcBridge.Rpg.RpgRuntime.RequestTownBlockInteract(
+                    sess.Lease, bx, by, bz, 3000));
+                return true;
+            }
             case SbClientCommand:
             {
                 if (sess.Lease == null) return true;
@@ -941,6 +989,35 @@ public sealed class McServer
                                 WbMcBridge.Main.Log("[mc] " + sess.Who + ": RPG attack rejected: " + attackError);
                             }
                         }
+                    }
+                    else if ((action == 0 || action == 2) && sess.TeleportAccepted &&
+                        sess.AwaitingTeleportId == 0)
+                    {
+                        try
+                        {
+                            int hand = McWire.ReadVarInt(body);
+                            if (action == 2)
+                            {
+                                if (body.Length - body.Position < 12) return true;
+                                body.Position += 12;     // target hit-point xyz floats
+                            }
+                            if (body.Length - body.Position < 1) return true;
+                            bool secondary = body.ReadByte() != 0;
+                            if (hand != 0 || secondary) return true;
+                            long targetUnit = sess.Entities.UnitOf(targetEntity);
+                            if (targetUnit <= 0L) return true;
+                            long nowClick = WbMcBridge.WbClock.Ms;
+                            // interact_at(2)+interact(0) 是同一次主手右键的成对包；短窗口内合并，
+                            // 不吞掉之后真实的新点击。
+                            if (nowClick - sess.LastRpgNpcInteractMs < 120L &&
+                                sess.LastRpgNpcInteractUnit == targetUnit)
+                                return true;
+                            sess.LastRpgNpcInteractMs = nowClick;
+                            sess.LastRpgNpcInteractUnit = targetUnit;
+                            SendTownMessages(sess,
+                                WbMcBridge.Rpg.RpgRuntime.RequestTownNpcInteract(sess.Lease, targetUnit, 3000));
+                        }
+                        catch { }
                     }
                     return true;
                 }
@@ -1595,6 +1672,41 @@ public sealed class McServer
         sess.RpgInventoryStateId = stateId;
     }
 
+    private static void SendTownMessages(Session sess, System.Collections.Generic.List<WbMcBridge.Rpg.RpgTownMessage> messages)
+    {
+        if (sess == null || sess.S == null || messages == null) return;
+        for (int i = 0; i < messages.Count; i++)
+        {
+            WbMcBridge.Rpg.RpgTownMessage message = messages[i];
+            if (message == null) continue;
+            McWire.Send(sess.S, McWire.Frame(PlaySystemChat, b =>
+                WbMcBridge.Rpg.McRpgTextWire.WriteSystemChat(b, message.Text ?? string.Empty, message.Command)));
+        }
+    }
+
+    private static long ReadInt64(Stream s)
+    {
+        long v = 0L;
+        for (int i = 0; i < 8; i++)
+        {
+            int b = s.ReadByte();
+            if (b < 0) throw new EndOfStreamException();
+            v = (v << 8) | (byte)b;
+        }
+        return v;
+    }
+
+    private static void DecodeBlockPos(long packed, out int x, out int y, out int z)
+    {
+        long xr = (packed >> 38) & 0x3FFFFFFL;
+        if ((xr & 0x2000000L) != 0L) xr -= 0x4000000L;
+        long zr = (packed >> 12) & 0x3FFFFFFL;
+        if ((zr & 0x2000000L) != 0L) zr -= 0x4000000L;
+        x = (int)xr;
+        y = (int)(packed & 0xFFFL);
+        z = (int)zr;
+    }
+
     private static void WriteRpgExperience(Stream s, int totalExperience)
     {
         int total = Math.Max(0, totalExperience);
@@ -1649,6 +1761,8 @@ public sealed class McServer
 
         McWire.Send(sess.S, McWire.Frame(PlayAbilities,
             b => WbMcBridge.Rpg.McRpgStateWire.WriteAbilities(b)));
+        McWire.Send(sess.S, McWire.Frame(PlayCommands,
+            b => WbMcBridge.Rpg.McRpgTextWire.WriteCommands(b)));
         SyncRpgStatus(sess);
         SyncRpgInventory(sess, true);
         McWire.Send(sess.S, McWire.Frame(PlayGameEvent,

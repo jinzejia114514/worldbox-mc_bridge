@@ -45,6 +45,9 @@ namespace WbMcBridge.Rpg
             internal RpgLease Attacker;
             internal long AttackerLifeId;
             internal int HpAfter;
+            internal string TargetAssetId;
+            internal float TargetX;
+            internal float TargetY;
         }
 
         private static readonly List<PlayRequest> PlayRequests = new List<PlayRequest>();
@@ -93,6 +96,7 @@ namespace WbMcBridge.Rpg
             lease.LastKilledActorId = 0L;
             lease.VisibilityView = null;
             InitializeInventoryLocked(lease);
+            InitializeTownLocked(lease);
         }
 
         internal static bool RequestStartLease(RpgLease lease, int tileX, int tileY, int timeoutMs,
@@ -440,6 +444,8 @@ namespace WbMcBridge.Rpg
                     continue;
 
                 lease.LastAttackMs = now;
+                Vector2 killedAt;
+                UnitPosition(target, out killedAt);
                 KillCandidates[targetId] = new AttackCandidate
                 {
                     WorldEpoch = _epoch,
@@ -448,7 +454,10 @@ namespace WbMcBridge.Rpg
                     Data = WbAccess.Data(target),
                     Attacker = lease,
                     AttackerLifeId = lease.LifeId,
-                    HpAfter = target.getHealth()
+                    HpAfter = target.getHealth(),
+                    TargetAssetId = target.asset != null ? target.asset.id : null,
+                    TargetX = killedAt.x,
+                    TargetY = killedAt.y
                 };
                 Main.Log("[rpg] player hit player=" + lease.PlayerKey + " target=" + targetId
                     + " damage=" + damage + " hp=" + hpBefore + "->" + target.getHealth());
@@ -486,6 +495,7 @@ namespace WbMcBridge.Rpg
                         {
                             c.Attacker.KillCount++;
                             c.Attacker.LastKilledActorId = c.TargetId;
+                            OnRpgKillCreditedLocked(c.Attacker, c.TargetAssetId, c.TargetX, c.TargetY);
                             Main.Log("[rpg] confirmed kill by player=" + c.Attacker.PlayerKey
                                 + " target=" + c.TargetId + " life=" + c.Attacker.LifeId);
                         }
@@ -634,6 +644,10 @@ namespace WbMcBridge.Rpg
             lease.HasPose = false;
             lease.AttackTargets.Clear();
             lease.VisibilityView = null;
+            lease.TownTokens.Clear();
+            lease.TownBusy = false;
+            lease.TownBlocked = false;
+            lease.TownBlockedReason = null;
         }
 
         private static void OnWorldEndLocked(string reason)
@@ -644,6 +658,7 @@ namespace WbMcBridge.Rpg
             }
             KillCandidates.Clear();
             RpgVisibility.ResetForWorldChange();
+            ResetTownRuntimeLocked();
         }
 
         private static void FailPlayRequestsLocked(string message)
