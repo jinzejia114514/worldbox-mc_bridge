@@ -178,7 +178,7 @@ namespace WbMcBridge.Rpg
                 WriteNbtInt(s, parts.Count - 1);
                 for (int i = 1; i < parts.Count; i++)
                 {
-                    WriteComponentValue(s, parts[i] ?? new RpgChatPart(string.Empty));
+                    WriteComponentListElement(s, parts[i] ?? new RpgChatPart(string.Empty));
                 }
             }
             s.WriteByte(TagEnd);
@@ -190,11 +190,11 @@ namespace WbMcBridge.Rpg
                 string.IsNullOrEmpty(part.ClickCommand) && string.IsNullOrEmpty(part.HoverText));
         }
 
-        // 作为 NBT list 元素写入时必须是 compound（列表元素类型已声明为 TAG_Compound）。
-        private static void WriteComponentValue(Stream s, RpgChatPart part)
+        // NBT 的 TAG_List 元素只写元素负载：compound 元素不重复写类型字节，
+        // 列表类型已在 TAG_List 头里声明为 TAG_Compound。
+        private static void WriteComponentListElement(Stream s, RpgChatPart part)
         {
             part = part ?? new RpgChatPart(string.Empty);
-            s.WriteByte(TagCompound);
             WritePartFields(s, part);
             s.WriteByte(TagEnd);
         }
