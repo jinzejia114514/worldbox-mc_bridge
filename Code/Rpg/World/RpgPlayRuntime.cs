@@ -591,7 +591,7 @@ namespace WbMcBridge.Rpg
             lease.HasPose = false;
             lease.VisibilityView = null;
             lease.AttackTargets.Clear();
-            ReturnCursorOnLifecycleLocked(lease);
+            if (!lease.TownBusy) ReturnCursorOnLifecycleLocked(lease);
             lease.Profile.Dead = true;
             lease.Profile.HealthRatio = 0;
             lease.Dirty = true;
@@ -608,7 +608,7 @@ namespace WbMcBridge.Rpg
         private static void OnLeaseReleaseLocked(RpgLease lease)
         {
             if (lease == null) return;
-            ReturnCursorOnLifecycleLocked(lease);
+            if (!lease.TownBusy) ReturnCursorOnLifecycleLocked(lease);
             if (lease.Started && lease.LifeState == RpgLifeState.Alive && lease.Avatar != null &&
                 Config.game_loaded && !SmoothLoader.isLoading() && MapBox.instance != null && MapBox.width > 0)
             {

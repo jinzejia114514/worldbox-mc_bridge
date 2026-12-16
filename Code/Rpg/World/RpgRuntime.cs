@@ -625,7 +625,7 @@ namespace WbMcBridge.Rpg
                 {
                     return Reject("档案路径无效：" + e.Message);
                 }
-                if (RpgSaveWorkers.IsBusy(profilePath))
+                if (RpgSaveWorkers.IsBusy(profilePath) || IsClaimPathPendingLocked(profilePath))
                     return Reject("上一会话的档案仍在保存，请稍后重连");
                 string previousError = RpgSaveWorkers.LastError(profilePath);
                 if (previousError != null)

@@ -65,6 +65,9 @@ namespace WbMcBridge.Rpg
             internal List<RpgTownMessage> SuccessMessages;
             internal RpgProfile CandidateProfile;
             internal RpgInventory CandidateInventory;
+            internal bool DeferredBySave;
+            internal string NodeCooldownKey;
+            internal long NodeCooldownUntil;
         }
 
         private sealed class TownSaveOutcome
@@ -82,6 +85,13 @@ namespace WbMcBridge.Rpg
         private static readonly List<TownSaveOutcome> TownSaveOutcomes = new List<TownSaveOutcome>();
         private static readonly Dictionary<string, long> NodeCooldowns = new Dictionary<string, long>(StringComparer.Ordinal);
         private static readonly Dictionary<string, long> TownRoleBindings = new Dictionary<string, long>(StringComparer.Ordinal);
+        private static readonly HashSet<string> PendingClaimPaths = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly HashSet<string> PendingNodeClaims = new HashSet<string>(StringComparer.Ordinal);
+
+        internal static bool IsClaimPathPendingLocked(string profilePath)
+        {
+            return !string.IsNullOrEmpty(profilePath) && PendingClaimPaths.Contains(profilePath);
+        }
 
         internal static void InitializeTownLocked(RpgLease lease)
         {
@@ -222,10 +232,12 @@ namespace WbMcBridge.Rpg
                 {
                     if (request.Kind == 0) response = HandleNpcInteractLocked(lease, request.ActorId);
                     else if (request.Kind == 1)
-                        response = HandleTownBlockInteractLocked(lease, request.BlockX, request.BlockY, request.BlockZ);
+                        response = HandleTownBlockInteractLocked(lease, request.BlockX, request.BlockY,
+                            request.BlockZ, request);
                     else if (request.Kind == 2)
                         response = HandleTownCommandLocked(lease, request.CommandText, request, out deferred);
                     else response = TownFail("未知城镇请求");
+                    if (request.DeferredBySave) deferred = true;
                 }
 
                 if (deferred)
@@ -259,23 +271,39 @@ namespace WbMcBridge.Rpg
                             actualOk = false;
                             error = "claim_candidate_missing";
                         }
-                        else if (IsCurrentLeaseLocked(lease) && !lease.Closed)
+                        else if (!CommitClaimCandidateLocked(lease, outcome))
                         {
-                            if (!CommitClaimCandidateLocked(lease, outcome))
-                            {
-                                actualOk = false;
-                                error = "claim_commit_failed";
-                            }
+                            actualOk = false;
+                            error = "claim_commit_failed";
                         }
                     }
                     lease.TownBusy = false;
                     lease.TownBlocked = !actualOk;
                     lease.TownBlockedReason = actualOk ? null : error;
                     if (actualOk) lease.SaveError = null;
+
+                    // 候选写盘期间发生的死亡/关闭/换图：先确定候选是否成功，再按确定后的状态
+                    // 做光标归位/死亡收尾，并作为后续快照落盘；不会让未确认候选落入普通保存。
+                    bool lifecycleDeferred = lease.Closed || lease.LifeState == RpgLifeState.Dead;
+                    if (lifecycleDeferred)
+                    {
+                        ReturnCursorOnLifecycleLocked(lease);
+                        lease.Dirty = true;
+                        if (!string.IsNullOrEmpty(lease.ProfilePath))
+                            FlushLeaseLocked(lease, "post-claim lifecycle");
+                    }
+                    if (!string.IsNullOrEmpty(lease.ProfilePath))
+                        PendingClaimPaths.Remove(lease.ProfilePath);
                 }
                 TownRequest request = outcome.Request;
                 if (request == null) continue;
                 TownWaiting.Remove(request);
+                if (!string.IsNullOrEmpty(request.NodeCooldownKey))
+                {
+                    PendingNodeClaims.Remove(request.NodeCooldownKey);
+                    if (actualOk && request.NodeCooldownUntil > 0L)
+                        NodeCooldowns[request.NodeCooldownKey] = request.NodeCooldownUntil;
+                }
                 if (request.Cancelled || request.Processed) continue;
                 if (actualOk)
                 {
@@ -300,6 +328,7 @@ namespace WbMcBridge.Rpg
         {
             error = null;
             lease.TownBusy = true;
+            if (!string.IsNullOrEmpty(lease.ProfilePath)) PendingClaimPaths.Add(lease.ProfilePath);
             request.SuccessMessages = successMessages;
             request.CandidateProfile = candidateProfile;
             request.CandidateInventory = candidateInventory;
@@ -312,6 +341,7 @@ namespace WbMcBridge.Rpg
             catch (Exception e)
             {
                 lease.TownBusy = false;
+                if (!string.IsNullOrEmpty(lease.ProfilePath)) PendingClaimPaths.Remove(lease.ProfilePath);
                 error = e.Message;
                 return false;
             }
@@ -352,6 +382,7 @@ namespace WbMcBridge.Rpg
             catch (Exception e)
             {
                 lease.TownBusy = false;
+                if (!string.IsNullOrEmpty(lease.ProfilePath)) PendingClaimPaths.Remove(lease.ProfilePath);
                 lease.SaveError = e.Message;
                 error = e.Message;
                 return false;
@@ -919,7 +950,8 @@ namespace WbMcBridge.Rpg
             return TownFail("对方现在没有委托或商店。");
         }
 
-        private static List<RpgTownMessage> HandleTownBlockInteractLocked(RpgLease lease, int bx, int by, int bz)
+        private static List<RpgTownMessage> HandleTownBlockInteractLocked(RpgLease lease, int bx, int by, int bz,
+            TownRequest request)
         {
             if (IsHeldConsumableLocked(lease)) return new List<RpgTownMessage>();
             if (!PlayerNearBlockLocked(lease, bx, bz, NpcInteractRangeBlocks)) return TownFail("离得太远。");
@@ -954,7 +986,7 @@ namespace WbMcBridge.Rpg
                             continue;
                         // 命中格必须属于配置的真实建筑的占地（含跨格建筑的边角格），
                         // 不能靠点中旁边的装饰/地面或仅凭锚点附近距离产出。
-                        return GatherNodeLocked(lease, node);
+                        return GatherNodeLocked(lease, node, request);
                     }
                 }
             }
@@ -978,7 +1010,8 @@ namespace WbMcBridge.Rpg
             return new List<RpgTownMessage>();
         }
 
-        private static List<RpgTownMessage> GatherNodeLocked(RpgLease lease, RpgResourceNodeOption node)
+        private static List<RpgTownMessage> GatherNodeLocked(RpgLease lease, RpgResourceNodeOption node,
+            TownRequest request)
         {
             Building building;
             string assetId, error;
@@ -991,18 +1024,27 @@ namespace WbMcBridge.Rpg
             long now = WbClock.Ms;
             string cooldownKey = _epoch + "|" + node.NodeId;
             long readyAt;
-            if (NodeCooldowns.TryGetValue(cooldownKey, out readyAt) && now < readyAt)
+            if ((NodeCooldowns.TryGetValue(cooldownKey, out readyAt) && now < readyAt) ||
+                PendingNodeClaims.Contains(cooldownKey))
             {
-                long left = (readyAt - now + 999) / 1000;
-                return TownFail("该采集点还在恢复，约 " + left + " 秒后可再采集。");
+                long left = readyAt > now ? (readyAt - now + 999) / 1000 : 1L;
+                return TownFail("该采集点正在结算或恢复，约 " + left + " 秒后可再采集。");
             }
-            if (lease.Inventory == null || !lease.Inventory.TryAdd(item.Key, node.Count))
+            if (lease.Inventory == null) return TownFail("背包不可用。");
+            RpgInventory trial = lease.Inventory.Clone();
+            if (!trial.TryAdd(item.Key, node.Count))
                 return TownFail("背包已满，无法采集 " + item.DisplayName + "。");
-            NodeCooldowns[cooldownKey] = now + 30000L;
-            AdvanceInventoryLocked(lease);
-            RefreshQuestProgressLocked(lease);
-            FlushLeaseLocked(lease, "gather");
-            return TownFail("采集到 " + item.DisplayName + " ×" + node.Count + "。");
+            RpgProfile candidate;
+            string buildError;
+            if (!TryBuildInventoryCandidateLocked(lease, trial, out candidate, out buildError))
+                return TownFail("保存准备失败：" + buildError);
+            PendingNodeClaims.Add(cooldownKey);
+            request.NodeCooldownKey = cooldownKey;
+            request.NodeCooldownUntil = now + 30000L;
+            List<RpgTownMessage> success = TownFail("采集到 " + item.DisplayName + " ×" + node.Count + "。");
+            if (!TryDeferTownSaveLocked(lease, request, candidate, trial, success, out error))
+                return TownFail("保存准备失败：" + error);
+            return null;
         }
 
         // ------------------------------------------------------------------
@@ -1021,7 +1063,7 @@ namespace WbMcBridge.Rpg
             if (parts.Length == 1) return TownHelp();
             string sub = parts[1].ToLowerInvariant();
             if (sub == "journal") return TownJournalLocked(lease);
-            if (sub == "claim") return ClaimPendingLocked(lease);
+            if (sub == "claim") return ClaimPendingLocked(lease, request, out deferred);
             if (sub == "choose" && parts.Length == 3)
                 return ChooseTokenLocked(lease, parts[2], request, out deferred);
             return TownHelp();
@@ -1056,26 +1098,42 @@ namespace WbMcBridge.Rpg
             return list;
         }
 
-        private static List<RpgTownMessage> ClaimPendingLocked(RpgLease lease)
+        private static List<RpgTownMessage> ClaimPendingLocked(RpgLease lease, TownRequest request,
+            out bool deferred)
         {
+            deferred = false;
             if (lease.PendingRewards == null || lease.PendingRewards.Count == 0)
                 return TownFail("没有待领物。");
             if (lease.Inventory == null) return TownFail("背包不可用。");
+            RpgInventory trial = lease.Inventory.Clone();
+            var remaining = new List<RpgStack>();
             int moved = 0;
-            while (lease.PendingRewards.Count > 0)
+            for (int i = 0; i < lease.PendingRewards.Count; i++)
             {
-                RpgStack stack = lease.PendingRewards[0];
-                if (stack == null || !lease.Inventory.TryAdd(stack.Key, stack.Count)) break;
-                lease.PendingRewards.RemoveAt(0);
-                moved++;
+                RpgStack stack = lease.PendingRewards[i];
+                if (stack == null) continue;
+                if (trial.TryAdd(stack.Key, stack.Count))
+                {
+                    moved++;
+                }
+                else
+                {
+                    remaining.Add(new RpgStack(stack.Key, stack.Count));
+                }
             }
-            if (moved > 0)
-            {
-                AdvanceInventoryLocked(lease);
-                FlushLeaseLocked(lease, "claim pending");
-                return TownFail("已领取 " + moved + " 件待领物。");
-            }
-            return TownFail("背包空间不足，待领物仍保留。");
+            if (moved == 0)
+                return TownFail("背包空间不足，待领物仍保留。");
+
+            RpgProfile candidate;
+            string error;
+            if (!TryBuildInventoryCandidateLocked(lease, trial, out candidate, out error))
+                return TownFail("保存准备失败：" + error);
+            candidate.PendingRewards = remaining;
+            List<RpgTownMessage> success = TownFail("已领取 " + moved + " 件待领物。");
+            if (!TryDeferTownSaveLocked(lease, request, candidate, trial, success, out error))
+                return TownFail("保存准备失败：" + error);
+            deferred = true;
+            return null;
         }
 
         private static List<RpgTownMessage> ChooseTokenLocked(RpgLease lease, string nonce, TownRequest request,
@@ -1106,7 +1164,7 @@ namespace WbMcBridge.Rpg
                 if (!PlayerNearActorLocked(lease, giver, NpcInteractRangeBlocks))
                     return TownFail("离委托人太远了。");
                 if (token.Kind == RpgTownTokenKind.AcceptQuest)
-                    return AcceptQuestLocked(lease, city, giver, token.Key);
+                    return AcceptQuestLocked(lease, city, giver, token.Key, request, out deferred);
                 if (token.Kind == RpgTownTokenKind.DeliverQuest)
                     return DeliverQuestLocked(lease, city, giver, token.QuestInstanceId, request, out deferred);
             }
@@ -1118,7 +1176,7 @@ namespace WbMcBridge.Rpg
                 if (!PlayerNearTownAnchorLocked(lease, city, NpcInteractRangeBlocks))
                     return TownFail("离告示板太远了。");
                 if (token.Kind == RpgTownTokenKind.AcceptQuest)
-                    return AcceptQuestLocked(lease, city, null, token.Key);
+                    return AcceptQuestLocked(lease, city, null, token.Key, request, out deferred);
                 if (token.Kind == RpgTownTokenKind.DeliverQuest)
                     return DeliverQuestLocked(lease, city, null, token.QuestInstanceId, request, out deferred);
             }
@@ -1133,7 +1191,7 @@ namespace WbMcBridge.Rpg
                     return TownFail("商人已经变化，请重新打开菜单。");
                 if (!PlayerNearActorLocked(lease, merchant, NpcInteractRangeBlocks))
                     return TownFail("离商人太远了。");
-                return ApplyShopTokenLocked(lease, token);
+                return ApplyShopTokenLocked(lease, token, request, out deferred);
             }
             else if (token.Role == "camp")
             {
@@ -1142,30 +1200,41 @@ namespace WbMcBridge.Rpg
                 if (!TryResolveCityLocked(lease, out city, out error)) return TownFail("城镇不可用：" + error);
                 if (!PlayerNearTownAnchorLocked(lease, city, NpcInteractRangeBlocks))
                     return TownFail("离营地工作台太远了。");
-                return ApplyCraftTokenLocked(lease, token);
+                return ApplyCraftTokenLocked(lease, token, request, out deferred);
             }
             return TownFail("按钮无效。");
         }
 
-        private static List<RpgTownMessage> AcceptQuestLocked(RpgLease lease, City city, Actor giver, string templateId)
+        private static List<RpgTownMessage> AcceptQuestLocked(RpgLease lease, City city, Actor giver,
+            string templateId, TownRequest request, out bool deferred)
         {
+            deferred = false;
             string error;
             bool targetReady = CheckQuestTargetReadyLocked(lease, city, templateId, out error);
             if (!targetReady)
                 return TownFail("暂不可接： " + error);
-            RpgQuestProgress accepted;
             string giverSpecies = giver != null && giver.asset != null ? giver.asset.id : null;
             if (string.IsNullOrEmpty(giverSpecies) &&
                 !TryGetCityGiverSpecies(city, templateId, out giverSpecies))
                 return TownFail("城镇里没有真实存在的、能发布该委托的居民物种。");
-            if (!RpgTownRules.TryAccept(lease.Quests, templateId, _options.CityId.ToString(),
+
+            RpgProfile candidate;
+            try { candidate = RpgProfileStore.Clone(lease.Profile); }
+            catch (Exception e) { return TownFail("无法建立存档候选副本：" + e.Message); }
+            if (candidate == null || candidate.Quests == null || lease.Inventory == null)
+                return TownFail("无法建立存档候选副本。");
+            candidate.SelectedHotbar = lease.SelectedHotbar;
+            RpgQuestProgress accepted;
+            if (!RpgTownRules.TryAccept(candidate.Quests, templateId, _options.CityId.ToString(),
                 giverSpecies, city != null && city.isAlive(), targetReady, null, out accepted, out error) ||
                 accepted == null)
                 return TownFail("无法接取委托：" + error);
-            lease.Quests.Add(accepted);
-            lease.Dirty = true;
-            FlushLeaseLocked(lease, "accept quest");
-            return TownFail("已接取委托：" + QuestName(accepted.Key) + "。");
+            candidate.Quests.Add(accepted);
+            List<RpgTownMessage> success = TownFail("已接取委托：" + QuestName(accepted.Key) + "。");
+            if (!TryDeferTownSaveLocked(lease, request, candidate, lease.Inventory, success, out error))
+                return TownFail("保存准备失败：" + error);
+            deferred = true;
+            return null;
         }
 
         private static List<RpgTownMessage> DeliverQuestLocked(RpgLease lease, City city, Actor giver,
@@ -1238,8 +1307,10 @@ namespace WbMcBridge.Rpg
             return null;
         }
 
-        private static List<RpgTownMessage> ApplyShopTokenLocked(RpgLease lease, RpgTownToken token)
+        private static List<RpgTownMessage> ApplyShopTokenLocked(RpgLease lease, RpgTownToken token,
+            TownRequest request, out bool deferred)
         {
+            deferred = false;
             if (lease.Inventory == null) return TownFail("背包不可用。");
             Dictionary<string, int> counts = ItemCountsLocked(lease);
             RpgTownRules.ItemPlan plan;
@@ -1253,15 +1324,21 @@ namespace WbMcBridge.Rpg
                 return TownFail("交易失败：" + applyError);
             long newGold = (long)lease.Profile.Gold + plan.GoldDelta;
             if (newGold < 0 || newGold > int.MaxValue) return TownFail("金币不足或数值异常。");
-            lease.Inventory = trial;
-            lease.Profile.Gold = (int)newGold;
-            AdvanceInventoryLocked(lease);
-            FlushLeaseLocked(lease, "shop");
-            return TownFail("交易完成，金币：" + lease.Profile.Gold + "。");
+            RpgProfile candidate;
+            if (!TryBuildInventoryCandidateLocked(lease, trial, out candidate, out error))
+                return TownFail("保存准备失败：" + error);
+            candidate.Gold = (int)newGold;
+            List<RpgTownMessage> success = TownFail("交易完成，金币：" + newGold + "。");
+            if (!TryDeferTownSaveLocked(lease, request, candidate, trial, success, out error))
+                return TownFail("保存准备失败：" + error);
+            deferred = true;
+            return null;
         }
 
-        private static List<RpgTownMessage> ApplyCraftTokenLocked(RpgLease lease, RpgTownToken token)
+        private static List<RpgTownMessage> ApplyCraftTokenLocked(RpgLease lease, RpgTownToken token,
+            TownRequest request, out bool deferred)
         {
+            deferred = false;
             if (lease.Inventory == null) return TownFail("背包不可用。");
             Dictionary<string, int> counts = ItemCountsLocked(lease);
             RpgTownRules.ItemPlan plan;
@@ -1272,10 +1349,14 @@ namespace WbMcBridge.Rpg
             string applyError;
             if (!TryApplyItemPlanLocked(lease.Inventory, plan, out trial, out applyError))
                 return TownFail("制作失败：" + applyError);
-            lease.Inventory = trial;
-            AdvanceInventoryLocked(lease);
-            FlushLeaseLocked(lease, "craft");
-            return TownFail("制作完成。");
+            RpgProfile candidate;
+            if (!TryBuildInventoryCandidateLocked(lease, trial, out candidate, out error))
+                return TownFail("保存准备失败：" + error);
+            List<RpgTownMessage> success = TownFail("制作完成。");
+            if (!TryDeferTownSaveLocked(lease, request, candidate, trial, success, out error))
+                return TownFail("保存准备失败：" + error);
+            deferred = true;
+            return null;
         }
 
         private static Dictionary<string, int> ItemCountsLocked(RpgLease lease)
@@ -1287,6 +1368,50 @@ namespace WbMcBridge.Rpg
                 counts[key] = lease.Inventory.Count(key);
             }
             return counts;
+        }
+
+        private static bool TryBuildInventoryCandidateLocked(RpgLease lease, RpgInventory trial,
+            out RpgProfile candidate, out string error)
+        {
+            candidate = null;
+            error = null;
+            try
+            {
+                candidate = RpgProfileStore.Clone(lease.Profile);
+                if (candidate == null) { error = "profile_clone_failed"; return false; }
+                candidate.Inventory = new List<RpgStack>(trial.SnapshotSlots());
+                candidate.Cursor = trial.Cursor;
+                candidate.SelectedHotbar = lease.SelectedHotbar;
+                if (candidate.Quests != null)
+                {
+                    int herbCount = trial.Count(RpgTownRules.ItemHerb);
+                    for (int i = 0; i < candidate.Quests.Count; i++)
+                    {
+                        RpgQuestProgress q = candidate.Quests[i];
+                        if (q != null && q.Key == RpgTownRules.QuestHerbSupply)
+                            RpgTownRules.RefreshSupplyProgress(q, herbCount);
+                    }
+                }
+                return true;
+            }
+            catch (Exception e)
+            {
+                error = e.Message;
+                return false;
+            }
+        }
+
+        private static bool TryDeferTownSaveLocked(RpgLease lease, TownRequest request, RpgProfile candidate,
+            RpgInventory trial, List<RpgTownMessage> successMessages, out string error)
+        {
+            if (DeferClaimCandidateSaveLocked(lease, request, candidate, trial, successMessages, out error))
+            {
+                request.DeferredBySave = true;
+                return true;
+            }
+            if (!string.IsNullOrEmpty(request.NodeCooldownKey))
+                PendingNodeClaims.Remove(request.NodeCooldownKey);
+            return false;
         }
 
         private static bool TryApplyItemPlanLocked(RpgInventory source, RpgTownRules.ItemPlan plan,
@@ -1349,6 +1474,7 @@ namespace WbMcBridge.Rpg
         internal static void ResetTownRuntimeLocked()
         {
             NodeCooldowns.Clear();
+            PendingNodeClaims.Clear();
             TownRoleBindings.Clear();
             foreach (RpgLease lease in Leases.Values)
             {
@@ -1378,7 +1504,7 @@ namespace WbMcBridge.Rpg
                 req.Done.Set();
             }
             TownWaiting.Clear();
-            TownSaveOutcomes.Clear();
+            // 候选写盘的最终结果仍必须经 ProcessTownSaveOutcomes 处理，才能完成后续生命周期快照。
         }
     }
 }

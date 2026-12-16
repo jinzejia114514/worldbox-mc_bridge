@@ -272,6 +272,12 @@ namespace WbMcBridge.Rpg
 
         private static void TickInventoryUseLocked(RpgLease lease)
         {
+            if (lease.TownBusy || lease.TownBlocked)
+            {
+                // 候选写盘/保存失败暂停期间，丢弃此前已排队的用物意图，避免饥饿/血量/物品越过事务。
+                lease.PendingUseItemIntents = 0;
+                return;
+            }
             if (lease.PendingUseItemIntents <= 0) return;
             lease.PendingUseItemIntents = 0;
             if (lease.Inventory == null || lease.Avatar == null || lease.Avatar.Actor == null) return;
