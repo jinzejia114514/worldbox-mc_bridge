@@ -47,7 +47,6 @@ namespace WbMcBridge.Rpg
         private const float NpcInteractRangeBlocks = 6f;
         private const float NodeInteractRangeBlocks = 6f;
         private const float QuestBanditRadiusTiles = 96f;
-        private const float WatchTowerArrivalBlocks = 4f;
         private const long TownRefreshIntervalMs = 500L;
 
         private sealed class TownRequest
@@ -101,6 +100,7 @@ namespace WbMcBridge.Rpg
             if (!valid || quests == null) return;
             if (quests.Count > 64) { valid = false; return; }
             var ids = new HashSet<string>(StringComparer.Ordinal);
+            var templates = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < quests.Count; i++)
             {
                 RpgQuestProgress q = quests[i];
@@ -108,7 +108,7 @@ namespace WbMcBridge.Rpg
                     string.IsNullOrWhiteSpace(q.CityId) || q.Required <= 0 || q.Progress < 0 ||
                     q.Progress > q.Required || q.State < 0 || q.State > 5 ||
                     q.RewardMoney < 0 || q.RewardXp < 0 || !ids.Add(q.InstanceId) ||
-                    !RpgTownRules.TryGetQuestTemplate(q.Key, out _))
+                    !templates.Add(q.Key) || !RpgTownRules.TryGetQuestTemplate(q.Key, out _))
                 {
                     valid = false;
                     return;
@@ -446,6 +446,38 @@ namespace WbMcBridge.Rpg
             return _epoch + "|" + (_options != null ? _options.CityId : 0L) + "|" + role;
         }
 
+        private static Actor FindGenericGiverLocked(City city)
+        {
+            if (city == null || city.units == null) return null;
+            int ax, ay;
+            bool hasAnchor = RpgTownWorld.TryGetCityTile(city, out ax, out ay);
+            int budget = Math.Min(city.units.Count, RpgTownWorld.ResidentCandidateBudget);
+            Actor best = null;
+            long bestDistance = long.MaxValue;
+            long bestId = long.MaxValue;
+            for (int i = 0; i < budget; i++)
+            {
+                Actor a = city.units[i];
+                if (!RpgTownWorld.IsAliveCitizen(a, city)) continue;
+                if (a.asset == null || !RpgTownRules.IsTownSpecies(a.asset.id)) continue;
+                long distance = 0L;
+                if (hasAnchor && a.current_tile != null)
+                {
+                    long dx = (long)a.current_tile.x - ax;
+                    long dy = (long)a.current_tile.y - ay;
+                    distance = dx * dx + dy * dy;
+                }
+                long id = ActorIdOf(a);
+                if (best == null || distance < bestDistance || (distance == bestDistance && id < bestId))
+                {
+                    best = a;
+                    bestDistance = distance;
+                    bestId = id;
+                }
+            }
+            return best;
+        }
+
         private static Actor ResolveGiverLocked(City city)
         {
             string key = RoleKey("giver");
@@ -454,20 +486,15 @@ namespace WbMcBridge.Rpg
             if (TownRoleBindings.TryGetValue(key, out boundId))
             {
                 actor = MapBox.instance.units.get(boundId);
-                if (actor == null || !RpgTownWorld.IsAliveGiver(actor, city, RpgTownRules.QuestBanditPatrol))
+                if (actor == null || !RpgTownWorld.IsAliveCitizen(actor, city) ||
+                    actor.asset == null || !RpgTownRules.IsTownSpecies(actor.asset.id))
                     actor = null;
             }
             if (actor == null)
             {
-                string error;
-                if (RpgTownWorld.FindGiver(city, RpgTownRules.QuestBanditPatrol, out actor, out error) &&
-                    actor != null)
-                    TownRoleBindings[key] = ActorIdOf(actor);
-                else
-                {
-                    TownRoleBindings.Remove(key);
-                    actor = null;
-                }
+                actor = FindGenericGiverLocked(city);
+                if (actor != null) TownRoleBindings[key] = ActorIdOf(actor);
+                else TownRoleBindings.Remove(key);
             }
             return actor;
         }
@@ -625,7 +652,8 @@ namespace WbMcBridge.Rpg
                         if (towerConfirmedMissing &&
                             RpgTownRules.FailQuest(q, "destination_lost", out _)) dirty = true;
                     }
-                    else if (PlayerNearTileLocked(lease, towerX, towerY, WatchTowerArrivalBlocks))
+                    else if (PlayerNearTileLocked(lease, towerX, towerY,
+                        RpgTownRules.WatchTowerArrivalRadiusBlocks))
                     {
                         if (RpgTownRules.RecordTowerArrival(q, true, true)) dirty = true;
                     }
@@ -794,6 +822,11 @@ namespace WbMcBridge.Rpg
                     continue;
                 }
                 if (RpgTownRules.CountOpenQuests(lease.Quests) >= RpgTownRules.MaxOpenQuests) continue;
+                if (giver == null && !TryGetCityGiverSpecies(city, template.TemplateId, out _))
+                {
+                    messages.Add(new RpgTownMessage("暂不可接：" + template.DisplayName + "（本城没有对应居民物种）"));
+                    continue;
+                }
                 string readyError;
                 if (!CheckQuestTargetReadyLocked(lease, city, template.TemplateId, out readyError))
                 {

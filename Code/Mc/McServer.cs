@@ -943,6 +943,14 @@ public sealed class McServer
                     return true;
                 if (!HasRpgMeleeLineOfSight(sess, eyeX, eyeY, eyeZ, hitX, hitY, hitZ))
                     return true;
+                int projectedBlock;
+                bool inBounds = TryGetProjectedTownBlock(sess, bx, by, bz, out projectedBlock);
+                int terrainSurface = McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, bx, bz,
+                    BlocksPerTile);
+                // 地表格/空气/液体不是节点交互部分；只允许结构投影在地表之上的实际方块。
+                if (!WbMcBridge.Rpg.McRpgInteractionRules.IsNodeProjectedBlock(inBounds, projectedBlock,
+                    terrainSurface, by))
+                    return true;
                 SendTownMessages(sess, WbMcBridge.Rpg.RpgRuntime.RequestTownBlockInteract(
                     sess.Lease, bx, by, bz, 3000));
                 return true;
@@ -1715,6 +1723,21 @@ public sealed class McServer
             v = (v << 8) | (byte)b;
         }
         return v;
+    }
+
+    private static bool TryGetProjectedTownBlock(Session sess, int bx, int by, int bz, out int block)
+    {
+        block = McChunkBody.Blocks.Air;
+        if (bx < 0 || bz < 0 || by < 0 || by > 255 ||
+            bx >= sess.MapW * BlocksPerTile || bz >= sess.MapH * BlocksPerTile)
+            return false;
+        int cx = FloorDiv(bx, 16);
+        int cz = FloorDiv(bz, 16);
+        McChunkBody.Section[] sections = McChunkBody.BuildSections(cx, cz, sess.MapW, sess.MapH,
+            sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, sess.Biomes, sess.BiomeNames,
+            BlocksPerTile, sess.WaterTop);
+        block = McChunkBody.GetWorld(sections, cx, cz, bx, by, bz);
+        return true;
     }
 
     private static float ReadBigEndianFloat(Stream s)
