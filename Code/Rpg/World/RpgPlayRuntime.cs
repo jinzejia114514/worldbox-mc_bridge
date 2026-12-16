@@ -405,7 +405,12 @@ namespace WbMcBridge.Rpg
                 lease.Hp = avatar.Hp;
                 lease.MaxHp = avatar.MaxHp;
                 lease.Profile.Dead = false;
-                lease.Profile.HealthRatio = avatar.HealthRatio;
+                float ratio = avatar.HealthRatio;
+                if (Math.Abs(lease.Profile.HealthRatio - ratio) > 1e-6)
+                {
+                    lease.Profile.HealthRatio = ratio;
+                    lease.Dirty = true;
+                }
             }
             UpdateKillCandidatesLocked();
             RebuildVisibilityLocked();

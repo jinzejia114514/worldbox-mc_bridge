@@ -405,7 +405,12 @@ namespace WbMcBridge.Rpg
             {
                 RpgProfile live = lease.Profile;
                 RpgProfile candidate = outcome.CandidateProfile;
-                // 保存期间仍可能变化的非交易字段以主线程实时值为准。
+                // 保存期间可能变化的非交易字段以主线程实时值为准；若有变化，
+                // 已落盘候选快照落后于当前内存状态，必须再排一笔后续保存覆盖，不能清 Dirty 吞掉。
+                bool nonInventoryChanged = candidate.Food != live.Food ||
+                    Math.Abs(candidate.HealthRatio - live.HealthRatio) > 1e-6 ||
+                    candidate.Dead != live.Dead ||
+                    candidate.SelectedHotbar != lease.SelectedHotbar;
                 candidate.Food = live.Food;
                 candidate.HealthRatio = live.HealthRatio;
                 candidate.Dead = live.Dead;
@@ -418,7 +423,7 @@ namespace WbMcBridge.Rpg
                 lease.InventoryStateId = lease.InventoryStateId == int.MaxValue ? 0 : lease.InventoryStateId + 1;
                 lease.InventoryRevision++;
                 SyncProfileInventoryLocked(lease);
-                lease.Dirty = false;
+                lease.Dirty = nonInventoryChanged;
                 Main.Log("[rpg] claim confirmed and committed player=" + lease.PlayerKey + " revision=" + candidate.Revision);
                 return true;
             }
