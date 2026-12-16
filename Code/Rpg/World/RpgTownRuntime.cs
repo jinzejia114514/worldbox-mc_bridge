@@ -442,16 +442,55 @@ namespace WbMcBridge.Rpg
         {
             city = null;
             error = null;
-            if (_options == null || _options.CityId <= 0)
+            if (_options == null)
             {
-                error = "未配置有效 CityId";
+                error = "RPG 当前未启用";
                 return false;
             }
-            if (!RpgTownWorld.TryGetCity(_options.CityId, out city, out error))
+            if (_options.CityId > 0)
             {
+                return RpgTownWorld.TryGetCity(_options.CityId, out city, out error);
+            }
+            city = EnsureAutoCityLocked(out error);
+            if (city == null)
+            {
+                if (string.IsNullOrEmpty(error)) error = "当前世界还没有可用城市";
                 return false;
             }
             return true;
+        }
+
+        /// <summary>
+        /// 未配置固定 CityId 时，随机选一座当前世界里的有效城市并绑定到本世界代次。
+        /// 选中的城市消失/覆灭后下一次解析再随机重选；世界重载时清空绑定。
+        /// 进游戏时还没有城市则不阻止登录，之后城市出现会自动绑定。
+        /// </summary>
+        private static City EnsureAutoCityLocked(out string error)
+        {
+            error = null;
+            if (_autoCityId > 0)
+            {
+                City cached;
+                string cachedError;
+                if (RpgTownWorld.TryGetCity(_autoCityId, out cached, out cachedError) && cached != null)
+                {
+                    return cached;
+                }
+                _autoCityId = 0;
+            }
+            City picked;
+            long id;
+            string pickError;
+            if (!RpgTownWorld.TryPickRandomCity(out picked, out id, out pickError) || picked == null)
+            {
+                error = string.IsNullOrEmpty(pickError) ? "当前世界还没有可用城市" : pickError;
+                return null;
+            }
+            _autoCityId = id;
+            string name = picked.data != null ? picked.data.name : "";
+            Main.Log("[rpg] auto city selected id=" + id +
+                (string.IsNullOrEmpty(name) ? "" : " name=" + name));
+            return picked;
         }
 
         private static bool TryGetCityAnchor(City city, out int tx, out int ty)
@@ -487,9 +526,10 @@ namespace WbMcBridge.Rpg
             return RpgTownWorld.TryGetCityTile(city, out tx, out ty);
         }
 
-        private static string RoleKey(string role)
+        private static string RoleKey(City city, string role)
         {
-            return _epoch + "|" + (_options != null ? _options.CityId : 0L) + "|" + role;
+            long cityId = city != null && city.data != null ? city.data.id : (_options != null ? _options.CityId : 0L);
+            return _epoch + "|" + cityId + "|" + role;
         }
 
         private static Actor FindGenericGiverLocked(City city)
@@ -526,7 +566,7 @@ namespace WbMcBridge.Rpg
 
         private static Actor ResolveGiverLocked(City city)
         {
-            string key = RoleKey("giver");
+            string key = RoleKey(city, "giver");
             long boundId;
             Actor actor = null;
             if (TownRoleBindings.TryGetValue(key, out boundId))
@@ -547,7 +587,7 @@ namespace WbMcBridge.Rpg
 
         private static Actor ResolveMerchantLocked(City city, Actor giver)
         {
-            string key = RoleKey("merchant");
+            string key = RoleKey(city, "merchant");
             long boundId;
             Actor actor = null;
             if (TownRoleBindings.TryGetValue(key, out boundId))
@@ -678,6 +718,7 @@ namespace WbMcBridge.Rpg
             }
 
             int herbCount = lease.Inventory != null ? lease.Inventory.Count(RpgTownRules.ItemHerb) : 0;
+            string cityKey = city.data != null ? city.data.id.ToString() : "";
             int towerX, towerY;
             string towerError;
             bool hasTower = RpgTownWorld.TryFindWatchTower(city, out towerX, out towerY, out towerError);
@@ -687,6 +728,11 @@ namespace WbMcBridge.Rpg
             {
                 RpgQuestProgress q = lease.Quests[i];
                 if (q == null || !RpgTownRules.IsOpenState(q.State)) continue;
+                if (!string.Equals(q.CityId, cityKey, StringComparison.Ordinal))
+                {
+                    if (RpgTownRules.ExpireQuest(q, "city_lost", out _)) dirty = true;
+                    continue;
+                }
                 if (q.Key == RpgTownRules.QuestHerbSupply)
                 {
                     if (RpgTownRules.RefreshSupplyProgress(q, herbCount)) dirty = true;
@@ -1244,7 +1290,8 @@ namespace WbMcBridge.Rpg
                 return TownFail("无法建立存档候选副本。");
             candidate.SelectedHotbar = lease.SelectedHotbar;
             RpgQuestProgress accepted;
-            if (!RpgTownRules.TryAccept(candidate.Quests, templateId, _options.CityId.ToString(),
+            string cityKey = city != null && city.data != null ? city.data.id.ToString() : "0";
+            if (!RpgTownRules.TryAccept(candidate.Quests, templateId, cityKey,
                 giverSpecies, city != null && city.isAlive(), targetReady, null, out accepted, out error) ||
                 accepted == null)
                 return TownFail("无法接取委托：" + error);
@@ -1274,7 +1321,8 @@ namespace WbMcBridge.Rpg
                 }
             }
             if (quest == null) return TownFail("任务实例不存在。");
-            if (!string.Equals(quest.CityId, _options.CityId.ToString(), StringComparison.Ordinal))
+            string cityKey = city != null && city.data != null ? city.data.id.ToString() : "0";
+            if (!string.Equals(quest.CityId, cityKey, StringComparison.Ordinal))
                 return TownFail("任务不属于当前城镇。");
             if (!RpgTownRules.IsDeliverable(quest, herbCount))
                 return TownFail("还不能交付：物品或进度尚未满足。");

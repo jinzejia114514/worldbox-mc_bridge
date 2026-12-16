@@ -137,6 +137,7 @@ namespace WbMcBridge.Rpg
         private static bool _rpgOn;
         private static bool _temporary;
         private static string _worldKey;
+        private static long _autoCityId;
         private static long _epoch;
         private static RpgWorldOrigin _pendingOrigin = RpgWorldOrigin.Unbound;
         private static string _pendingPath;
@@ -443,6 +444,7 @@ namespace WbMcBridge.Rpg
             _rpgOn = false;
             _temporary = false;
             _worldKey = null;
+            _autoCityId = 0;
             _pendingOrigin = origin;
             _pendingPath = path;
             _awaitingPipeline = false;
@@ -726,26 +728,33 @@ namespace WbMcBridge.Rpg
                 tileY = _options.CampY;
                 return;
             }
+            City city = null;
             if (_options.CityId > 0)
             {
                 try
                 {
                     MapBox world = World.world;
-                    City city = world != null && world.cities != null ? world.cities.get(_options.CityId) : null;
-                    if (city != null && city.isAlive())
-                    {
-                        WorldTile tile = city.getTile();
-                        if (tile != null)
-                        {
-                            tileX = tile.x;
-                            tileY = tile.y;
-                            return;
-                        }
-                    }
+                    city = world != null && world.cities != null ? world.cities.get(_options.CityId) : null;
+                    if (city != null && !city.isAlive()) city = null;
                 }
                 catch (Exception e)
                 {
                     Main.Log("[rpg] city spawn hint failed: " + e.Message);
+                }
+            }
+            else
+            {
+                // 未配置固定城市时，随机绑定当前世界的一座真实城市；出生点也取该城锚格。
+                city = EnsureAutoCityLocked(out _);
+            }
+            if (city != null)
+            {
+                int sx, sy;
+                if (RpgTownWorld.TryGetCityTile(city, out sx, out sy))
+                {
+                    tileX = sx;
+                    tileY = sy;
+                    return;
                 }
             }
             // 城镇不可查时仍把配置营地交给服务端投影安全扫描；最终仍会校验脚下支撑与头顶空间。

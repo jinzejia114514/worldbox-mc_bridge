@@ -21,7 +21,8 @@ namespace WbMcBridge.Rpg
         /// <summary>FindGiver / FindMerchant 默认最多扫描的本城居民条目数。</summary>
         public const int ResidentCandidateBudget = 1024;
 
-        private const BindingFlags InstanceAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        private static readonly BindingFlags InstanceAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        private static readonly Random CityPicker = new Random();
 
         // 两者在 WorldBox 719 Building 中都是 internal，运行时代码不能直接点；反射只读安全字段。
         private static readonly FieldInfo BuildingAssetField = typeof(Building).GetField("asset", InstanceAny);
@@ -87,6 +88,61 @@ namespace WbMcBridge.Rpg
             {
                 error = "world_adapter_error";
                 city = null;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 未配置 CityId 时，从当前加载世界的有效城市里随机选一座。
+        /// 有效城市与 TryGetCity 同标准（存活、有辖区/王国、数据 ID 有效）；只读主线程对象。
+        /// </summary>
+        public static bool TryPickRandomCity(out City city, out long cityId, out string error)
+        {
+            city = null;
+            cityId = 0;
+            error = "";
+            MapBox world;
+            if (!TryGetReadyWorld(out world, out error))
+            {
+                return false;
+            }
+
+            try
+            {
+                List<City> eligible = null;
+                foreach (City candidate in world.cities)
+                {
+                    if (candidate == null || candidate.data == null || candidate.data.id <= 0)
+                    {
+                        continue;
+                    }
+
+                    City verified;
+                    string ignored;
+                    if (!TryGetCity(candidate.data.id, out verified, out ignored) || verified == null)
+                    {
+                        continue;
+                    }
+
+                    if (eligible == null) eligible = new List<City>();
+                    eligible.Add(verified);
+                }
+
+                if (eligible == null || eligible.Count == 0)
+                {
+                    error = "当前世界还没有可用城市";
+                    return false;
+                }
+
+                city = eligible[CityPicker.Next(eligible.Count)];
+                cityId = city.data.id;
+                return true;
+            }
+            catch (Exception)
+            {
+                city = null;
+                cityId = 0;
+                error = "world_adapter_error";
                 return false;
             }
         }
