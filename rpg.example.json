@@ -6,5 +6,17 @@
   "AllowRemote": false,
   "CityId": 0,
   "CampX": -1,
-  "CampY": -1
+  "CampY": -1,
+  "WorkbenchX": -1,
+  "WorkbenchY": -1,
+  "ResourceNodes": [
+    {
+      "NodeId": "herbs_1",
+      "TileX": 0,
+      "TileY": 0,
+      "AssetId": "herbs",
+      "ItemKey": "herb",
+      "Count": 1
+    }
+  ]
 }

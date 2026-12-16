@@ -59,8 +59,12 @@ WorldBox 的群系也会转译为我的世界的群系了：对照表见 [AGENTS
 
      把命令最后的参数换成实际的 `map.wbox` 路径。`cities[].id` 与 `buildings[].cityID` 相等的那条 `bonfire` 记录就是同一座城市；若有多条同名城市，请结合城市名、世界中的位置和 `cityID` 交叉确认。
    - 也可以让 `CampX`、`CampY` 都保持 `-1`，此时运行时会尝试用 `CityId` 对应城市的 `getTile()` 作为出生锚点（有 `type_bonfire` 时优先取篝火格）。若要显式指定营地锚格，两者要么都填有效坐标，要么都填 `-1`，不能只填一个。
-4. 坐标换算：`CampX/CampY` 是 WorldBox 锚格，不是 Minecraft 方块坐标。换算到 Java 世界的方块起点是 `x = CampX * 4`、`z = (mapH - 1 - tileY) * 4`，其中 `tileY` 就是 `CampY`、`mapH` 是地图的 WorldBox 格子高度。**z 是 `(mapH - 1 - tileY) * 4`，不是 `(mapH - tileY) * 4`**；少减这个 1 会整体偏 4 个方块。
-5. 改完 `rpg.json` 后重新启动/重开 WorldBox 并载入这个测试世界（运行库在启动安装阶段读取一次配置）。在模组日志 `mod.log` 里依次核对：
+4. 城镇玩法锚点（可选）：
+   - `WorkbenchX/WorkbenchY` 是右键打开工作台制作菜单的 WorldBox 锚格；都留 `-1` 时退回城市锚格。和营地坐标一样，两者要么都填有效整数，要么都为 `-1`。
+   - `ResourceNodes` 是野外采集点数组（最多 64 个）。每项 `NodeId` 在本配置内唯一；`TileX/TileY` 是该资源建筑的真实 WorldBox 主格；`AssetId` 必须等于本体 `BuildingAsset.id`（例如 `herbs`）；`ItemKey` 使用 RPG 物品键（如 `herb`），`Count` 为每次采集数量（1–64）。示例里的 `herbs_1/TileX=0/TileY=0` 只是占位，必须换成测试世界里真实存在的草药建筑主格；右键该锚格附近（水平 4 方块内）才会采集，且本体资产必须仍存活可用。未配置有效节点时草药委托不会发布。
+   - 右键本城当前委托人实体打开任务菜单，右键商人实体打开买卖菜单，右键营地或工作台锚格附近打开制作菜单；城里没有合适委托人时，营地/工作台菜单会附带告示板任务选项。委托和商人由 `CityId` 每次实时从真实存活居民中挑选，不固定单位身份。主手拿着面包/绷带时右键只执行进食/治疗，不会同时打开菜单或采集。
+5. 坐标换算：`CampX/CampY` 是 WorldBox 锚格，不是 Minecraft 方块坐标。换算到 Java 世界的方块起点是 `x = CampX * 4`、`z = (mapH - 1 - tileY) * 4`，其中 `tileY` 就是 `CampY`、`mapH` 是地图的 WorldBox 格子高度。**z 是 `(mapH - 1 - tileY) * 4`，不是 `(mapH - tileY) * 4`**；少减这个 1 会整体偏 4 个方块。
+6. 改完 `rpg.json` 后重新启动/重开 WorldBox 并载入这个测试世界（运行库在启动安装阶段读取一次配置）。在模组日志 `mod.log` 里依次核对：
    - `[rpg] enabled world=... source=... city=<CityId> ...`：配置被读取并进入启用路径；
    - `[rpg] load settled ... rpg=True source=bound:...`：当前载入世界与配置绑定；
    - `[rpg] world ready ... rpg=True key=...`：世界首帧已就绪，允许后续 RPG 登录；
