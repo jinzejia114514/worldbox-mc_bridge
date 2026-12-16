@@ -992,9 +992,13 @@ namespace WbMcBridge.Rpg
             }
 
             int campX, campY, wbX, wbY;
-            bool nearCamp = TryGetCityAnchor(city, out campX, out campY) && BlockNearTile(bx, bz, campX, campY, 4f);
-            bool nearBench = TryGetWorkbenchAnchor(city, out wbX, out wbY) && BlockNearTile(bx, bz, wbX, wbY, 4f);
-            if (nearCamp || nearBench)
+            bool nearCampClick = TryGetCityAnchor(city, out campX, out campY) &&
+                BlockNearTile(bx, bz, campX, campY, NpcInteractRangeBlocks);
+            bool nearBenchClick = TryGetWorkbenchAnchor(city, out wbX, out wbY) &&
+                BlockNearTile(bx, bz, wbX, wbY, NpcInteractRangeBlocks);
+            // 实际点击仍要落在锚格周围（server 已做投影/射线限制），并与选项执行共用 6 格玩家-锚点判定。
+            if ((nearCampClick || nearBenchClick) &&
+                PlayerNearTownAnchorLocked(lease, city, NpcInteractRangeBlocks))
             {
                 ClearTokensLocked(lease);
                 List<RpgTownMessage> menu = OpenCampMenuLocked(lease, city);
