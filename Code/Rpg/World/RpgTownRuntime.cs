@@ -46,7 +46,6 @@ namespace WbMcBridge.Rpg
         private const long MenuTokenLifetimeMs = 15000L;
         private const float NpcInteractRangeBlocks = 6f;
         private const float NodeInteractRangeBlocks = 6f;
-        private const float NodeBlockRadiusBlocks = 4f;
         private const float QuestBanditRadiusTiles = 96f;
         private const float WatchTowerArrivalBlocks = 4f;
         private const long TownRefreshIntervalMs = 500L;
@@ -807,14 +806,29 @@ namespace WbMcBridge.Rpg
 
             if (_options.ResourceNodes != null)
             {
-                for (int i = 0; i < _options.ResourceNodes.Count; i++)
+                int hitTileX = (int)Math.Floor(bx / (double)McServer.BlocksPerTile);
+                int hitTileY = MapBox.height - 1 - (int)Math.Floor(bz / (double)McServer.BlocksPerTile);
+                if (hitTileX >= 0 && hitTileY >= 0 && hitTileX < MapBox.width && hitTileY < MapBox.height)
                 {
-                    RpgResourceNodeOption node = _options.ResourceNodes[i];
-                    if (node == null || !BlockNearTile(bx, bz, node.TileX, node.TileY, NodeBlockRadiusBlocks))
-                        continue;
-                    if (!PlayerNearTileLocked(lease, node.TileX, node.TileY, NodeInteractRangeBlocks))
-                        continue;
-                    return GatherNodeLocked(lease, node);
+                    for (int i = 0; i < _options.ResourceNodes.Count; i++)
+                    {
+                        RpgResourceNodeOption node = _options.ResourceNodes[i];
+                        if (node == null) continue;
+                        Building anchorBuilding, hitBuilding;
+                        string anchorAsset, hitAsset, anchorError, hitError;
+                        if (!RpgTownWorld.TryGetResourceBuildingAt(node.TileX, node.TileY,
+                                out anchorBuilding, out anchorAsset, out anchorError) ||
+                            !string.Equals(anchorAsset, node.AssetId, StringComparison.Ordinal))
+                            continue;
+                        if (!RpgTownWorld.TryGetResourceBuildingAt(hitTileX, hitTileY,
+                                out hitBuilding, out hitAsset, out hitError) ||
+                            !string.Equals(hitAsset, node.AssetId, StringComparison.Ordinal) ||
+                            !ReferenceEquals(anchorBuilding, hitBuilding))
+                            continue;
+                        // 命中格必须属于配置的真实建筑的占地（含跨格建筑的边角格），
+                        // 不能靠点中旁边的装饰/地面或仅凭锚点附近距离产出。
+                        return GatherNodeLocked(lease, node);
+                    }
                 }
             }
 

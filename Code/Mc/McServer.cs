@@ -43,6 +43,7 @@ public sealed class McServer
     public const long PlayerAttackIntervalMs = 200;
     private const long RpgAttackIntervalMs = 650;
     private const float RpgMeleeReachBlocks = 3.5f;
+    private const float RpgBlockReachBlocks = 4.75f;
 
     /// <summary>登录后等第一帧的最长时间（100 ms 一轮，最多 15 秒）。</summary>
     private const int WorldWaitAttempts = 150;
@@ -903,13 +904,16 @@ public sealed class McServer
                 if (sess.Lease == null) return true;
                 int hand;
                 long packedPos;
+                double hitFx, hitFy, hitFz;
                 try
                 {
                     hand = McWire.ReadVarInt(body);
                     packedPos = ReadInt64(body);
                     McWire.ReadVarInt(body); // direction
                     if (body.Length - body.Position < 13) return true;
-                    body.Position += 12;     // cursor xyz floats
+                    hitFx = ReadBigEndianFloat(body);
+                    hitFy = ReadBigEndianFloat(body);
+                    hitFz = ReadBigEndianFloat(body);
                     body.ReadByte();         // insideBlock
                     int sequence = McWire.ReadVarInt(body);
                     if (sequence > 0)
@@ -920,8 +924,25 @@ public sealed class McServer
                 }
                 catch { return true; }
                 if (hand != 0) return true;
+                if (double.IsNaN(hitFx) || double.IsInfinity(hitFx) || double.IsNaN(hitFy) ||
+                    double.IsInfinity(hitFy) || double.IsNaN(hitFz) || double.IsInfinity(hitFz))
+                    return true;
                 int bx, by, bz;
                 DecodeBlockPos(packedPos, out bx, out by, out bz);
+                double hitX = bx + hitFx;
+                double hitY = by + hitFy;
+                double hitZ = bz + hitFz;
+                double eyeX = sess.PX;
+                double eyeY = sess.PY + 1.62;
+                double eyeZ = sess.PZ;
+                double dxb = hitX - eyeX;
+                double dyb = hitY - eyeY;
+                double dzb = hitZ - eyeZ;
+                if (dxb * dxb + dyb * dyb + dzb * dzb >
+                    RpgBlockReachBlocks * RpgBlockReachBlocks)
+                    return true;
+                if (!HasRpgMeleeLineOfSight(sess, eyeX, eyeY, eyeZ, hitX, hitY, hitZ))
+                    return true;
                 SendTownMessages(sess, WbMcBridge.Rpg.RpgRuntime.RequestTownBlockInteract(
                     sess.Lease, bx, by, bz, 3000));
                 return true;
@@ -1694,6 +1715,18 @@ public sealed class McServer
             v = (v << 8) | (byte)b;
         }
         return v;
+    }
+
+    private static float ReadBigEndianFloat(Stream s)
+    {
+        int bits = 0;
+        for (int i = 0; i < 4; i++)
+        {
+            int b = s.ReadByte();
+            if (b < 0) throw new EndOfStreamException();
+            bits = (bits << 8) | (byte)b;
+        }
+        return BitConverter.ToSingle(BitConverter.GetBytes(bits), 0);
     }
 
     private static void DecodeBlockPos(long packed, out int x, out int y, out int z)
