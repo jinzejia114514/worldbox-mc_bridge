@@ -37,6 +37,12 @@ public static class McLoginBody
 
     public static byte[] Build(int entityId)
     {
+        return Build(entityId, (byte)1);
+    }
+
+    public static byte[] Build(int entityId, byte gameMode)
+    {
+        if (gameMode > 3) throw new ArgumentOutOfRangeException("gameMode");
         var b = new MemoryStream(64);
         McWire.WriteInt(b, entityId);                  // i32
         b.WriteByte(0);                                // bool hardcore
@@ -52,7 +58,7 @@ public static class McLoginBody
         McWire.WriteVarInt(b, DimensionTypeOverworld); // dimension
         McWire.WriteString(b, "minecraft:overworld");  // dimensionName
         McWire.WriteLong(b, 0);                        // hashedSeed
-        b.WriteByte(1);                                // gamemode (i8) = creative
+        b.WriteByte(gameMode);                         // gamemode (i8) = creative(1) / adventure(2)
         b.WriteByte(0xFF);                             // previousGamemode (u8) = -1
         b.WriteByte(0);                                // isDebug
         b.WriteByte(0);                                // isFlat

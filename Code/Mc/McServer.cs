@@ -68,6 +68,7 @@ public sealed class McServer
     const int PlayChunkCacheCenter = 84;        // update_view_position
     const int PlayViewDistance = 85;            // update_view_distance
     const int PlayWorldBorderInit = 37;         // initialize_world_border
+    const int PlayDisconnect = 29;              // play kick_disconnect（Component 网络 NBT）
 
     // ---- serverbound login/configuration ----
     const int LoginSuccessOut = 2;              // login clientbound game_profile
@@ -232,7 +233,14 @@ public sealed class McServer
                 return;
             }
 
-            HandleLoginAndPlay(s, who, connId);
+            bool loopback = false;
+            try
+            {
+                var remote = client.Client.RemoteEndPoint as IPEndPoint;
+                loopback = remote != null && IPAddress.IsLoopback(remote.Address);
+            }
+            catch { }
+            HandleLoginAndPlay(s, who, connId, loopback);
         }
         catch (Exception e)
         {
@@ -309,13 +317,19 @@ public sealed class McServer
         public double PZ;
         public bool HasPos;
         public int SelfId;
+        public WbMcBridge.Rpg.RpgLease Lease;
+        public long RpgWorldEpoch;
+        public long RpgSessionEpoch;
+        public long TeleportSeq;
+        public int AwaitingTeleportId;
+        public bool TeleportAccepted = true;
         public string Name = "player";
         public long EntMs;             // 上一次生物同步的时间（WbClock.Ms 毫秒）
         public long LastAttackMs;      // 上一次接受攻击请求的时间（WbClock.Ms 毫秒）
         public readonly Dictionary<long, long> Hashes = new Dictionary<long, long>();
     }
 
-    private void HandleLoginAndPlay(NetworkStream s, string who, long connId)
+    private void HandleLoginAndPlay(NetworkStream s, string who, long connId, bool loopback)
     {
         int id;
         MemoryStream body;
@@ -324,8 +338,24 @@ public sealed class McServer
             WbMcBridge.Main.Log("[mc] " + who + ": expected login start");
             return;
         }
-        string username = SanitizeUsername(McWire.ReadString(body, 64));
-        WbMcBridge.Main.Log("[mc] " + who + ": login start for " + username);
+        string rawUsername = McWire.ReadString(body, 64);
+        string username = SanitizeUsername(rawUsername);
+        WbMcBridge.Rpg.RpgJoinResult rpg = WbMcBridge.Rpg.RpgRuntime.RequestJoin(rawUsername, connId, loopback, 5000);
+        if (rpg != null && rpg.Enabled)
+        {
+            if (!rpg.Allowed)
+            {
+                WbMcBridge.Main.Log("[mc] " + who + ": RPG login rejected: " + rpg.Message);
+                SendDisconnect(s, rpg.Message ?? "RPG login rejected");
+                return;
+            }
+            username = rpg.Username;
+        }
+        WbMcBridge.Rpg.RpgLease lease = rpg != null && rpg.Enabled ? rpg.Lease : null;
+        try
+        {
+        WbMcBridge.Main.Log("[mc] " + who + ": login start for " + username
+            + (lease != null ? " [rpg world=" + lease.WorldEpoch + " session=" + lease.SessionEpoch + "]" : ""));
 
         Guid uuid = Guid.NewGuid();
         McWire.Send(s, McWire.Frame(LoginSuccessOut, b =>
@@ -385,16 +415,32 @@ public sealed class McServer
         int entityId = (int)(connId & 0x7FFFFFFF);
         McWire.Send(s, McWire.Frame(PlayLogin, b =>
         {
-            byte[] lb = McLoginBody.Build(entityId);
+            byte[] lb = McLoginBody.Build(entityId, lease != null ? (byte)2 : (byte)1);
             b.Write(lb, 0, lb.Length);
         }));
 
-        var sess = new Session { S = s, Who = who, SelfId = entityId, Name = username, Dh = dh };
-        // 世界还没加载完就先等一会儿（最多 15 秒），别直接把人踢掉
+        var sess = new Session
+        {
+            S = s, Who = who, SelfId = entityId, Name = username, Dh = dh, Lease = lease,
+            RpgWorldEpoch = lease != null ? lease.WorldEpoch : 0L,
+            RpgSessionEpoch = lease != null ? lease.SessionEpoch : 0L
+        };
+        // 世界还没加载完就先等一会儿（最多 15 秒），别直接把人踢掉。
+        // RPG 会话只接受与租约同一 worldEpoch 的帧，旧帧/旧单位 id 不得进入新会话。
         WbFrame first = null;
         for (int i = 0; i < WorldWaitAttempts && first == null; i++)
         {
-            first = WbMcBridge.Main.LatestFrame;
+            if (lease != null && !WbMcBridge.Rpg.RpgRuntime.IsLeaseValid(lease))
+            {
+                WbMcBridge.Main.Log("[mc] " + who + ": RPG lease closed while waiting for world frame");
+                return;
+            }
+            WbFrame candidate = WbMcBridge.Main.LatestFrame;
+            if (candidate != null && (lease == null ||
+                WbMcBridge.Rpg.RpgRuntime.IsFrameValidForLease(lease, candidate.worldEpoch)))
+            {
+                first = candidate;
+            }
             if (first == null)
             {
                 Thread.Sleep(100);
@@ -406,13 +452,29 @@ public sealed class McServer
             return;
         }
 
-        // 出生点：地图中心附近最近的一块陆地
+        // 出生点：RPG 优先配置的营火/城镇锚点并用投影方块、水位和头顶空间验证；
+        // 旧模式保持地图中心附近最近的一块陆地。
         int spawnTileX, spawnTileZ;
-        FindSpawn(sess, out spawnTileX, out spawnTileZ);
+        if (lease != null)
+        {
+            if (!PickRpgSpawn(sess, rpg != null ? rpg.SpawnHintX : -1,
+                rpg != null ? rpg.SpawnHintY : -1, out spawnTileX, out spawnTileZ))
+            {
+                WbMcBridge.Main.Log("[mc] " + who + ": no safe RPG spawn");
+                SendPlayDisconnect(s,"附近没有可站立的安全格，请调整营地或城镇锚点后重连");
+                return;
+            }
+        }
+        else
+        {
+            FindSpawn(sess, out spawnTileX, out spawnTileZ);
+        }
         int spawnBx = spawnTileX * BlocksPerTile + BlocksPerTile / 2;
         // 帧行号已经翻成 MC 方向，所以 tile y → MC z 也要翻（见 WbSnapshot.FrameRow）
         int spawnBz = (sess.MapH - 1 - spawnTileZ) * BlocksPerTile + BlocksPerTile / 2;
         int spawnY = McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, spawnBx, spawnBz, BlocksPerTile) + 1;
+        // 若地表上方有树/建筑占据，PickRpgSpawn 已保证脚和头两格为空；这里仍用实际脚下支撑高度。
+        if (lease != null) spawnY = RpgFeetY(sess, spawnBx, spawnBz);
 
         sess.CenterCx = FloorDiv(spawnBx, 16);
         sess.CenterCz = FloorDiv(spawnBz, 16);
@@ -439,12 +501,12 @@ public sealed class McServer
         // 先落位、再推区块：客户端靠 location 把观察区搬到出生点（新 section 标脏），
         // 区块紧随其后到达，网格就是用真数据建的。
         // 落位后不会掉下去——LocalPlayer.tick 只有在 level.hasChunkAt(脚下) 成立时才跑物理。
-        SendPosition(s, spawnBx + 0.5, spawnY, spawnBz + 0.5);
+        SendPosition(sess, spawnBx + 0.5, spawnY, spawnBz + 0.5, 0f, 0f);
 
         int sentFirst = SyncChunks(sess);
 
         // 再来一次落位：确认玩家稳稳站在 yGrid 给出的地表上（区块已就位）。
-        SendPosition(s, spawnBx + 0.5, spawnY, spawnBz + 0.5);
+        SendPosition(sess, spawnBx + 0.5, spawnY, spawnBz + 0.5, 0f, 0f);
 
         // 客户端此时把观察区里的 section 重新标脏重建成网格，这里补一遍出生点周围的区块，
         // 免得出现「能踩、看不见、挖一格才刷出来」。
@@ -464,6 +526,12 @@ public sealed class McServer
             while (true)
             {
                 Thread.Sleep(10);
+
+                if (sess.Lease != null && !WbMcBridge.Rpg.RpgRuntime.IsLeaseValid(sess.Lease))
+                {
+                    SendPlayDisconnect(s, "世界已切换或会话已失效，请重新连接");
+                    return;
+                }
 
                 // 收包（不阻塞）
                 try
@@ -497,6 +565,12 @@ public sealed class McServer
                     if (cur == null)
                     {
                         continue;
+                    }
+                    if (sess.Lease != null &&
+                        !WbMcBridge.Rpg.RpgRuntime.IsFrameValidForLease(sess.Lease, cur.worldEpoch))
+                    {
+                        SendPlayDisconnect(s, "世界已切换或旧帧已失效，请重新连接");
+                        return;
                     }
 
                     // 换图/开新世界：区块尺寸变了就重来
@@ -559,11 +633,24 @@ public sealed class McServer
             Interlocked.Decrement(ref _active);
             WbMcBridge.McPlayerActor.Remove(sess.SelfId);
         }
+        }
+        finally
+        {
+            if (lease != null)
+            {
+                WbMcBridge.Rpg.RpgRuntime.RequestRelease(lease, "connection closed");
+            }
+        }
     }
 
     /// <summary>处理 serverbound play 包；返回 false 表示连接应关闭</summary>
     private bool HandleServerbound(Session sess, int id, MemoryStream body)
     {
+        if (sess.Lease != null && !WbMcBridge.Rpg.RpgRuntime.IsLeaseValid(sess.Lease))
+        {
+            // 旧世界/旧会话意图直接丢弃，主循环下一轮负责提示并断开。
+            return true;
+        }
         switch (id)
         {
             case SbMovePos:
@@ -573,9 +660,19 @@ public sealed class McServer
                 {
                     return true;
                 }
+                if (sess.Lease != null && (!sess.TeleportAccepted || sess.AwaitingTeleportId != 0))
+                {
+                    // 传送回执未到：客户端本地可以先动，但服务端不刷新玩法位置。
+                    return true;
+                }
                 double x = ReadDouble(body);
                 double y = ReadDouble(body);
                 double z = ReadDouble(body);
+                if (double.IsNaN(x) || double.IsInfinity(x) || double.IsNaN(y) || double.IsInfinity(y) ||
+                    double.IsNaN(z) || double.IsInfinity(z))
+                {
+                    return true;
+                }
                 sess.PX = x;
                 sess.PY = y;
                 sess.PZ = z;
@@ -590,7 +687,7 @@ public sealed class McServer
                 if (y < groundY - 3 && nowMs - sess.LastLiftMs > LiftCooldownMs)
                 {
                     sess.LastLiftMs = nowMs;
-                    SendPosition(sess.S, x, groundY + 1, z);
+                    SendPosition(sess, x, groundY + 1, z, 0f, 0f);
                     sess.PY = groundY + 1;
                     WbMcBridge.Main.Log("[mc] " + sess.Who + " fell to y=" + y.ToString("0.0")
                         + " (ground " + groundY + "), pulled back up");
@@ -601,9 +698,12 @@ public sealed class McServer
                 // 所以这里把 z 翻回去，否则化身在地图上会上下颠倒。
                 WbSnapshot.FocusTileX = (int)Math.Floor(x / BlocksPerTile);
                 WbSnapshot.FocusTileZ = sess.MapH - 1 - (int)Math.Floor(z / BlocksPerTile);
-                // 在 WorldBox 的地图上把玩家显示成一个人类单位
-                WbMcBridge.McPlayerActor.Set(sess.SelfId, sess.Name,
-                    WbSnapshot.FocusTileX, WbSnapshot.FocusTileZ, true);
+                // RPG 使用自己拥有的化身；旧 Set 会造无敌国王，不能再从这条路径偷偷造出来。
+                if (sess.Lease == null)
+                {
+                    WbMcBridge.McPlayerActor.Set(sess.SelfId, sess.Name,
+                        WbSnapshot.FocusTileX, WbSnapshot.FocusTileZ, true);
+                }
                 int ncx = FloorDiv((int)Math.Floor(x), 16);
                 int ncz = FloorDiv((int)Math.Floor(z), 16);
                 if (ncx != sess.CenterCx || ncz != sess.CenterCz)
@@ -624,6 +724,20 @@ public sealed class McServer
                 return true;
             }
             case SbAcceptTeleportation:
+            {
+                if (body.Length - body.Position < 1) return true;
+                int teleportId;
+                try { teleportId = McWire.ReadVarInt(body); }
+                catch { return true; }
+                if (teleportId != 0 && teleportId == sess.AwaitingTeleportId)
+                {
+                    sess.AwaitingTeleportId = 0;
+                    sess.TeleportAccepted = true;
+                    if (sess.Lease != null)
+                        WbMcBridge.Main.Log("[mc] " + sess.Who + ": teleport " + teleportId + " accepted");
+                }
+                return true;
+            }
             case SbChunkBatchReceived:
             case SbKeepAlive:
             case SbMoveRot:
@@ -639,6 +753,11 @@ public sealed class McServer
                 }
                 int targetEntity = McWire.ReadVarInt(body);
                 int action = McWire.ReadVarInt(body);
+                if (sess.Lease != null)
+                {
+                    // P0 先封住旧固定伤害路径；P1 的 RPG 战斗另走带攻击者的 getHit。
+                    return true;
+                }
                 if (action == 1)
                 {
                     long nowAtk = WbMcBridge.WbClock.Ms;
@@ -911,6 +1030,111 @@ public sealed class McServer
         }
     }
 
+    /// <summary>
+    /// 验证投影里实际会生成的方块：脚下实心且非水/岩浆、脚和头两格为空，
+    /// 并检查四邻同高，避免把玩家塞进树、建筑或水墙。结构投影来自与发块相同的 BuildSections。
+    /// </summary>
+    private sealed class RpgSpawnProbe
+    {
+        private readonly Session _sess;
+        private int _cx = int.MinValue;
+        private int _cz = int.MinValue;
+        private McChunkBody.Section[] _sections;
+
+        internal RpgSpawnProbe(Session sess) { _sess = sess; }
+
+        private McChunkBody.Section[] Sections(int cx, int cz)
+        {
+            if (_sections == null || cx != _cx || cz != _cz)
+            {
+                _sections = McChunkBody.BuildSections(cx, cz, _sess.MapW, _sess.MapH,
+                    _sess.Tiles, _sess.Kinds, _sess.YGrid, _sess.Props, _sess.Biomes,
+                    _sess.BiomeNames, BlocksPerTile, _sess.WaterTop);
+                _cx = cx;
+                _cz = cz;
+            }
+            return _sections;
+        }
+
+        internal bool IsSafe(int tileX, int tileY, out int feetY, out int blockX, out int blockZ)
+        {
+            feetY = 0;
+            blockX = tileX * BlocksPerTile + BlocksPerTile / 2;
+            blockZ = (_sess.MapH - 1 - tileY) * BlocksPerTile + BlocksPerTile / 2;
+            if (tileX < 0 || tileY < 0 || tileX >= _sess.MapW || tileY >= _sess.MapH ||
+                blockX < 0 || blockZ < 0 ||
+                blockX >= _sess.MapW * BlocksPerTile || blockZ >= _sess.MapH * BlocksPerTile)
+                return false;
+
+            feetY = McChunkBody.SurfaceAt(_sess.YGrid, _sess.MapW, _sess.MapH, blockX, blockZ, BlocksPerTile) + 1;
+            if (feetY <= McChunkBody.SeaLevel || feetY > 250) return false;
+            int[] offsets = { 0, 0, 1, 0, -1, 0, 0, 1, 0, -1 };
+            for (int i = 0; i < offsets.Length; i += 2)
+            {
+                int wx = blockX + offsets[i];
+                int wz = blockZ + offsets[i + 1];
+                int cx = FloorDiv(wx, 16);
+                int cz = FloorDiv(wz, 16);
+                var sections = Sections(cx, cz);
+                int below = McChunkBody.GetWorld(sections, cx, cz, wx, feetY - 1, wz);
+                if (below == McChunkBody.Blocks.Air || below == McChunkBody.Blocks.Water ||
+                    below == McChunkBody.Blocks.Lava)
+                    return false;
+                if (McChunkBody.GetWorld(sections, cx, cz, wx, feetY, wz) != McChunkBody.Blocks.Air ||
+                    McChunkBody.GetWorld(sections, cx, cz, wx, feetY + 1, wz) != McChunkBody.Blocks.Air ||
+                    McChunkBody.GetWorld(sections, cx, cz, wx, feetY + 2, wz) != McChunkBody.Blocks.Air)
+                    return false;
+            }
+            return true;
+        }
+    }
+
+    private static bool PickRpgSpawn(Session sess, int hintX, int hintY, out int tileX, out int tileY)
+    {
+        tileX = -1;
+        tileY = -1;
+        var probe = new RpgSpawnProbe(sess);
+        if (hintX >= 0 && hintY >= 0 &&
+            ScanRpgSpawn(probe, hintX, hintY, Math.Min(48, Math.Max(sess.MapW, sess.MapH)), out tileX, out tileY))
+            return true;
+
+        int fx, fy;
+        FindSpawn(sess, out fx, out fy);
+        return ScanRpgSpawn(probe, fx, fy, Math.Min(24, Math.Max(sess.MapW, sess.MapH)), out tileX, out tileY);
+    }
+
+    private static bool ScanRpgSpawn(RpgSpawnProbe probe, int centerX, int centerY, int maxRadius,
+        out int tileX, out int tileY)
+    {
+        tileX = -1;
+        tileY = -1;
+        int feet, bx, bz;
+        for (int radius = 0; radius <= maxRadius; radius++)
+        {
+            for (int dy = -radius; dy <= radius; dy++)
+            {
+                for (int dx = -radius; dx <= radius; dx++)
+                {
+                    if (Math.Max(Math.Abs(dx), Math.Abs(dy)) != radius) continue;
+                    int x = centerX + dx;
+                    int y = centerY + dy;
+                    if (probe.IsSafe(x, y, out feet, out bx, out bz))
+                    {
+                        tileX = x;
+                        tileY = y;
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static int RpgFeetY(Session sess, int blockX, int blockZ)
+    {
+        return McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, blockX, blockZ, BlocksPerTile) + 1;
+    }
+
     /// <summary>从地图中心向外找最近的一块陆地格子作为出生点</summary>
     private static void FindSpawn(Session sess, out int tx, out int tz)
     {
@@ -956,19 +1180,27 @@ public sealed class McServer
         }));
     }
 
-    /// <summary>把玩家放到指定坐标（绝对坐标，teleport id 复用 0）</summary>
-    private static void SendPosition(System.Net.Sockets.NetworkStream s, double x, double y, double z)
+    /// <summary>
+    /// 把玩家放到指定坐标：flag 是原生 u8（不是 VarInt），teleport id 会话内单调递增；
+    /// 收包方必须回匹配的 accept_teleportation 才解除本会话的传送门禁。
+    /// </summary>
+    private static int SendPosition(Session sess, double x, double y, double z, float yaw, float pitch)
     {
-        McWire.Send(s, McWire.Frame(PlayPlayerPosition, b =>
+        if (sess.TeleportSeq >= int.MaxValue) sess.TeleportSeq = 0L;
+        int teleportId = (int)++sess.TeleportSeq;
+        sess.AwaitingTeleportId = teleportId;
+        sess.TeleportAccepted = false;
+        McWire.Send(sess.S, McWire.Frame(PlayPlayerPosition, b =>
         {
             McWire.WriteDouble(b, x);
             McWire.WriteDouble(b, y);
             McWire.WriteDouble(b, z);
-            McWire.WriteFloat(b, 0f);          // yaw
-            McWire.WriteFloat(b, 0f);          // pitch
-            McWire.WriteVarInt(b, 0);          // flags: 全部绝对坐标
-            McWire.WriteVarInt(b, 0);          // teleport id
+            McWire.WriteFloat(b, yaw);
+            McWire.WriteFloat(b, pitch);
+            b.WriteByte(0);                    // flags: 全部绝对坐标（u8）
+            McWire.WriteVarInt(b, teleportId);  // 单调递增的传送 ID
         }));
+        return teleportId;
     }
 
     /// <summary>
@@ -1212,12 +1444,36 @@ public sealed class McServer
     {
         try
         {
-            McWire.Send(s, McWire.Frame(0, b => McWire.WriteString(b, "{\"text\":\"" + reason + "\"}")));
+            McWire.Send(s, McWire.Frame(0, b => WriteNbtTextComponent(b, reason)));
         }
         catch (Exception e)
         {
             WbMcBridge.Main.Log("[mc] disconnect send failed: " + e.Message);
         }
+    }
+
+    private static void SendPlayDisconnect(NetworkStream s, string reason)
+    {
+        try
+        {
+            McWire.Send(s, McWire.Frame(PlayDisconnect, b => WriteNbtTextComponent(b, reason)));
+        }
+        catch (Exception e)
+        {
+            WbMcBridge.Main.Log("[mc] play disconnect send failed: " + e.Message);
+        }
+    }
+
+    /// <summary>1.21.1 网络文本组件：匿名 NBT 字符串根（type 8 + u16 modified UTF-8 长度 + bytes）。</summary>
+    private static void WriteNbtTextComponent(Stream s, string text)
+    {
+        string value = text ?? string.Empty;
+        byte[] bytes = Encoding.UTF8.GetBytes(value);
+        if (bytes.Length > 65535) throw new InvalidDataException("Text component too long.");
+        s.WriteByte(8);
+        s.WriteByte((byte)(bytes.Length >> 8));
+        s.WriteByte((byte)(bytes.Length & 0xFF));
+        s.Write(bytes, 0, bytes.Length);
     }
 
     /// <summary>MC 用户名只留 1~16 个字母数字下划线；这个名字会直接写进 WorldBox 单位名。</summary>

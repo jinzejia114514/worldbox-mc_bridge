@@ -18,6 +18,9 @@ public class WbFrame
     /// <summary>帧序号：地形真的变了才 +1</summary>
     public long seq;
 
+    /// <summary>产生这份快照的 WorldBox 装载代次；同尺寸换图/重载也会变化。</summary>
+    public long worldEpoch;
+
     public int w;
     public int h;
     public bool paused;
@@ -975,6 +978,33 @@ public static class WbSnapshot
     public static void ForceRescan()
     {
         _tiles = null;
+        DirtyTiles.MarkAll();
+    }
+
+    /// <summary>
+    /// 世界装载/清空时丢弃上一世界的采集状态。WorldBox 同尺寸重载会原地复用
+    /// WorldTile 和单位 id，所以不能靠尺寸/引用/编号判断旧帧是否仍有效。
+    /// </summary>
+    public static void ResetForWorldChange()
+    {
+        _tiles = null;
+        _heights = null;
+        _bases = null;
+        _props = null;
+        _biomes = null;
+        _w = 0;
+        _h = 0;
+        _prevHp.Clear();
+        _prevX.Clear();
+        _prevY.Clear();
+        _seen.Clear();
+        _eventWindow.Clear();
+        _eventRound = 0;
+        _lastActors = _noActors;
+        _lastKingdoms = _noKingdoms;
+        _lastEvents = new List<WbEvent>();
+        _nextActorAt = 0f;
+        _nextVerifyAt = 0f;
         DirtyTiles.MarkAll();
     }
 }
