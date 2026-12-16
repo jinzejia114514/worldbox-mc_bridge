@@ -67,6 +67,7 @@ namespace WbMcBridge.Rpg
         internal bool TownBusy;
         internal bool TownBlocked;
         internal string TownBlockedReason;
+        internal readonly List<RpgPendingKillCredit> PendingKillCredits = new List<RpgPendingKillCredit>();
     }
 
     internal struct RpgLeaseView

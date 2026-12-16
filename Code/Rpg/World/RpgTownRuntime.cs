@@ -25,6 +25,11 @@ namespace WbMcBridge.Rpg
         CraftRecipe = 5
     }
 
+    internal sealed class RpgPendingKillCredit
+    {
+        internal readonly List<string> QuestInstanceIds = new List<string>();
+    }
+
     internal sealed class RpgTownToken
     {
         internal string Nonce;
@@ -103,6 +108,7 @@ namespace WbMcBridge.Rpg
             lease.TownBusy = false;
             lease.TownBlocked = false;
             lease.TownBlockedReason = null;
+            lease.PendingKillCredits.Clear();
         }
 
         internal static void ValidateTownProfile(List<RpgQuestProgress> quests, ref bool valid)
@@ -282,16 +288,20 @@ namespace WbMcBridge.Rpg
                     lease.TownBlockedReason = actualOk ? null : error;
                     if (actualOk) lease.SaveError = null;
 
+                    // 写盘期间确认的击杀按原任务 InstanceId 记账；成功提交候选或失败保留原状态后
+                    // 都只应用一次，不会被候选快照冲掉，也不会转给后来接取的委托。
+                    ApplyPendingKillCreditsLocked(lease);
+
                     // 候选写盘期间发生的死亡/关闭/换图：先确定候选是否成功，再按确定后的状态
-                    // 做光标归位/死亡收尾，并作为后续快照落盘；不会让未确认候选落入普通保存。
+                    // 做光标归位/死亡收尾，并排定后续快照覆盖已提交版本。
                     bool lifecycleDeferred = lease.Closed || lease.LifeState == RpgLifeState.Dead;
                     if (lifecycleDeferred)
                     {
                         ReturnCursorOnLifecycleLocked(lease);
                         lease.Dirty = true;
-                        if (!string.IsNullOrEmpty(lease.ProfilePath))
-                            FlushLeaseLocked(lease, "post-claim lifecycle");
                     }
+                    if (lease.Dirty && !string.IsNullOrEmpty(lease.ProfilePath))
+                        FlushLeaseLocked(lease, lifecycleDeferred ? "post-claim lifecycle" : "post-claim follow-up");
                     if (!string.IsNullOrEmpty(lease.ProfilePath))
                         PendingClaimPaths.Remove(lease.ProfilePath);
                 }
@@ -1465,6 +1475,25 @@ namespace WbMcBridge.Rpg
             float dx = targetX - (ax + 0.5f);
             float dy = targetY - (ay + 0.5f);
             bool inRegion = dx * dx + dy * dy <= QuestBanditRadiusTiles * QuestBanditRadiusTiles;
+            if (!inRegion) return;
+            if (lease.TownBusy)
+            {
+                // 只记录击杀发生时已经存在且符合条件的任务实例；候选提交后不覆盖、不转赠给后来接取的委托。
+                RpgPendingKillCredit credit = null;
+                for (int i = 0; i < lease.Quests.Count; i++)
+                {
+                    RpgQuestProgress q = lease.Quests[i];
+                    if (q == null || q.InstanceId == null) continue;
+                    if (q.Key == RpgTownRules.QuestBanditPatrol && q.State == RpgTownRules.StateActive &&
+                        q.Required > 0 && q.Progress >= 0 && q.Progress < q.Required)
+                    {
+                        if (credit == null) credit = new RpgPendingKillCredit();
+                        credit.QuestInstanceIds.Add(q.InstanceId);
+                    }
+                }
+                if (credit != null) lease.PendingKillCredits.Add(credit);
+                return;
+            }
             for (int i = 0; i < lease.Quests.Count; i++)
             {
                 if (RpgTownRules.RecordBanditKill(lease.Quests[i], targetAssetId, true, inRegion))
@@ -1473,6 +1502,35 @@ namespace WbMcBridge.Rpg
                     break;
                 }
             }
+        }
+
+        private static bool ApplyPendingKillCreditsLocked(RpgLease lease)
+        {
+            if (lease == null || lease.PendingKillCredits.Count == 0) return false;
+            bool changed = false;
+            for (int c = 0; c < lease.PendingKillCredits.Count; c++)
+            {
+                RpgPendingKillCredit credit = lease.PendingKillCredits[c];
+                if (credit == null) continue;
+                for (int k = 0; k < credit.QuestInstanceIds.Count; k++)
+                {
+                    string instanceId = credit.QuestInstanceIds[k];
+                    if (lease.Quests == null) continue;
+                    for (int q = 0; q < lease.Quests.Count; q++)
+                    {
+                        RpgQuestProgress quest = lease.Quests[q];
+                        if (quest != null && quest.InstanceId == instanceId &&
+                            RpgTownRules.RecordBanditKill(quest, RpgTownRules.TargetBandit, true, true))
+                        {
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            lease.PendingKillCredits.Clear();
+            if (changed) lease.Dirty = true;
+            return changed;
         }
 
         internal static void ResetTownRuntimeLocked()
