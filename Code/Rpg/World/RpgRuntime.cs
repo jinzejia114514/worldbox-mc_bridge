@@ -57,6 +57,7 @@ namespace WbMcBridge.Rpg
         internal int SelectedHotbar;
         internal long LastItemUseMs;
         internal int PendingUseItemIntents;
+        internal RpgPlayerView VisibilityView;
     }
 
     internal struct RpgLeaseView
@@ -70,6 +71,7 @@ namespace WbMcBridge.Rpg
         internal long LifeId;
         internal long DeathSerial;
         internal long AvatarId;
+        internal RpgPlayerView Visibility;
     }
 
     internal sealed class RpgJoinResult

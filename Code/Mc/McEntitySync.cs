@@ -104,7 +104,8 @@ public sealed class McEntitySync
     }
 
     /// <summary>
-    /// 按当前帧同步。返回 "spawn/move/remove" 计数，供日志用。
+    /// 旧模式入口：按 <paramref name="frame"/>.actors（全局采集列表）同步，并消费全局
+    /// <paramref name="frame"/>.events 播受击/死亡动画；保持旧创造/全局焦点行为的原样。
     /// <para><paramref name="selfUnitId"/> 是发起同步那个玩家自己的化身单位 id：
     /// 那是玩家本人，不能再变成一只兔子出现在他自己眼前。</para>
     /// </summary>
@@ -117,12 +118,46 @@ public sealed class McEntitySync
         // 列表引用先抓成局部变量：主线程每 50 ms 就换一份新的单位表，
         // 边遍历边读 frame.actors 会拿到两份不同的表，越界或者漏读。
         // 换表本身是整份替换、发布后不再改，抓到这个引用就是稳定快照。
-        List<WbActor> list = frame != null ? frame.actors : null;
-        if (list == null || yGrid == null)
+        IReadOnlyList<WbActor> list = frame != null ? frame.actors : null;
+        UpdateCore(s, frame, list, px, py, pz, yGrid, mapW, mapH, blocksPerTile,
+            radiusBlocks, maxEntities, selfUnitId, true);
+    }
+
+    /// <summary>
+    /// RPG 入口：按调用方给出的显式不可变单位列表同步（如每位玩家独立的
+    /// <c>RpgPlayerView.Actors</c>），半径/上限照常筛选。
+    /// <para>**不读取也不消费** <paramref name="frame"/>.events：RPG 的死亡真值不来自全局
+    /// WbEvent（全局焦点/截断会让远处玩家的事件缺失）。列表里消失的单位只 remove 实体，
+    /// 不发 entity_status 也不进入死亡等待，死亡动画由 RPG 层按本体确认的死亡另行处理。</para>
+    /// <para><paramref name="frame"/> 仅为调用约定保留，可传 null；<paramref name="selfUnitId"/>
+    /// 仍排除玩家自己的化身。</para>
+    /// </summary>
+    public void Update(
+        NetworkStream s, WbFrame frame, IReadOnlyList<WbActor> actors,
+        double px, double py, double pz,
+        float[] yGrid, int mapW, int mapH, int blocksPerTile,
+        double radiusBlocks, int maxEntities, long selfUnitId)
+    {
+        UpdateCore(s, frame, actors, px, py, pz, yGrid, mapW, mapH, blocksPerTile,
+            radiusBlocks, maxEntities, selfUnitId, false);
+    }
+
+    /// <summary>
+    /// 同步核心：列表可能是全局列表（<paramref name="consumeGlobalEvents"/> = true，保持旧行为）
+    /// 或玩家独立快照（false，不碰全局事件窗口）。两条路径共用同一套 spawn/move/remove 逻辑。
+    /// </summary>
+    private void UpdateCore(
+        NetworkStream s, WbFrame frame, IReadOnlyList<WbActor> actors,
+        double px, double py, double pz,
+        float[] yGrid, int mapW, int mapH, int blocksPerTile,
+        double radiusBlocks, int maxEntities, long selfUnitId,
+        bool consumeGlobalEvents)
+    {
+        if (actors == null || yGrid == null)
         {
             return;
         }
-        int count = list.Count;
+        int count = actors.Count;
 
         double r2 = radiusBlocks * radiusBlocks;
         var alive = new HashSet<long>();
@@ -131,7 +166,7 @@ public sealed class McEntitySync
 
         for (int i = 0; i < count; i++)
         {
-            WbActor a = list[i];
+            WbActor a = actors[i];
             if (a == null || !a.alive)
             {
                 continue;
@@ -162,9 +197,12 @@ public sealed class McEntitySync
         }
 
         // 受击 / 死亡：**必须排在删除之前**，否则「这一帧发现它死了」会先被下面的删除逻辑
-        // 把实体 remove 掉，死亡动画还没开始就没了。
+        // 把实体 remove 掉，死亡动画还没开始就没了。RPG 显式列表路径不消费全局事件。
         long nowMs = WbMcBridge.WbClock.Ms;
-        ConsumeEvents(s, frame, nowMs);
+        if (consumeGlobalEvents)
+        {
+            ConsumeEvents(s, frame, nowMs);
+        }
 
         // 消失的：死亡 / 走远 / 从帧里掉了
         List<int> removed = null;

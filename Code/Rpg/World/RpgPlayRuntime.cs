@@ -19,6 +19,8 @@ namespace WbMcBridge.Rpg
         private const float MeleeReachTiles = 3.5f / 4f;
         private const float UnarmedDamage = 12f;
         private const int MaxAttackIntents = 32;
+        private static readonly List<RpgViewRequest> ViewRequests = new List<RpgViewRequest>();
+        private static readonly List<RpgLease> ViewLeases = new List<RpgLease>();
 
         private sealed class PlayRequest
         {
@@ -89,6 +91,7 @@ namespace WbMcBridge.Rpg
             lease.AttackTargets.Clear();
             lease.KillCount = 0L;
             lease.LastKilledActorId = 0L;
+            lease.VisibilityView = null;
             InitializeInventoryLocked(lease);
         }
 
@@ -223,6 +226,7 @@ namespace WbMcBridge.Rpg
                 view.LifeId = lease.LifeId;
                 view.DeathSerial = lease.DeathSerial;
                 view.AvatarId = lease.Avatar != null ? lease.Avatar.ActorId : -1L;
+                view.Visibility = view.Dead ? null : lease.VisibilityView;
                 return true;
             }
         }
@@ -342,6 +346,7 @@ namespace WbMcBridge.Rpg
             lease.PoseSeq = lease.AppliedPoseSeq = 1L;
             lease.LastAttackMs = 0L;
             lease.AttackTargets.Clear();
+            lease.VisibilityView = null;
             lease.Dirty = true;
             Main.Log("[rpg] avatar spawned player=" + lease.PlayerKey + " actor=" + avatar.ActorId
                 + " life=" + avatar.LifeId + " tile=" + tileX + "," + tileY + " hp=" + avatar.Hp + "/" + avatar.MaxHp);
@@ -394,6 +399,7 @@ namespace WbMcBridge.Rpg
                 lease.Profile.HealthRatio = avatar.HealthRatio;
             }
             UpdateKillCandidatesLocked();
+            RebuildVisibilityLocked();
         }
 
         private static void ApplyPendingAttacksLocked(RpgLease lease)
@@ -502,6 +508,51 @@ namespace WbMcBridge.Rpg
             }
         }
 
+        /// <summary>
+        /// 主线程每次 Tick 为每个存活 RPG 玩家独立选可见单位（96 方块/64 个）。
+        /// 不写全局 WbSnapshot.Focus；连接线程只拿不可变的 RpgPlayerView。
+        /// </summary>
+        private static void RebuildVisibilityLocked()
+        {
+            ViewRequests.Clear();
+            ViewLeases.Clear();
+            foreach (RpgLease lease in Leases.Values)
+            {
+                lease.VisibilityView = null;
+                if (!lease.Started || lease.LifeState != RpgLifeState.Alive || lease.Avatar == null)
+                    continue;
+                float vx, vy;
+                RpgVisibility.FromBlockPosition(lease.McX, lease.McZ, MapBox.height, out vx, out vy);
+                ViewRequests.Add(new RpgViewRequest
+                {
+                    PlayerKey = lease.PlayerKey,
+                    X = vx,
+                    Y = vy,
+                    RadiusBlocks = RpgVisibility.DefaultRadiusBlocks,
+                    MaxUnits = RpgVisibility.DefaultMaxUnits,
+                    MapW = MapBox.width,
+                    MapH = MapBox.height,
+                    WorldEpoch = _epoch
+                });
+                ViewLeases.Add(lease);
+            }
+            if (ViewRequests.Count == 0 || MapBox.instance == null) return;
+            try
+            {
+                List<RpgPlayerView> views = RpgVisibility.Build(MapBox.instance, ViewRequests);
+                for (int i = 0; i < ViewLeases.Count && i < views.Count; i++)
+                {
+                    RpgPlayerView view = views[i];
+                    if (view != null && view.IsValid && view.WorldEpoch == _epoch)
+                        ViewLeases[i].VisibilityView = view;
+                }
+            }
+            catch (Exception e)
+            {
+                Main.Log("[rpg] per-player visibility build failed: " + e.Message);
+            }
+        }
+
         private static bool UnitPosition(Actor actor, out Vector2 pos)
         {
             pos = default(Vector2);
@@ -528,6 +579,7 @@ namespace WbMcBridge.Rpg
             lease.Avatar = null;
             lease.Hp = 0;
             lease.HasPose = false;
+            lease.VisibilityView = null;
             lease.AttackTargets.Clear();
             ReturnCursorOnLifecycleLocked(lease);
             lease.Profile.Dead = true;
@@ -581,6 +633,7 @@ namespace WbMcBridge.Rpg
             }
             lease.HasPose = false;
             lease.AttackTargets.Clear();
+            lease.VisibilityView = null;
         }
 
         private static void OnWorldEndLocked(string reason)
@@ -590,6 +643,7 @@ namespace WbMcBridge.Rpg
                 foreach (RpgLease lease in Leases.Values) OnLeaseReleaseLocked(lease);
             }
             KillCandidates.Clear();
+            RpgVisibility.ResetForWorldChange();
         }
 
         private static void FailPlayRequestsLocked(string message)

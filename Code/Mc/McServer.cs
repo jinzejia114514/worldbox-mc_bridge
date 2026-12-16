@@ -655,9 +655,25 @@ public sealed class McServer
                         long excludeAvatar = sess.Lease != null
                             ? WbMcBridge.Rpg.RpgRuntime.CurrentAvatarId(sess.Lease)
                             : WbMcBridge.McPlayerActor.AvatarIdOf(sess.SelfId);
-                        sess.Entities.Update(s, cur, sess.PX, sess.PY, sess.PZ,
-                            sess.YGrid, sess.MapW, sess.MapH, BlocksPerTile,
-                            EntityRadiusBlocks, EntityMaxCount, excludeAvatar);
+                        if (sess.Lease != null)
+                        {
+                            WbMcBridge.Rpg.RpgLeaseView leaseView;
+                            if (WbMcBridge.Rpg.RpgRuntime.TryGetLeaseView(sess.Lease, out leaseView) &&
+                                leaseView.Valid && leaseView.Visibility != null &&
+                                leaseView.Visibility.IsValid &&
+                                leaseView.Visibility.WorldEpoch == cur.worldEpoch)
+                            {
+                                sess.Entities.Update(s, cur, leaseView.Visibility.Actors,
+                                    sess.PX, sess.PY, sess.PZ, sess.YGrid, sess.MapW, sess.MapH,
+                                    BlocksPerTile, EntityRadiusBlocks, EntityMaxCount, excludeAvatar);
+                            }
+                        }
+                        else
+                        {
+                            sess.Entities.Update(s, cur, sess.PX, sess.PY, sess.PZ,
+                                sess.YGrid, sess.MapW, sess.MapH, BlocksPerTile,
+                                EntityRadiusBlocks, EntityMaxCount, excludeAvatar);
+                        }
                     }
 
                     if (cur.seq == sess.FrameSeq)
