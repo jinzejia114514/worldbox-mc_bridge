@@ -596,7 +596,7 @@ namespace WbMcBridge.Rpg
             lease.Profile.HealthRatio = 0;
             lease.Dirty = true;
             Main.Log("[rpg] avatar confirmed dead player=" + lease.PlayerKey + " life=" + lease.LifeId);
-            FlushLeaseLocked(lease, "death");
+            if (!lease.TownBusy) FlushLeaseLocked(lease, "death");
         }
 
         private static long NextDeathSerialLocked()
@@ -645,9 +645,6 @@ namespace WbMcBridge.Rpg
             lease.AttackTargets.Clear();
             lease.VisibilityView = null;
             lease.TownTokens.Clear();
-            lease.TownBusy = false;
-            lease.TownBlocked = false;
-            lease.TownBlockedReason = null;
         }
 
         private static void OnWorldEndLocked(string reason)

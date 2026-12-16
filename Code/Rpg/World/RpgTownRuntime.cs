@@ -65,6 +65,8 @@ namespace WbMcBridge.Rpg
             internal bool Cancelled;
             internal List<RpgTownMessage> Result;
             internal List<RpgTownMessage> SuccessMessages;
+            internal RpgProfile CandidateProfile;
+            internal RpgInventory CandidateInventory;
         }
 
         private sealed class TownSaveOutcome
@@ -73,12 +75,15 @@ namespace WbMcBridge.Rpg
             internal RpgLease Lease;
             internal bool Ok;
             internal string Error;
+            internal RpgProfile CandidateProfile;
+            internal RpgInventory CandidateInventory;
         }
 
         private static readonly List<TownRequest> TownRequests = new List<TownRequest>();
         private static readonly List<TownRequest> TownWaiting = new List<TownRequest>();
         private static readonly List<TownSaveOutcome> TownSaveOutcomes = new List<TownSaveOutcome>();
         private static readonly Dictionary<string, long> NodeCooldowns = new Dictionary<string, long>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, long> TownRoleBindings = new Dictionary<string, long>(StringComparer.Ordinal);
 
         internal static void InitializeTownLocked(RpgLease lease)
         {
@@ -179,7 +184,7 @@ namespace WbMcBridge.Rpg
                 if (!lease.Started || lease.LifeState != RpgLifeState.Alive || lease.Quests == null) continue;
                 if (now < lease.TownNextCheckMs) continue;
                 lease.TownNextCheckMs = now + TownRefreshIntervalMs;
-                if (RefreshQuestProgressLocked(lease)) lease.Dirty = true;
+                if (!lease.TownBusy && RefreshQuestProgressLocked(lease)) lease.Dirty = true;
                 PruneExpiredTokensLocked(lease, now);
             }
         }
@@ -237,44 +242,144 @@ namespace WbMcBridge.Rpg
             {
                 TownSaveOutcome outcome = outcomes[i];
                 RpgLease lease = outcome.Lease;
+                bool actualOk = outcome.Ok;
+                string error = outcome.Error;
                 if (lease != null)
                 {
+                    if (actualOk)
+                    {
+                        if (outcome.CandidateProfile == null || outcome.CandidateInventory == null)
+                        {
+                            actualOk = false;
+                            error = "claim_candidate_missing";
+                        }
+                        else if (IsCurrentLeaseLocked(lease) && !lease.Closed)
+                        {
+                            if (!CommitClaimCandidateLocked(lease, outcome))
+                            {
+                                actualOk = false;
+                                error = "claim_commit_failed";
+                            }
+                        }
+                    }
                     lease.TownBusy = false;
-                    lease.TownBlocked = !outcome.Ok;
-                    lease.TownBlockedReason = outcome.Ok ? null : outcome.Error;
+                    lease.TownBlocked = !actualOk;
+                    lease.TownBlockedReason = actualOk ? null : error;
+                    if (actualOk) lease.SaveError = null;
                 }
                 TownRequest request = outcome.Request;
                 if (request == null) continue;
                 TownWaiting.Remove(request);
                 if (request.Cancelled || request.Processed) continue;
-                if (outcome.Ok)
+                if (actualOk)
                 {
                     request.Result = request.SuccessMessages ?? TownFail("已保存");
                 }
                 else
                 {
-                    request.Result = TownFail("保存确认失败，交易未完成提示；请重连后再试：" + (outcome.Error ?? "unknown"));
+                    request.Result = TownFail("保存确认失败，奖励未提交；交易已暂停：" + (error ?? "unknown"));
                 }
                 request.Processed = true;
                 request.Done.Set();
             }
         }
 
-        private static void DeferUntilSavedLocked(TownRequest request, List<RpgTownMessage> successMessages)
+        /// <summary>
+        /// 交付奖励先写候选副本，保存成功前绝不改运行中的库存/任务/金币。确认成功后才在主线程提交；
+        /// 失败则候选作废、内存状态保持原样并暂停后续交易。
+        /// </summary>
+        private static bool DeferClaimCandidateSaveLocked(RpgLease lease, TownRequest request,
+            RpgProfile candidateProfile, RpgInventory candidateInventory, List<RpgTownMessage> successMessages,
+            out string error)
         {
-            RpgLease lease = request.Lease;
+            error = null;
             lease.TownBusy = true;
             request.SuccessMessages = successMessages;
-            FlushLeaseWithCompletionLocked(lease, "town claim", delegate(bool ok, string error)
+            request.CandidateProfile = candidateProfile;
+            request.CandidateInventory = candidateInventory;
+            string snapshot;
+            try
+            {
+                if (candidateProfile.Revision < long.MaxValue) candidateProfile.Revision++;
+                snapshot = RpgProfileStore.Freeze(candidateProfile);
+            }
+            catch (Exception e)
+            {
+                lease.TownBusy = false;
+                error = e.Message;
+                return false;
+            }
+
+            Action<bool, string> completed = delegate(bool ok, string saveError)
             {
                 lock (Gate)
                 {
-                    TownSaveOutcomes.Add(new TownSaveOutcome
+                    if (ok)
                     {
-                        Request = request, Lease = lease, Ok = ok, Error = error
-                    });
+                        TownSaveOutcomes.Add(new TownSaveOutcome
+                        {
+                            Request = request, Lease = lease, Ok = true,
+                            CandidateProfile = candidateProfile, CandidateInventory = candidateInventory
+                        });
+                    }
+                    else
+                    {
+                        lease.SaveError = saveError;
+                        TownSaveOutcomes.Add(new TownSaveOutcome
+                        {
+                            Request = request, Lease = lease, Ok = false, Error = saveError
+                        });
+                    }
                 }
-            });
+            };
+
+            if (lease.ProfilePath == null)
+            {
+                completed(true, null);
+                return true;
+            }
+            try
+            {
+                RpgSaveWorkers.Enqueue(lease.ProfilePath, snapshot, completed);
+                return true;
+            }
+            catch (Exception e)
+            {
+                lease.TownBusy = false;
+                lease.SaveError = e.Message;
+                error = e.Message;
+                return false;
+            }
+        }
+
+        private static bool CommitClaimCandidateLocked(RpgLease lease, TownSaveOutcome outcome)
+        {
+            try
+            {
+                RpgProfile live = lease.Profile;
+                RpgProfile candidate = outcome.CandidateProfile;
+                // 保存期间仍可能变化的非交易字段以主线程实时值为准。
+                candidate.Food = live.Food;
+                candidate.HealthRatio = live.HealthRatio;
+                candidate.Dead = live.Dead;
+                candidate.SelectedHotbar = lease.SelectedHotbar;
+                lease.Profile = candidate;
+                lease.Quests = candidate.Quests ?? new List<RpgQuestProgress>();
+                lease.Inventory = outcome.CandidateInventory;
+                lease.PendingRewards = candidate.PendingRewards ?? new List<RpgStack>();
+                lease.SelectedHotbar = candidate.SelectedHotbar;
+                lease.InventoryStateId = lease.InventoryStateId == int.MaxValue ? 0 : lease.InventoryStateId + 1;
+                lease.InventoryRevision++;
+                SyncProfileInventoryLocked(lease);
+                lease.Dirty = false;
+                Main.Log("[rpg] claim confirmed and committed player=" + lease.PlayerKey + " revision=" + candidate.Revision);
+                return true;
+            }
+            catch (Exception e)
+            {
+                Main.Log("[rpg] claim candidate commit failed: " + e.Message);
+                return false;
+            }
         }
 
         // ------------------------------------------------------------------
@@ -939,11 +1044,29 @@ namespace WbMcBridge.Rpg
             if (quest == null) return TownFail("任务实例不存在。");
             if (!string.Equals(quest.CityId, _options.CityId.ToString(), StringComparison.Ordinal))
                 return TownFail("任务不属于当前城镇。");
-            RpgQuestProgress candidate = quest.Clone();
-            RpgTownRules.ItemPlan plan;
-            string error = null;
             if (!RpgTownRules.IsDeliverable(quest, herbCount))
                 return TownFail("还不能交付：物品或进度尚未满足。");
+
+            RpgProfile candidateProfile;
+            try { candidateProfile = RpgProfileStore.Clone(lease.Profile); }
+            catch (Exception e) { return TownFail("无法建立存档候选副本：" + e.Message); }
+            if (candidateProfile == null || candidateProfile.Quests == null)
+                return TownFail("无法建立存档候选副本。");
+            int candidateIndex = -1;
+            for (int i = 0; i < candidateProfile.Quests.Count; i++)
+            {
+                if (candidateProfile.Quests[i] != null &&
+                    candidateProfile.Quests[i].InstanceId == instanceId)
+                {
+                    candidateIndex = i;
+                    break;
+                }
+            }
+            if (candidateIndex < 0) return TownFail("任务实例不存在。");
+
+            RpgQuestProgress candidate = candidateProfile.Quests[candidateIndex];
+            RpgTownRules.ItemPlan plan;
+            string error = null;
             if (!RpgTownRules.TryClaim(candidate, herbCount, out plan, out error) || plan == null)
                 return TownFail("还不能交付：" + error);
 
@@ -951,21 +1074,22 @@ namespace WbMcBridge.Rpg
             string applyError;
             if (!TryApplyItemPlanLocked(lease.Inventory, plan, out trial, out applyError))
                 return TownFail("背包无法完成交付：" + applyError);
-            long newGold = (long)lease.Profile.Gold + plan.GoldDelta;
-            long newXp = (long)lease.Profile.Experience + plan.XpDelta;
+            long newGold = (long)candidateProfile.Gold + plan.GoldDelta;
+            long newXp = (long)candidateProfile.Experience + plan.XpDelta;
             if (newGold < 0 || newGold > int.MaxValue || newXp < 0 || newXp > int.MaxValue)
                 return TownFail("奖励数值越界。");
 
-            lease.Inventory = trial;
-            lease.Quests[questIndex] = candidate;
-            lease.Profile.Gold = (int)newGold;
-            lease.Profile.Experience = (int)newXp;
-            AdvanceInventoryLocked(lease);
-            lease.Dirty = true;
+            // 只修改候选副本和 trial 库存；保存确认成功前运行态保持原样。
+            candidateProfile.Inventory = new List<RpgStack>(trial.SnapshotSlots());
+            candidateProfile.Cursor = trial.Cursor;
+            candidateProfile.Gold = (int)newGold;
+            candidateProfile.Experience = (int)newXp;
             string msg = "交付 " + QuestName(candidate.Key) + "：获得 " + plan.GoldDelta + " 金币、" +
                 plan.XpDelta + " 经验。";
             List<RpgTownMessage> success = TownFail(msg);
-            DeferUntilSavedLocked(request, success);
+            string saveError;
+            if (!DeferClaimCandidateSaveLocked(lease, request, candidateProfile, trial, success, out saveError))
+                return TownFail("保存准备失败：" + saveError);
             deferred = true;
             return null;
         }
@@ -1080,12 +1204,15 @@ namespace WbMcBridge.Rpg
         internal static void ResetTownRuntimeLocked()
         {
             NodeCooldowns.Clear();
+            TownRoleBindings.Clear();
             foreach (RpgLease lease in Leases.Values)
             {
                 lease.TownTokens.Clear();
-                lease.TownBusy = false;
-                lease.TownBlocked = false;
-                lease.TownBlockedReason = null;
+                if (!lease.TownBusy)
+                {
+                    lease.TownBlocked = false;
+                    lease.TownBlockedReason = null;
+                }
             }
             // 关闭/换图时所有等待中的请求立即失败返回，避免连接线程挂到超时。
             for (int i = 0; i < TownRequests.Count; i++)

@@ -575,7 +575,7 @@ namespace WbMcBridge.Rpg
                 OnLeaseReleaseLocked(lease);
                 Leases.Remove(lease.PlayerKey);
                 lease.Closed = true;
-                if (lease.Dirty) FlushLeaseLocked(lease, "disconnect");
+                if (lease.Dirty && !lease.TownBusy) FlushLeaseLocked(lease, "disconnect");
             }
             ReleaseRequests.Clear();
         }
@@ -752,7 +752,7 @@ namespace WbMcBridge.Rpg
             _nextPeriodicSaveMs = now + PeriodicSaveMs;
             foreach (RpgLease lease in Leases.Values)
             {
-                if (lease.Dirty && !lease.Closed) FlushLeaseLocked(lease, "periodic");
+                if (lease.Dirty && !lease.Closed && !lease.TownBusy) FlushLeaseLocked(lease, "periodic");
             }
         }
 
@@ -809,7 +809,7 @@ namespace WbMcBridge.Rpg
             {
                 RpgLease lease = old[i];
                 lease.Closed = true;
-                if (lease.Dirty) FlushLeaseLocked(lease, reason);
+                if (lease.Dirty && !lease.TownBusy) FlushLeaseLocked(lease, reason);
             }
         }
 

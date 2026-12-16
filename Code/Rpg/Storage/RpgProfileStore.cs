@@ -165,6 +165,16 @@ namespace WbMcBridge.Rpg
             }
         }
 
+        internal static RpgProfile Clone(RpgProfile profile)
+        {
+            if (profile == null) return null;
+            string json = Freeze(profile);
+            RpgProfile copy = JsonConvert.DeserializeObject<RpgProfile>(json, Settings);
+            if (copy == null || !copy.HealthyData())
+                throw new InvalidDataException("RPG profile clone failed validation.");
+            return copy;
+        }
+
         internal static RpgProfile Load(string path, out bool recovered)
         {
             recovered = false;
