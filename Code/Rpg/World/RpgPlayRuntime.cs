@@ -301,6 +301,12 @@ namespace WbMcBridge.Rpg
                 view.MaxHp = lease.MaxHp;
                 view.Food = lease.Profile != null ? lease.Profile.Food : 20;
                 view.Experience = lease.Profile != null ? lease.Profile.Experience : 0;
+                view.Gold = lease.Profile != null ? lease.Profile.Gold : 0;
+                view.OpenQuests = lease.Quests != null ? RpgTownRules.CountOpenQuests(lease.Quests) : 0;
+                view.CityName = lease.StatusCityName ?? "";
+                view.CompassModeLabel = lease.CompassModeLabel ?? "营地";
+                view.CompassTargetLabel = lease.CompassTargetLabel ?? "未找到目标";
+                view.CompassHasTarget = lease.CompassHasTarget;
                 view.LifeId = lease.LifeId;
                 view.DeathSerial = lease.DeathSerial;
                 view.AvatarId = lease.Avatar != null ? lease.Avatar.ActorId : -1L;

@@ -8,11 +8,20 @@ namespace WbMcBridge.Rpg
     {
         internal string Text;
         internal string Command;
+        internal string Color;
+        internal bool Bold;
+        internal bool Underlined;
+        internal string Hover;
 
-        internal RpgTownMessage(string text, string command = null)
+        internal RpgTownMessage(string text, string command = null, string color = null,
+            bool bold = false, bool underlined = false, string hover = null)
         {
             Text = text;
             Command = command;
+            Color = color;
+            Bold = bold;
+            Underlined = underlined;
+            Hover = hover;
         }
     }
 
@@ -109,6 +118,14 @@ namespace WbMcBridge.Rpg
             lease.TownBlocked = false;
             lease.TownBlockedReason = null;
             lease.PendingKillCredits.Clear();
+            lease.CompassMode = CompassModeCamp;
+            lease.CompassModeLabel = "营地";
+            lease.CompassHasTarget = false;
+            lease.CompassTargetBlockX = 0;
+            lease.CompassTargetBlockY = 64;
+            lease.CompassTargetBlockZ = 0;
+            lease.CompassTargetLabel = "未找到目标";
+            lease.StatusCityName = null;
         }
 
         internal static void ValidateTownProfile(List<RpgQuestProgress> quests, ref bool valid)
@@ -186,8 +203,269 @@ namespace WbMcBridge.Rpg
         private static List<RpgTownMessage> TownFail(string text)
         {
             var list = new List<RpgTownMessage>(1);
-            list.Add(new RpgTownMessage(text));
+            list.Add(new RpgTownMessage(text, null, "red"));
             return list;
+        }
+
+        private static RpgTownMessage Title(string text)
+        {
+            return new RpgTownMessage(text, null, "gold", true);
+        }
+
+        private static RpgTownMessage Note(string text)
+        {
+            return new RpgTownMessage(text, null, "gray");
+        }
+
+        private static RpgTownMessage Good(string text)
+        {
+            return new RpgTownMessage(text, null, "green");
+        }
+
+        private static List<RpgTownMessage> Single(RpgTownMessage message)
+        {
+            var list = new List<RpgTownMessage>(1);
+            if (message != null) list.Add(message);
+            return list;
+        }
+
+        private static RpgTownMessage Action(string text, string command, string color = "aqua", string hover = null)
+        {
+            return new RpgTownMessage(text, command, color, false, true,
+                string.IsNullOrEmpty(hover) ? "点击执行：" + command : hover);
+        }
+
+        // ------------------------------------------------------------------
+        // 指南针模式与目标解析（只作用于 RPG 背包中的指南针）
+        // ------------------------------------------------------------------
+
+        private const string CompassModeCamp = "camp";
+        private const string CompassModeGiver = "giver";
+        private const string CompassModeMerchant = "merchant";
+        private const string CompassModeTower = "tower";
+        private const string CompassModeNode = "node";
+
+        private static readonly string[] CompassModes = new string[]
+        {
+            CompassModeCamp, CompassModeGiver, CompassModeMerchant, CompassModeTower, CompassModeNode
+        };
+
+        private static bool TryNormalizeCompassMode(string raw, out string mode)
+        {
+            string text = (raw ?? string.Empty).Trim().ToLowerInvariant();
+            if (text == "营地") text = CompassModeCamp;
+            else if (text == "委托人") text = CompassModeGiver;
+            else if (text == "商人") text = CompassModeMerchant;
+            else if (text == "哨塔") text = CompassModeTower;
+            else if (text == "采集点") text = CompassModeNode;
+            for (int i = 0; i < CompassModes.Length; i++)
+            {
+                if (CompassModes[i] == text)
+                {
+                    mode = text;
+                    return true;
+                }
+            }
+            mode = null;
+            return false;
+        }
+
+        private static string NormalizeCompassMode(string raw)
+        {
+            string mode;
+            return TryNormalizeCompassMode(raw, out mode) ? mode : CompassModeCamp;
+        }
+
+        private static string CompassModeDisplay(string mode)
+        {
+            switch (NormalizeCompassMode(mode))
+            {
+                case CompassModeGiver: return "委托人";
+                case CompassModeMerchant: return "商人";
+                case CompassModeTower: return "哨塔";
+                case CompassModeNode: return "采集点";
+                default: return "营地";
+            }
+        }
+
+        private static bool TryTileBlockPos(int tileX, int tileY, out int bx, out int by, out int bz)
+        {
+            bx = 0;
+            by = 64;
+            bz = 0;
+            if (tileX < 0 || tileY < 0 || MapBox.width <= 0 || MapBox.height <= 0) return false;
+            bx = tileX * McServer.BlocksPerTile + McServer.BlocksPerTile / 2;
+            bz = (MapBox.height - 1 - tileY) * McServer.BlocksPerTile + McServer.BlocksPerTile / 2;
+            return true;
+        }
+
+        private static bool TryActorBlockPos(Actor actor, out int bx, out int by, out int bz)
+        {
+            bx = 0;
+            by = 64;
+            bz = 0;
+            if (actor == null || MapBox.height <= 0) return false;
+            UnityEngine.Vector2 p = actor.current_position;
+            bx = (int)Math.Floor(p.x * McServer.BlocksPerTile);
+            bz = (int)Math.Floor((MapBox.height - p.y) * McServer.BlocksPerTile);
+            return true;
+        }
+
+        private static string CompassTargetText(RpgLease lease)
+        {
+            if (lease == null) return "未找到目标";
+            if (!lease.CompassHasTarget)
+                return string.IsNullOrEmpty(lease.CompassTargetLabel) ? "未找到目标" : lease.CompassTargetLabel;
+            return (string.IsNullOrEmpty(lease.CompassTargetLabel) ? "目标" : lease.CompassTargetLabel) +
+                " (" + lease.CompassTargetBlockX + "," + lease.CompassTargetBlockZ + ")";
+        }
+
+        /// <summary>
+        /// 在主线程按当前指南针模式解析目标并把目标坐标写进租约；坐标只用于 UI/指南针组件，
+        /// 不是移动或交互授权。目标变化时递增库存展示版本，让连接线程重发指南针组件。
+        /// </summary>
+        private static void UpdateCompassTargetLocked(RpgLease lease, City city)
+        {
+            if (lease == null) return;
+            string mode = NormalizeCompassMode(lease.CompassMode);
+            City resolvedCity = city;
+            if (resolvedCity == null)
+            {
+                string ignored;
+                TryResolveCityLocked(lease, out resolvedCity, out ignored);
+            }
+
+            bool hasTarget = false;
+            int bx = 0, by = 64, bz = 0;
+            string label = "未找到目标";
+            if (resolvedCity != null)
+            {
+                if (mode == CompassModeCamp)
+                {
+                    int tx, ty;
+                    if (TryGetCityAnchor(resolvedCity, out tx, out ty) &&
+                        TryTileBlockPos(tx, ty, out bx, out by, out bz))
+                    {
+                        hasTarget = true;
+                        label = "营地(" + tx + "," + ty + ")";
+                    }
+                }
+                else if (mode == CompassModeGiver)
+                {
+                    Actor giver = ResolveGiverLocked(resolvedCity);
+                    if (TryActorBlockPos(giver, out bx, out by, out bz))
+                    {
+                        hasTarget = true;
+                        label = "委托人";
+                    }
+                }
+                else if (mode == CompassModeMerchant)
+                {
+                    Actor giver = ResolveGiverLocked(resolvedCity);
+                    Actor merchant = ResolveMerchantLocked(resolvedCity, giver);
+                    if (TryActorBlockPos(merchant, out bx, out by, out bz))
+                    {
+                        hasTarget = true;
+                        label = "商人";
+                    }
+                }
+                else if (mode == CompassModeTower)
+                {
+                    int tx, ty;
+                    if (RpgTownWorld.TryFindWatchTower(resolvedCity, out tx, out ty, out _) &&
+                        TryTileBlockPos(tx, ty, out bx, out by, out bz))
+                    {
+                        hasTarget = true;
+                        label = "哨塔(" + tx + "," + ty + ")";
+                    }
+                }
+                else if (mode == CompassModeNode && _options != null && _options.ResourceNodes != null)
+                {
+                    for (int i = 0; i < _options.ResourceNodes.Count; i++)
+                    {
+                        RpgResourceNodeOption node = _options.ResourceNodes[i];
+                        if (node == null) continue;
+                        Building building;
+                        string assetId, error;
+                        if (!RpgTownWorld.TryGetResourceBuildingAt(node.TileX, node.TileY,
+                                out building, out assetId, out error) ||
+                            !string.Equals(assetId, node.AssetId, StringComparison.Ordinal))
+                            continue;
+                        if (TryTileBlockPos(node.TileX, node.TileY, out bx, out by, out bz))
+                        {
+                            hasTarget = true;
+                            label = "采集点(" + node.NodeId + ")";
+                            break;
+                        }
+                    }
+                }
+            }
+
+            string modeLabel = CompassModeDisplay(mode);
+            bool changed = lease.CompassHasTarget != hasTarget ||
+                lease.CompassTargetBlockX != bx || lease.CompassTargetBlockY != by || lease.CompassTargetBlockZ != bz ||
+                !string.Equals(lease.CompassMode ?? string.Empty, mode, StringComparison.Ordinal) ||
+                !string.Equals(lease.CompassModeLabel ?? string.Empty, modeLabel, StringComparison.Ordinal) ||
+                !string.Equals(lease.CompassTargetLabel ?? string.Empty, label, StringComparison.Ordinal);
+            lease.CompassMode = mode;
+            lease.CompassModeLabel = modeLabel;
+            lease.CompassHasTarget = hasTarget;
+            lease.CompassTargetBlockX = bx;
+            lease.CompassTargetBlockY = by;
+            lease.CompassTargetBlockZ = bz;
+            lease.CompassTargetLabel = label;
+            if (changed) MarkInventoryPresentationChangedLocked(lease);
+        }
+
+        private static void SetCompassModeLocked(RpgLease lease, string mode)
+        {
+            string previous = lease.CompassMode ?? CompassModeCamp;
+            lease.CompassMode = mode;
+            City city;
+            string error;
+            bool hasCity = TryResolveCityLocked(lease, out city, out error);
+            UpdateCompassTargetLocked(lease, hasCity ? city : null);
+            if (!string.Equals(previous, mode, StringComparison.Ordinal))
+                MarkInventoryPresentationChangedLocked(lease);
+        }
+
+        private static List<RpgTownMessage> CompassMenuLocked(RpgLease lease, string prefix = null)
+        {
+            var messages = new List<RpgTownMessage>();
+            if (!string.IsNullOrEmpty(prefix)) messages.Add(Good(prefix));
+            string current = NormalizeCompassMode(lease.CompassMode);
+            messages.Add(Title("【冒险指南针】当前：" + CompassModeDisplay(current)));
+            messages.Add(Note("目标：" + CompassTargetText(lease)));
+            for (int i = 0; i < CompassModes.Length; i++)
+            {
+                string mode = CompassModes[i];
+                bool selected = mode == current;
+                string display = CompassModeDisplay(mode);
+                string command = "/wbrpg compass " + mode;
+                messages.Add(new RpgTownMessage(
+                    (selected ? "▶ " : "・") + display + (selected ? "（当前）" : ""),
+                    command,
+                    selected ? "green" : "aqua",
+                    selected,
+                    !selected,
+                    "点击切换指南针到：" + display));
+            }
+            messages.Add(Note("也可直接输入 /wbrpg compass camp|giver|merchant|tower|node。"));
+            return messages;
+        }
+
+        private static List<RpgTownMessage> HandleCompassCommandLocked(RpgLease lease, string[] parts, out bool deferred)
+        {
+            deferred = false;
+            if (parts.Length == 2)
+                return CompassMenuLocked(lease);
+            if (parts.Length != 3)
+                return TownFail("用法：/wbrpg compass [camp|giver|merchant|tower|node]");
+            string mode;
+            if (!TryNormalizeCompassMode(parts[2], out mode))
+                return TownFail("未知指南针模式：" + parts[2] + "（camp / giver / merchant / tower / node）");
+            SetCompassModeLocked(lease, mode);
+            return CompassMenuLocked(lease, "指南针已切换到：" + CompassModeDisplay(mode));
         }
 
         // ------------------------------------------------------------------
@@ -207,6 +485,15 @@ namespace WbMcBridge.Rpg
                 if (now < lease.TownNextCheckMs) continue;
                 lease.TownNextCheckMs = now + TownRefreshIntervalMs;
                 if (!lease.TownBusy && RefreshQuestProgressLocked(lease)) lease.Dirty = true;
+                if (!lease.TownBusy)
+                {
+                    City compassCity;
+                    string compassError;
+                    bool hasCompassCity = TryResolveCityLocked(lease, out compassCity, out compassError);
+                    lease.StatusCityName = hasCompassCity && compassCity != null && compassCity.data != null
+                        ? compassCity.data.name : null;
+                    UpdateCompassTargetLocked(lease, hasCompassCity ? compassCity : null);
+                }
                 PruneExpiredTokensLocked(lease, now);
             }
         }
@@ -881,9 +1168,9 @@ namespace WbMcBridge.Rpg
             string role = giver != null ? "giver" : "board";
             long actorId = giver != null ? ActorIdOf(giver) : 0L;
             string cityName = city != null && city.data != null ? city.data.name : "城镇";
-            messages.Add(new RpgTownMessage("【" + cityName + "】" + (giver != null ? "委托人与任务" : "告示板与任务")));
+            messages.Add(Title("【" + cityName + "】" + (giver != null ? "委托人与任务" : "告示板与任务")));
             if (RpgTownRules.CountOpenQuests(lease.Quests) >= RpgTownRules.MaxOpenQuests)
-                messages.Add(new RpgTownMessage("同时最多三条未领取委托；请先交付或放弃。"));
+                messages.Add(new RpgTownMessage("同时最多三条未领取委托；请先交付或放弃。", null, "yellow"));
             int herbCount = lease.Inventory != null ? lease.Inventory.Count(RpgTownRules.ItemHerb) : 0;
             for (int i = 0; i < RpgTownRules.QuestTemplates.Count; i++)
             {
@@ -904,42 +1191,42 @@ namespace WbMcBridge.Rpg
                     {
                         string cmd = AddTokenLocked(lease, RpgTownTokenKind.DeliverQuest, template.TemplateId,
                             existing.InstanceId, role, actorId);
-                        messages.Add(new RpgTownMessage("交付：" + template.DisplayName + "（" +
-                            existing.Progress + "/" + existing.Required + "）", cmd));
+                        messages.Add(Action("交付：" + template.DisplayName + "（" +
+                            existing.Progress + "/" + existing.Required + "）", cmd, "green", "点击交付并领取奖励"));
                     }
                     else
                     {
-                        messages.Add(new RpgTownMessage(QuestStatusText(existing)));
+                        messages.Add(Note(QuestStatusText(existing)));
                     }
                     continue;
                 }
                 if (RpgTownRules.CountOpenQuests(lease.Quests) >= RpgTownRules.MaxOpenQuests) continue;
                 if (giver == null && !TryGetCityGiverSpecies(city, template.TemplateId, out _))
                 {
-                    messages.Add(new RpgTownMessage("暂不可接：" + template.DisplayName + "（本城没有对应居民物种）"));
+                    messages.Add(Note("暂不可接：" + template.DisplayName + "（本城没有对应居民物种）"));
                     continue;
                 }
                 string readyError;
                 if (!CheckQuestTargetReadyLocked(lease, city, template.TemplateId, out readyError))
                 {
-                    messages.Add(new RpgTownMessage("暂不可接：" + template.DisplayName + "（" + readyError + "）"));
+                    messages.Add(Note("暂不可接：" + template.DisplayName + "（" + readyError + "）"));
                     continue;
                 }
                 string acceptCmd = AddTokenLocked(lease, RpgTownTokenKind.AcceptQuest, template.TemplateId, null,
                     role, actorId);
-                messages.Add(new RpgTownMessage("接取：" + template.DisplayName + "（奖励 " +
-                    template.RewardMoney + " 金 / " + template.RewardXp + " XP）", acceptCmd));
+                messages.Add(Action("接取：" + template.DisplayName + "（奖励 " +
+                    template.RewardMoney + " 金 / " + template.RewardXp + " XP）", acceptCmd, "aqua", "点击接取委托"));
             }
-            messages.Add(new RpgTownMessage("查看任务与待领物：/wbrpg journal"));
+            messages.Add(Action("任务日志 / 待领物：/wbrpg journal", "/wbrpg journal", "yellow", "点击打开任务日志"));
             if (lease.PendingRewards != null && lease.PendingRewards.Count > 0)
-                messages.Add(new RpgTownMessage("有 " + lease.PendingRewards.Count + " 件待领物。", "/wbrpg claim"));
+                messages.Add(Action("领取待领物 ×" + lease.PendingRewards.Count, "/wbrpg claim", "green", "点击领取待领物"));
             return messages;
         }
 
         private static List<RpgTownMessage> OpenMerchantMenuLocked(RpgLease lease, City city, Actor merchant)
         {
             List<RpgTownMessage> messages = new List<RpgTownMessage>();
-            messages.Add(new RpgTownMessage("【商人】金币：" + lease.Profile.Gold));
+            messages.Add(Title("【商人】金币：" + lease.Profile.Gold));
             for (int i = 0; i < RpgTownRules.ShopOffers.Count; i++)
             {
                 RpgTownRules.ShopOffer offer = RpgTownRules.ShopOffers[i];
@@ -950,25 +1237,27 @@ namespace WbMcBridge.Rpg
                 string label = offer.MerchantSells
                     ? "购买：" + item.DisplayName + " ×1（" + offer.UnitPrice + " 金）"
                     : "出售：" + item.DisplayName + " ×1（+" + offer.UnitPrice + " 金）";
-                messages.Add(new RpgTownMessage(label, cmd));
+                messages.Add(Action(label, cmd, offer.MerchantSells ? "green" : "yellow",
+                    offer.MerchantSells ? "点击购买" : "点击出售"));
             }
-            messages.Add(new RpgTownMessage("任务日志：/wbrpg journal"));
+            messages.Add(Action("任务日志：/wbrpg journal", "/wbrpg journal", "yellow", "点击打开任务日志"));
             return messages;
         }
 
         private static List<RpgTownMessage> OpenCampMenuLocked(RpgLease lease, City city)
         {
             List<RpgTownMessage> messages = new List<RpgTownMessage>();
-            messages.Add(new RpgTownMessage("【营地工作台】"));
+            messages.Add(Title("【营地工作台】指南针模式：" + CompassModeDisplay(lease.CompassMode)));
             for (int i = 0; i < RpgTownRules.Recipes.Count; i++)
             {
                 RpgTownRules.Recipe recipe = RpgTownRules.Recipes[i];
                 string cmd = AddTokenLocked(lease, RpgTownTokenKind.CraftRecipe, recipe.Key, null, "camp", 0L);
-                messages.Add(new RpgTownMessage("制作：" + recipe.DisplayName, cmd));
+                messages.Add(Action("制作：" + recipe.DisplayName, cmd, "aqua", "点击制作"));
             }
-            messages.Add(new RpgTownMessage("任务日志：/wbrpg journal"));
+            messages.Add(Action("任务日志：/wbrpg journal", "/wbrpg journal", "yellow", "点击打开任务日志"));
+            messages.Add(Action("切换指南针：/wbrpg compass", "/wbrpg compass", "light_purple", "点击打开指南针菜单"));
             if (lease.PendingRewards != null && lease.PendingRewards.Count > 0)
-                messages.Add(new RpgTownMessage("领取待领物。", "/wbrpg claim"));
+                messages.Add(Action("领取待领物 ×" + lease.PendingRewards.Count, "/wbrpg claim", "green", "点击领取待领物"));
             return messages;
         }
 
@@ -1106,7 +1395,7 @@ namespace WbMcBridge.Rpg
             PendingNodeClaims.Add(cooldownKey);
             request.NodeCooldownKey = cooldownKey;
             request.NodeCooldownUntil = now + 30000L;
-            List<RpgTownMessage> success = TownFail("采集到 " + item.DisplayName + " ×" + node.Count + "。");
+            List<RpgTownMessage> success = Single(Good("采集到 " + item.DisplayName + " ×" + node.Count + "。"));
             if (!TryDeferTownSaveLocked(lease, request, candidate, trial, success, out error))
                 return TownFail("保存准备失败：" + error);
             return null;
@@ -1125,41 +1414,53 @@ namespace WbMcBridge.Rpg
             string[] parts = text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length == 0 || !string.Equals(parts[0], "wbrpg", StringComparison.OrdinalIgnoreCase))
                 return new List<RpgTownMessage>();
-            if (parts.Length == 1) return TownHelp();
+            if (parts.Length == 1) return TownHelp(lease);
             string sub = parts[1].ToLowerInvariant();
             if (sub == "journal") return TownJournalLocked(lease);
             if (sub == "claim") return ClaimPendingLocked(lease, request, out deferred);
+            if (sub == "compass") return HandleCompassCommandLocked(lease, parts, out deferred);
             if (sub == "choose" && parts.Length == 3)
                 return ChooseTokenLocked(lease, parts[2], request, out deferred);
-            return TownHelp();
+            return TownHelp(lease);
         }
 
-        private static List<RpgTownMessage> TownHelp()
+        private static List<RpgTownMessage> TownHelp(RpgLease lease)
         {
             var list = new List<RpgTownMessage>();
-            list.Add(new RpgTownMessage("可用命令：/wbrpg journal、/wbrpg claim、右键委托人或营地按钮。"));
+            list.Add(Title("【WorldBox RPG】可用操作（点击执行，也可手动输入）"));
+            list.Add(Action("任务日志  /wbrpg journal", "/wbrpg journal", "yellow"));
+            list.Add(Action("领取待领物  /wbrpg claim", "/wbrpg claim", "green"));
+            list.Add(Action("指南针菜单  /wbrpg compass", "/wbrpg compass", "aqua"));
+            list.Add(Note("右键委托人、商人或营地也能打开可点击菜单。"));
+            list.Add(new RpgTownMessage("当前指南针模式：" + CompassModeDisplay(lease != null ? lease.CompassMode : CompassModeCamp) +
+                "，目标：" + CompassTargetText(lease), null, "light_purple"));
             return list;
         }
 
         private static List<RpgTownMessage> TownJournalLocked(RpgLease lease)
         {
             var list = new List<RpgTownMessage>();
-            list.Add(new RpgTownMessage("金币 " + lease.Profile.Gold + "，经验 " + lease.Profile.Experience));
+            list.Add(Title("【任务日志】金币 " + lease.Profile.Gold + "，经验 " + lease.Profile.Experience));
             if (lease.Quests == null || lease.Quests.Count == 0)
             {
-                list.Add(new RpgTownMessage("还没有委托。"));
+                list.Add(Note("还没有委托。"));
             }
             else
             {
                 for (int i = 0; i < lease.Quests.Count; i++)
                 {
-                    if (lease.Quests[i] != null) list.Add(new RpgTownMessage(QuestStatusText(lease.Quests[i])));
+                    RpgQuestProgress quest = lease.Quests[i];
+                    if (quest == null) continue;
+                    string color = quest.State == RpgTownRules.StateActive ? "yellow" :
+                        quest.State == RpgTownRules.StateReadyToReport ? "green" : "gray";
+                    list.Add(new RpgTownMessage(QuestStatusText(quest), null, color));
                 }
             }
             if (lease.PendingRewards != null && lease.PendingRewards.Count > 0)
             {
-                list.Add(new RpgTownMessage("待领物：" + lease.PendingRewards.Count + " 件。", "/wbrpg claim"));
+                list.Add(Action("领取待领物 ×" + lease.PendingRewards.Count + "（/wbrpg claim）", "/wbrpg claim", "green"));
             }
+            list.Add(Action("指南针切换（/wbrpg compass）", "/wbrpg compass", "aqua"));
             return list;
         }
 
@@ -1194,7 +1495,7 @@ namespace WbMcBridge.Rpg
             if (!TryBuildInventoryCandidateLocked(lease, trial, out candidate, out error))
                 return TownFail("保存准备失败：" + error);
             candidate.PendingRewards = remaining;
-            List<RpgTownMessage> success = TownFail("已领取 " + moved + " 件待领物。");
+            List<RpgTownMessage> success = Single(Good("已领取 " + moved + " 件待领物。"));
             if (!TryDeferTownSaveLocked(lease, request, candidate, trial, success, out error))
                 return TownFail("保存准备失败：" + error);
             deferred = true;
@@ -1296,7 +1597,7 @@ namespace WbMcBridge.Rpg
                 accepted == null)
                 return TownFail("无法接取委托：" + error);
             candidate.Quests.Add(accepted);
-            List<RpgTownMessage> success = TownFail("已接取委托：" + QuestName(accepted.Key) + "。");
+            List<RpgTownMessage> success = Single(Good("已接取委托：" + QuestName(accepted.Key) + "。"));
             if (!TryDeferTownSaveLocked(lease, request, candidate, lease.Inventory, success, out error))
                 return TownFail("保存准备失败：" + error);
             deferred = true;
@@ -1366,7 +1667,7 @@ namespace WbMcBridge.Rpg
             candidateProfile.Experience = (int)newXp;
             string msg = "交付 " + QuestName(candidate.Key) + "：获得 " + plan.GoldDelta + " 金币、" +
                 plan.XpDelta + " 经验。";
-            List<RpgTownMessage> success = TownFail(msg);
+            List<RpgTownMessage> success = Single(Good(msg));
             string saveError;
             if (!DeferClaimCandidateSaveLocked(lease, request, candidateProfile, trial, success, out saveError))
                 return TownFail("保存准备失败：" + saveError);
@@ -1395,7 +1696,7 @@ namespace WbMcBridge.Rpg
             if (!TryBuildInventoryCandidateLocked(lease, trial, out candidate, out error))
                 return TownFail("保存准备失败：" + error);
             candidate.Gold = (int)newGold;
-            List<RpgTownMessage> success = TownFail("交易完成，金币：" + newGold + "。");
+            List<RpgTownMessage> success = Single(Good("交易完成，金币：" + newGold + "。"));
             if (!TryDeferTownSaveLocked(lease, request, candidate, trial, success, out error))
                 return TownFail("保存准备失败：" + error);
             deferred = true;
@@ -1419,7 +1720,7 @@ namespace WbMcBridge.Rpg
             RpgProfile candidate;
             if (!TryBuildInventoryCandidateLocked(lease, trial, out candidate, out error))
                 return TownFail("保存准备失败：" + error);
-            List<RpgTownMessage> success = TownFail("制作完成。");
+            List<RpgTownMessage> success = Single(Good("制作完成。"));
             if (!TryDeferTownSaveLocked(lease, request, candidate, trial, success, out error))
                 return TownFail("保存准备失败：" + error);
             deferred = true;

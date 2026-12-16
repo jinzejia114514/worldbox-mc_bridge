@@ -12,11 +12,26 @@ namespace WbMcBridge.Rpg
     {
         public int ItemId;
         public int Count;
+        // 仅 RPG 指南针使用；其他物品保持默认值，线格式仍是不带组件补丁的普通物品。
+        public bool IsRpgCompass;
+        public bool CompassHasTarget;
+        public int CompassTargetX;
+        public int CompassTargetY;
+        public int CompassTargetZ;
+        public string CompassModeLabel;
+        public string CompassTargetLabel;
 
         public McRpgStack(int itemId, int count)
         {
             ItemId = itemId;
             Count = count;
+            IsRpgCompass = false;
+            CompassHasTarget = false;
+            CompassTargetX = 0;
+            CompassTargetY = 0;
+            CompassTargetZ = 0;
+            CompassModeLabel = null;
+            CompassTargetLabel = null;
         }
 
         /// <summary>default(McRpgStack) 或 Count=0 均为空栈。</summary>
@@ -70,6 +85,11 @@ namespace WbMcBridge.Rpg
         public const int VanillaComponentTypeCount = 57;
         /// <summary>1.21.1 ItemStack codec 允许的最大数量（max_stack_size 最大 99）。</summary>
         public const int MaxItemCount = 99;
+        /// <summary>minecraft:compass 的 1.21.1 物品注册表 id。</summary>
+        public const int CompassItemId = 928;
+        private const int ComponentCustomName = 5;
+        private const int ComponentLore = 7;
+        private const int ComponentLodestoneTracker = 44;
         /// <summary>ServerboundContainerClickPacket.SLOTS_STREAM_CODEC 的上限。</summary>
         public const int MaxChangedSlots = 128;
 
@@ -250,8 +270,57 @@ namespace WbMcBridge.Rpg
 
             McWire.WriteVarInt(stream, stack.Count);
             McWire.WriteVarInt(stream, stack.ItemId);
-            McWire.WriteVarInt(stream, 0); // added component count
+            bool compass = stack.IsRpgCompass && stack.ItemId == CompassItemId;
+            McWire.WriteVarInt(stream, compass ? 3 : 0); // added component count
             McWire.WriteVarInt(stream, 0); // removed component count
+            if (compass) WriteCompassComponents(stream, stack);
+        }
+
+        /// <summary>
+        /// RPG 指南针的展示组件：自定义名字、两行 lore、以及用真实客户端指南针渲染逻辑指向目标的
+        /// lodestone_tracker。这个补丁只由 RPG 背包快照写入，正常模式物品栈不经过这里。
+        /// </summary>
+        private static void WriteCompassComponents(Stream stream, McRpgStack stack)
+        {
+            McWire.WriteVarInt(stream, ComponentCustomName);
+            McRpgTextWire.WriteRichComponent(stream, new[]
+            {
+                new RpgChatPart("冒险指南针", "aqua", true)
+            });
+
+            McWire.WriteVarInt(stream, ComponentLore);
+            string mode = string.IsNullOrEmpty(stack.CompassModeLabel) ? "营地" : stack.CompassModeLabel;
+            string targetLabel = string.IsNullOrEmpty(stack.CompassTargetLabel) ? "未找到目标" : stack.CompassTargetLabel;
+            string target = stack.CompassHasTarget
+                ? targetLabel + " (" + stack.CompassTargetX + "," + stack.CompassTargetZ + ")"
+                : targetLabel;
+            McWire.WriteVarInt(stream, 2);
+            McRpgTextWire.WriteRichComponent(stream, new[]
+            {
+                new RpgChatPart("模式：" + mode, "yellow")
+            });
+            McRpgTextWire.WriteRichComponent(stream, new[]
+            {
+                new RpgChatPart("目标：" + target, stack.CompassHasTarget ? "aqua" : "gray")
+            });
+
+            McWire.WriteVarInt(stream, ComponentLodestoneTracker);
+            if (stack.CompassHasTarget)
+            {
+                stream.WriteByte(1);
+                McWire.WriteString(stream, "minecraft:overworld");
+                McWire.WriteLong(stream, PackBlockPos(stack.CompassTargetX, stack.CompassTargetY, stack.CompassTargetZ));
+            }
+            else
+            {
+                stream.WriteByte(0);
+            }
+            stream.WriteByte(0); // tracked=false；针仍按目标 GlobalPos 渲染，由服务端权威更新
+        }
+
+        private static long PackBlockPos(int x, int y, int z)
+        {
+            return ((long)(x & 0x3FFFFFF) << 38) | ((long)(z & 0x3FFFFFF) << 12) | (long)(y & 0xFFF);
         }
 
         private static void WriteInt16(Stream s, int value)

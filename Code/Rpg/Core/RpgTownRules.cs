@@ -100,7 +100,8 @@ namespace WbMcBridge.Rpg
             Weapon = 0,
             Food = 1,
             Medical = 2,
-            Material = 3
+            Material = 3,
+            Tool = 4
         }
 
         public const int StateActive = (int)QuestState.Active;
@@ -137,6 +138,7 @@ namespace WbMcBridge.Rpg
         public const string ItemStone = "stone";
         public const string ItemOre = "ore";
         public const string ItemMeat = "meat";
+        public const string ItemCompass = "compass";
 
         public sealed class QuestDefinition
         {
@@ -379,7 +381,8 @@ namespace WbMcBridge.Rpg
             new ItemDefinition(ItemWood, "minecraft:oak_planks", "木材", ItemCategory.Material, 64, 0, -1, 0, 0),
             new ItemDefinition(ItemStone, "minecraft:cobblestone", "石料", ItemCategory.Material, 64, 0, -1, 0, 0),
             new ItemDefinition(ItemOre, "minecraft:raw_iron", "矿石", ItemCategory.Material, 64, 0, -1, 0, 0),
-            new ItemDefinition(ItemMeat, "minecraft:cooked_beef", "熟肉", ItemCategory.Food, 64, 0, -1, 0, 8)
+            new ItemDefinition(ItemMeat, "minecraft:cooked_beef", "熟肉", ItemCategory.Food, 64, 0, -1, 0, 8),
+            new ItemDefinition(ItemCompass, "minecraft:compass", "冒险指南针", ItemCategory.Tool, 1, 0, -1, 0, 0)
         };
 
         // 未来.md：2 草药 + 1 布 → 1 绷带；木/石/铁升级。护甲等留到后续阶段。

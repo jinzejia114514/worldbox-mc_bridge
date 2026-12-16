@@ -1,11 +1,35 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace WbMcBridge.Rpg
 {
+    /// <summary>一个带样式、点击和悬停提示的聊天/界面文本片段。只由服务端构造。</summary>
+    public sealed class RpgChatPart
+    {
+        internal string Text;
+        internal string Color;
+        internal bool Bold;
+        internal bool Underlined;
+        internal string ClickCommand;
+        internal string HoverText;
+
+        internal RpgChatPart(string text, string color = null, bool bold = false,
+            bool underlined = false, string clickCommand = null, string hoverText = null)
+        {
+            Text = text ?? string.Empty;
+            Color = color;
+            Bold = bold;
+            Underlined = underlined;
+            ClickCommand = clickCommand;
+            HoverText = hoverText;
+        }
+    }
+
     /// <summary>
     /// Java 1.21.1（协议 767）RPG 文本与命令树的包体编码。
     /// 这里只写包体字段；帧长度、包 id、发送与路由由调用方负责。
+    /// 本文件只被 RPG 会话路径使用，正常创造模式/基岩版不经过这些富文本发送入口。
     /// </summary>
     public static class McRpgTextWire
     {
@@ -16,41 +40,62 @@ namespace WbMcBridge.Rpg
         private const int BrigadierStringParserId = 5;
         private const int StringTypeSingleWord = 0;
 
+        private const byte TagByte = 1;
         private const byte TagEnd = 0;
         private const byte TagString = 8;
+        private const byte TagList = 9;
         private const byte TagCompound = 10;
 
         /// <summary>
         /// 写 declare_commands(17) 的包体：节点列表 + 根索引 0。
-        /// 树为 /wbrpg、/wbrpg journal、/wbrpg choose &lt;token&gt;、/wbrpg claim；
+        /// 树为 /wbrpg、/wbrpg journal、/wbrpg choose &lt;token&gt;、/wbrpg claim、
+        /// /wbrpg compass 及 compass &lt;camp|giver|merchant|tower|node&gt;；
         /// token 是 brigadier:string 的 SINGLE_WORD，非签名参数。
         /// </summary>
         public static void WriteCommands(Stream s)
         {
             if (s == null) throw new ArgumentNullException("s");
 
-            // 节点按 BFS 编号：0 root, 1 wbrpg, 2 journal, 3 choose, 4 claim, 5 token。
-            McWire.WriteVarInt(s, 6);
+            // 节点按编号：
+            // 0 root
+            // 1 wbrpg            子节点 2,3,4,6
+            // 2 journal
+            // 3 choose           子节点 5
+            // 4 claim
+            // 5 token（choose 的唯一子节点）
+            // 6 compass          子节点 7,8,9,10,11
+            // 7 camp
+            // 8 giver
+            // 9 merchant
+            // 10 tower
+            // 11 node
+            McWire.WriteVarInt(s, 12);
 
-            // 0 root：Root 节点没有 stub，不能执行；子节点是 wbrpg。
             WriteNode(s, NodeTypeRoot, 1);
-            // 1 wbrpg：可执行作为帮助，子节点 journal/choose/claim。
-            WriteNode(s, NodeTypeLiteral | FlagExecutable, 2, 3, 4);
+            WriteNode(s, NodeTypeLiteral | FlagExecutable, 2, 3, 4, 6);
             McWire.WriteString(s, "wbrpg");
-            // 2 journal：可执行。
             WriteNode(s, NodeTypeLiteral | FlagExecutable);
             McWire.WriteString(s, "journal");
-            // 3 choose：只是分组，不能独自执行；唯一子节点是 token 参数。
             WriteNode(s, NodeTypeLiteral, 5);
             McWire.WriteString(s, "choose");
-            // 4 claim：可执行，用于领取待领奖励。
             WriteNode(s, NodeTypeLiteral | FlagExecutable);
             McWire.WriteString(s, "claim");
-            // 5 token：可执行参数节点，brigadier:string + SINGLE_WORD（枚举 0）。
             WriteNode(s, NodeTypeArgument | FlagExecutable);
             McWire.WriteString(s, "token");
             McWire.WriteVarInt(s, BrigadierStringParserId);
             McWire.WriteVarInt(s, StringTypeSingleWord);
+            WriteNode(s, NodeTypeLiteral | FlagExecutable, 7, 8, 9, 10, 11);
+            McWire.WriteString(s, "compass");
+            WriteNode(s, NodeTypeLiteral | FlagExecutable);
+            McWire.WriteString(s, "camp");
+            WriteNode(s, NodeTypeLiteral | FlagExecutable);
+            McWire.WriteString(s, "giver");
+            WriteNode(s, NodeTypeLiteral | FlagExecutable);
+            McWire.WriteString(s, "merchant");
+            WriteNode(s, NodeTypeLiteral | FlagExecutable);
+            McWire.WriteString(s, "tower");
+            WriteNode(s, NodeTypeLiteral | FlagExecutable);
+            McWire.WriteString(s, "node");
 
             McWire.WriteVarInt(s, 0); // rootIndex
         }
@@ -68,6 +113,33 @@ namespace WbMcBridge.Rpg
             s.WriteByte(0); // ClientboundSystemChatPacket.overlay = false
         }
 
+        /// <summary>写单段带颜色/粗体/下划线/点击/悬停的 RPG 聊天行。</summary>
+        public static void WriteRichSystemChat(Stream s, RpgChatPart part)
+        {
+            if (s == null) throw new ArgumentNullException("s");
+            WriteRichComponent(s, part == null ? null : new[] { part });
+            s.WriteByte(0);
+        }
+
+        /// <summary>写多段带样式的 RPG 聊天行（同一行内不同颜色/点击区域）。</summary>
+        public static void WriteRichSystemChat(Stream s, IReadOnlyList<RpgChatPart> parts)
+        {
+            if (s == null) throw new ArgumentNullException("s");
+            WriteRichComponent(s, parts);
+            s.WriteByte(0);
+        }
+
+        /// <summary>
+        /// 写 clientbound tab_list(109) 包体：两个文本组件（header、footer）。
+        /// 只由 RPG 会话调用；正常创造模式不会发这个包。
+        /// </summary>
+        public static void WriteTabList(Stream s, IReadOnlyList<RpgChatPart> header, IReadOnlyList<RpgChatPart> footer)
+        {
+            if (s == null) throw new ArgumentNullException("s");
+            WriteRichComponent(s, header);
+            WriteRichComponent(s, footer);
+        }
+
         /// <summary>
         /// 写单个网络文本组件（anonymousNbt），供 kick_disconnect、死亡界面和
         /// action_bar 等只接 Component 的字段使用。不写包 id 或帧。
@@ -76,6 +148,81 @@ namespace WbMcBridge.Rpg
         {
             if (s == null) throw new ArgumentNullException("s");
             WriteNbtStringRoot(s, message ?? string.Empty);
+        }
+
+        /// <summary>
+        /// 写一个匿名 NBT 文本组件值（不带名字、不带外层长度），供物品组件 custom_name/lore 使用。
+        /// </summary>
+        public static void WriteRichComponent(Stream s, IReadOnlyList<RpgChatPart> parts)
+        {
+            if (s == null) throw new ArgumentNullException("s");
+            if (parts == null || parts.Count == 0)
+            {
+                WriteNbtStringRoot(s, string.Empty);
+                return;
+            }
+
+            if (parts.Count == 1 && IsPlain(parts[0]))
+            {
+                WriteNbtStringRoot(s, parts[0] != null ? parts[0].Text : string.Empty);
+                return;
+            }
+
+            s.WriteByte(TagCompound);
+            RpgChatPart first = parts[0] ?? new RpgChatPart(string.Empty);
+            WritePartFields(s, first);
+            if (parts.Count > 1)
+            {
+                WriteNamedTagHeader(s, TagList, "extra");
+                s.WriteByte(TagCompound); // list element type
+                WriteNbtInt(s, parts.Count - 1);
+                for (int i = 1; i < parts.Count; i++)
+                {
+                    WriteComponentValue(s, parts[i] ?? new RpgChatPart(string.Empty));
+                }
+            }
+            s.WriteByte(TagEnd);
+        }
+
+        private static bool IsPlain(RpgChatPart part)
+        {
+            return part == null || (string.IsNullOrEmpty(part.Color) && !part.Bold && !part.Underlined &&
+                string.IsNullOrEmpty(part.ClickCommand) && string.IsNullOrEmpty(part.HoverText));
+        }
+
+        // 作为 NBT list 元素写入时必须是 compound（列表元素类型已声明为 TAG_Compound）。
+        private static void WriteComponentValue(Stream s, RpgChatPart part)
+        {
+            part = part ?? new RpgChatPart(string.Empty);
+            s.WriteByte(TagCompound);
+            WritePartFields(s, part);
+            s.WriteByte(TagEnd);
+        }
+
+        private static void WritePartFields(Stream s, RpgChatPart part)
+        {
+            WriteNamedNbtString(s, "text", part.Text ?? string.Empty);
+            if (!string.IsNullOrEmpty(part.Color))
+                WriteNamedNbtString(s, "color", part.Color);
+            if (part.Bold)
+                WriteNamedNbtBool(s, "bold", true);
+            if (part.Underlined)
+                WriteNamedNbtBool(s, "underlined", true);
+            if (!string.IsNullOrEmpty(part.ClickCommand))
+            {
+                string clickValue = part.ClickCommand[0] == '/' ? part.ClickCommand : "/" + part.ClickCommand;
+                WriteNamedTagHeader(s, TagCompound, "clickEvent");
+                WriteNamedNbtString(s, "action", "run_command");
+                WriteNamedNbtString(s, "value", clickValue);
+                s.WriteByte(TagEnd);
+            }
+            if (!string.IsNullOrEmpty(part.HoverText))
+            {
+                WriteNamedTagHeader(s, TagCompound, "hoverEvent");
+                WriteNamedNbtString(s, "action", "show_text");
+                WriteNamedNbtString(s, "contents", part.HoverText);
+                s.WriteByte(TagEnd);
+            }
         }
 
         private static void WriteNode(Stream s, int flags, params int[] children)
@@ -125,10 +272,24 @@ namespace WbMcBridge.Rpg
             WriteNbtString(s, value);
         }
 
+        private static void WriteNamedNbtBool(Stream s, string name, bool value)
+        {
+            WriteNamedTagHeader(s, TagByte, name);
+            s.WriteByte(value ? (byte)1 : (byte)0);
+        }
+
         private static void WriteNamedTagHeader(Stream s, byte tagType, string name)
         {
             s.WriteByte(tagType);
             WriteNbtString(s, name);
+        }
+
+        private static void WriteNbtInt(Stream s, int value)
+        {
+            s.WriteByte((byte)((value >> 24) & 0xFF));
+            s.WriteByte((byte)((value >> 16) & 0xFF));
+            s.WriteByte((byte)((value >> 8) & 0xFF));
+            s.WriteByte((byte)(value & 0xFF));
         }
 
         /// <summary>

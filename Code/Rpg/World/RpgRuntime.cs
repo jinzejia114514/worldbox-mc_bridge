@@ -68,6 +68,16 @@ namespace WbMcBridge.Rpg
         internal bool TownBlocked;
         internal string TownBlockedReason;
         internal readonly List<RpgPendingKillCredit> PendingKillCredits = new List<RpgPendingKillCredit>();
+
+        // 指南针展示状态（只在主线程更新；连接线程经 RpgLeaseView 读取）
+        internal string CompassMode = "camp";
+        internal string CompassModeLabel = "营地";
+        internal bool CompassHasTarget;
+        internal int CompassTargetBlockX;
+        internal int CompassTargetBlockY = 64;
+        internal int CompassTargetBlockZ;
+        internal string CompassTargetLabel = "未找到目标";
+        internal string StatusCityName;
     }
 
     internal struct RpgLeaseView
@@ -82,6 +92,12 @@ namespace WbMcBridge.Rpg
         internal long DeathSerial;
         internal long AvatarId;
         internal RpgPlayerView Visibility;
+        internal int Gold;
+        internal int OpenQuests;
+        internal string CityName;
+        internal string CompassModeLabel;
+        internal string CompassTargetLabel;
+        internal bool CompassHasTarget;
     }
 
     internal sealed class RpgJoinResult

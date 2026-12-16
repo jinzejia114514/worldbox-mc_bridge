@@ -87,6 +87,7 @@ namespace WbMcBridge.Rpg
                 case RpgTownRules.ItemStone: return 35;
                 case RpgTownRules.ItemOre: return 810;
                 case RpgTownRules.ItemMeat: return 989;
+                case RpgTownRules.ItemCompass: return 928;
                 default: return 0;
             }
         }
@@ -99,6 +100,26 @@ namespace WbMcBridge.Rpg
                 if (inventory.GetSlot(i) != null) return false;
             }
             return true;
+        }
+
+        private static bool InventoryContainsKey(RpgInventory inventory, string key)
+        {
+            if (inventory == null || string.IsNullOrEmpty(key)) return false;
+            for (int i = 0; i < RpgInventory.SlotCount; i++)
+            {
+                RpgStack slot = inventory.GetSlot(i);
+                if (slot != null && string.Equals(slot.Key, key, StringComparison.Ordinal)) return true;
+            }
+            RpgStack cursor = inventory.Cursor;
+            return cursor != null && string.Equals(cursor.Key, key, StringComparison.Ordinal);
+        }
+
+        /// <summary>只改变展示层（如指南针目标/名字），不改库存内容，但让连接线程重发一次内容包。</summary>
+        internal static void MarkInventoryPresentationChangedLocked(RpgLease lease)
+        {
+            if (lease == null) return;
+            lease.InventoryStateId = lease.InventoryStateId == int.MaxValue ? 0 : lease.InventoryStateId + 1;
+            lease.InventoryRevision++;
         }
 
         private static List<RpgStack> EmptyInventorySlots()
@@ -131,6 +152,12 @@ namespace WbMcBridge.Rpg
                 lease.Inventory.TryAdd(RpgTownRules.ItemBread, 2);
                 lease.Profile.StarterKitGranted = true;
                 lease.Dirty = true;
+            }
+            // RPG 会话专属指南针：新档和旧档都保证至少有一枚，空格不足时下次登录再补。
+            if (!InventoryContainsKey(lease.Inventory, RpgTownRules.ItemCompass))
+            {
+                if (lease.Inventory.TryAdd(RpgTownRules.ItemCompass, 1))
+                    lease.Dirty = true;
             }
             SyncProfileInventoryLocked(lease);
         }
@@ -335,16 +362,35 @@ namespace WbMcBridge.Rpg
             {
                 RpgStack s = lease.Inventory.GetSlot(i);
                 if (s == null) continue;
-                int id = ItemIdFor(s.Key);
-                if (id > 0) items[i + 9] = new McRpgStack(id, s.Count);
+                McRpgStack wire = ToWireStack(lease, s);
+                if (!wire.IsEmpty) items[i + 9] = wire;
             }
             RpgStack cursor = lease.Inventory.Cursor;
             if (cursor != null)
             {
-                int id = ItemIdFor(cursor.Key);
-                if (id > 0) carried = new McRpgStack(id, cursor.Count);
+                McRpgStack wire = ToWireStack(lease, cursor);
+                if (!wire.IsEmpty) carried = wire;
             }
             return true;
+        }
+
+        private static McRpgStack ToWireStack(RpgLease lease, RpgStack s)
+        {
+            if (s == null) return McRpgStack.Empty;
+            int id = ItemIdFor(s.Key);
+            if (id <= 0) return McRpgStack.Empty;
+            var wire = new McRpgStack(id, s.Count);
+            if (s.Key == RpgTownRules.ItemCompass)
+            {
+                wire.IsRpgCompass = true;
+                wire.CompassHasTarget = lease != null && lease.CompassHasTarget;
+                wire.CompassTargetX = lease != null ? lease.CompassTargetBlockX : 0;
+                wire.CompassTargetY = lease != null ? lease.CompassTargetBlockY : 64;
+                wire.CompassTargetZ = lease != null ? lease.CompassTargetBlockZ : 0;
+                wire.CompassModeLabel = lease != null ? lease.CompassModeLabel : null;
+                wire.CompassTargetLabel = lease != null ? lease.CompassTargetLabel : null;
+            }
+            return wire;
         }
 
         internal static bool TryGetInventorySnapshot(RpgLease lease, out int stateId, out long revision,

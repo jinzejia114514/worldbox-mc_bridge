@@ -68,6 +68,7 @@ public sealed class McServer
     const int PlayCommands = 17;
     const int PlayKeepAlive = 38;
     const int PlaySystemChat = 108;
+    const int PlayTabList = 109;               // RPG TAB 头/脚状态（正常模式不发送）
     const int PlayChunkData = 39;               // level_chunk_with_light
     const int PlayChunkBatchStart = 13;         // 无字段
     const int PlayChunkBatchFinished = 12;      // VarInt 数量
@@ -352,6 +353,8 @@ public sealed class McServer
         public int RpgLastSentFood = -1;
         public int RpgLastSentXp = -1;
         public long RpgLastSentLifeId = -1L;
+        public long RpgTabNextMs;
+        public string RpgTabSignature;
         public long RpgInventoryRevision = -1L;
         public int RpgInventoryStateId = -1;
         public WbMcBridge.Rpg.RpgRuntime.PlayRequest PendingRespawn;
@@ -1661,6 +1664,52 @@ public sealed class McServer
     }
 
     /// <summary>
+    /// RPG 会话专属的 TAB 状态栏（tab_list 109：header/footer 两个文本组件）。
+    /// 只在 lease 存在且会话已启动时发送；正常 Java 创造模式/基岩版不调用本方法，
+    /// 不会给正常游戏界面塞入任何额外信息。移动/受伤/金币/任务变化才重发，并限制 500ms。
+    /// </summary>
+    private static void SyncRpgTabList(Session sess, WbMcBridge.Rpg.RpgLeaseView view)
+    {
+        if (sess == null || sess.S == null) return;
+        long now = WbMcBridge.WbClock.Ms;
+        if (now < sess.RpgTabNextMs) return;
+        sess.RpgTabNextMs = now + 500L;
+
+        int px = (int)Math.Floor(sess.PX);
+        int py = (int)Math.Floor(sess.PY);
+        int pz = (int)Math.Floor(sess.PZ);
+        string city = string.IsNullOrEmpty(view.CityName) ? "未绑定" : view.CityName;
+        string compass = (string.IsNullOrEmpty(view.CompassModeLabel) ? "营地" : view.CompassModeLabel) +
+            " · " + (view.CompassHasTarget && !string.IsNullOrEmpty(view.CompassTargetLabel)
+                ? view.CompassTargetLabel : "无目标");
+        string signature = (view.Dead ? "dead" : "alive") + "|" + view.Hp + "|" + view.MaxHp + "|" +
+            view.Food + "|" + view.Experience + "|" + view.Gold + "|" + view.OpenQuests + "|" +
+            city + "|" + compass + "|" + px + "," + py + "," + pz;
+        if (string.Equals(sess.RpgTabSignature, signature, StringComparison.Ordinal)) return;
+        sess.RpgTabSignature = signature;
+
+        var header = new List<WbMcBridge.Rpg.RpgChatPart>
+        {
+            new WbMcBridge.Rpg.RpgChatPart("◆ WorldBox RPG ◆\n", "gold", true),
+            new WbMcBridge.Rpg.RpgChatPart("城市 ", "gray"),
+            new WbMcBridge.Rpg.RpgChatPart(city + "  ", "aqua"),
+            new WbMcBridge.Rpg.RpgChatPart("指南针 ", "gray"),
+            new WbMcBridge.Rpg.RpgChatPart(compass, "light_purple")
+        };
+        var footer = new List<WbMcBridge.Rpg.RpgChatPart>
+        {
+            new WbMcBridge.Rpg.RpgChatPart(view.Dead ? "状态 已倒下" : "生命 " + view.Hp + "/" + view.MaxHp, "red"),
+            new WbMcBridge.Rpg.RpgChatPart("  饥饿 " + view.Food + "\n", "yellow"),
+            new WbMcBridge.Rpg.RpgChatPart("金币 " + view.Gold, "gold"),
+            new WbMcBridge.Rpg.RpgChatPart("  经验 " + view.Experience, "green"),
+            new WbMcBridge.Rpg.RpgChatPart("  委托 " + view.OpenQuests + "/3\n", "yellow"),
+            new WbMcBridge.Rpg.RpgChatPart("坐标 " + px + ", " + py + ", " + pz, "gray")
+        };
+        McWire.Send(sess.S, McWire.Frame(PlayTabList, b =>
+            WbMcBridge.Rpg.McRpgTextWire.WriteTabList(b, header, footer)));
+    }
+
+    /// <summary>
     /// RPG 状态投影：活着时按 WorldBox 化身 HP 比例发红心（至少保留一小格），
     /// 本体确认死亡才发 0 并只触发一次死亡界面；经验按档位重算显示。
     /// 不在每个 10ms 循环重发未变化值，避免客户端持续受击闪烁。
@@ -1671,6 +1720,8 @@ public sealed class McServer
         if (sess.Lease == null || !WbMcBridge.Rpg.RpgRuntime.TryGetLeaseView(sess.Lease, out view) ||
             !view.Valid)
             return;
+
+        SyncRpgTabList(sess, view);
 
         if (view.Dead)
         {
@@ -1748,8 +1799,17 @@ public sealed class McServer
         {
             WbMcBridge.Rpg.RpgTownMessage message = messages[i];
             if (message == null) continue;
+            var part = new WbMcBridge.Rpg.RpgChatPart(
+                message.Text ?? string.Empty,
+                message.Color,
+                message.Bold,
+                message.Underlined,
+                message.Command,
+                !string.IsNullOrEmpty(message.Hover)
+                    ? message.Hover
+                    : (!string.IsNullOrEmpty(message.Command) ? "点击执行：" + message.Command : null));
             McWire.Send(sess.S, McWire.Frame(PlaySystemChat, b =>
-                WbMcBridge.Rpg.McRpgTextWire.WriteSystemChat(b, message.Text ?? string.Empty, message.Command)));
+                WbMcBridge.Rpg.McRpgTextWire.WriteRichSystemChat(b, part)));
         }
     }
 
@@ -1887,6 +1947,8 @@ public sealed class McServer
         sess.RpgLastSentFood = -1;
         sess.RpgLastSentXp = -1;
         sess.RpgLastSentLifeId = -1L;
+        sess.RpgTabNextMs = 0L;
+        sess.RpgTabSignature = null;
 
         McWire.Send(sess.S, McWire.Frame(PlayAbilities,
             b => WbMcBridge.Rpg.McRpgStateWire.WriteAbilities(b)));
