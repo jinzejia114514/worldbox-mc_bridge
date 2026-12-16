@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -70,6 +71,10 @@ namespace WbMcBridge.Rpg
         public int Food { get; set; } = 20;
         public int Experience { get; set; }
         public int Gold { get; set; }
+        public List<RpgStack> Inventory { get; set; }
+        public RpgStack Cursor { get; set; }
+        public List<RpgStack> PendingRewards { get; set; }
+        public int SelectedHotbar { get; set; }
 
         internal static RpgProfile New() { return new RpgProfile { SchemaVersion = CurrentSchema }; }
 

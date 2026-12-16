@@ -89,6 +89,7 @@ namespace WbMcBridge.Rpg
             lease.AttackTargets.Clear();
             lease.KillCount = 0L;
             lease.LastKilledActorId = 0L;
+            InitializeInventoryLocked(lease);
         }
 
         internal static bool RequestStartLease(RpgLease lease, int tileX, int tileY, int timeoutMs,
@@ -379,6 +380,7 @@ namespace WbMcBridge.Rpg
                     }
                 }
 
+                TickInventoryUseLocked(lease);
                 ApplyPendingAttacksLocked(lease);
 
                 if (!avatar.IsAlive)
@@ -427,7 +429,8 @@ namespace WbMcBridge.Rpg
 
                 float hpBefore;
                 bool confirmedKilled;
-                if (!lease.Avatar.ApplyHit(lease.Avatar, target, UnarmedDamage, out hpBefore, out confirmedKilled))
+                float damage = HeldWeaponDamageLocked(lease);
+                if (!lease.Avatar.ApplyHit(lease.Avatar, target, damage, out hpBefore, out confirmedKilled))
                     continue;
 
                 lease.LastAttackMs = now;
@@ -442,7 +445,7 @@ namespace WbMcBridge.Rpg
                     HpAfter = target.getHealth()
                 };
                 Main.Log("[rpg] player hit player=" + lease.PlayerKey + " target=" + targetId
-                    + " damage=" + UnarmedDamage + " hp=" + hpBefore + "->" + target.getHealth());
+                    + " damage=" + damage + " hp=" + hpBefore + "->" + target.getHealth());
                 break;
             }
         }
@@ -526,6 +529,7 @@ namespace WbMcBridge.Rpg
             lease.Hp = 0;
             lease.HasPose = false;
             lease.AttackTargets.Clear();
+            ReturnCursorOnLifecycleLocked(lease);
             lease.Profile.Dead = true;
             lease.Profile.HealthRatio = 0;
             lease.Dirty = true;
@@ -542,6 +546,7 @@ namespace WbMcBridge.Rpg
         private static void OnLeaseReleaseLocked(RpgLease lease)
         {
             if (lease == null) return;
+            ReturnCursorOnLifecycleLocked(lease);
             if (lease.Started && lease.LifeState == RpgLifeState.Alive && lease.Avatar != null &&
                 Config.game_loaded && !SmoothLoader.isLoading() && MapBox.instance != null && MapBox.width > 0)
             {

@@ -60,6 +60,7 @@ public sealed class McServer
     private static readonly string[] BiomeNamesEmpty = new string[0];
 
     // ---- clientbound play 包 id（取自 ferrumc assets/data/packets.json）----
+    const int PlayBlockChangedAck = 5;
     const int PlayKeepAlive = 38;
     const int PlayChunkData = 39;               // level_chunk_with_light
     const int PlayChunkBatchStart = 13;         // 无字段
@@ -107,7 +108,13 @@ public sealed class McServer
     // ---- serverbound play 包 id（同一张表）----
     const int SbAcceptTeleportation = 0;
     const int SbClientCommand = 9;
+    const int SbContainerClick = 14;
+    const int SbContainerClose = 15;
     const int SbChunkBatchReceived = 8;
+    const int SbSetCarriedItem = 47;
+    const int SbSetCreativeModeSlot = 50;
+    const int SbUseItemOn = 56;
+    const int SbUseItem = 57;
     const int SbKeepAlive = 24;
     const int SbMovePos = 26;                   // double x,y,z + byte flags
     const int SbMovePosRot = 27;                // double x,y,z + float yaw,pitch + byte flags
@@ -338,6 +345,8 @@ public sealed class McServer
         public int RpgLastSentFood = -1;
         public int RpgLastSentXp = -1;
         public long RpgLastSentLifeId = -1L;
+        public long RpgInventoryRevision = -1L;
+        public int RpgInventoryStateId = -1;
         public string Name = "player";
         public long EntMs;             // 上一次生物同步的时间（WbClock.Ms 毫秒）
         public long LastAttackMs;      // 上一次接受攻击请求的时间（WbClock.Ms 毫秒）
@@ -609,6 +618,7 @@ public sealed class McServer
                     if (sess.Lease != null)
                     {
                         SyncRpgStatus(sess);
+                        SyncRpgInventory(sess, false);
                     }
 
                     // 换图/开新世界：区块尺寸变了就重来
@@ -785,6 +795,71 @@ public sealed class McServer
                     if (sess.Lease != null)
                         WbMcBridge.Main.Log("[mc] " + sess.Who + ": teleport " + teleportId + " accepted");
                 }
+                return true;
+            }
+            case SbContainerClick:
+            {
+                if (sess.Lease == null) return true;
+                WbMcBridge.Rpg.McRpgClick click;
+                string clickError;
+                if (!WbMcBridge.Rpg.McRpgInventoryWire.TryReadClick(body, out click, out clickError))
+                {
+                    WbMcBridge.Main.Log("[mc] " + sess.Who + ": invalid RPG container_click: " + clickError);
+                    SyncRpgInventory(sess, true);
+                    return true;
+                }
+                WbMcBridge.Rpg.RpgRuntime.HandleInventoryClick(sess.Lease, click);
+                // 不采信客户端预测的 changedSlots/carried，统一回权威整包。
+                SyncRpgInventory(sess, true);
+                return true;
+            }
+            case SbContainerClose:
+            {
+                if (sess.Lease == null) return true;
+                if (body.Length - body.Position < 1) return true;
+                int containerId = body.ReadByte();
+                if (containerId == 0)
+                {
+                    WbMcBridge.Rpg.RpgRuntime.HandleContainerClose(sess.Lease);
+                    SyncRpgInventory(sess, true);
+                }
+                return true;
+            }
+            case SbSetCarriedItem:
+            {
+                if (sess.Lease == null) return true;
+                try
+                {
+                    int slot = McWire.ReadVarInt(body);
+                    WbMcBridge.Rpg.RpgRuntime.SetSelectedHotbar(sess.Lease, slot);
+                }
+                catch { }
+                return true;
+            }
+            case SbSetCreativeModeSlot:
+            {
+                // RPG 永远不采纳创造槽写入；回权威库存清掉客户端幽灵。
+                if (sess.Lease != null) SyncRpgInventory(sess, true);
+                return true;
+            }
+            case SbUseItem:
+            {
+                if (sess.Lease == null) return true;
+                if (body.Length - body.Position < 2) return true;
+                int hand, sequence;
+                try
+                {
+                    hand = McWire.ReadVarInt(body);
+                    sequence = McWire.ReadVarInt(body);
+                }
+                catch { return true; }
+                if (body.Length - body.Position != 8) return true;   // vec2f rotation
+                if (sequence > 0)
+                {
+                    McWire.Send(sess.S, McWire.Frame(PlayBlockChangedAck,
+                        b => McWire.WriteVarInt(b, sequence)));
+                }
+                WbMcBridge.Rpg.RpgRuntime.RequestUseItem(sess.Lease, hand);
                 return true;
             }
             case SbClientCommand:
@@ -1484,6 +1559,26 @@ public sealed class McServer
         }
     }
 
+    /// <summary>发送权威 46 槽 InventoryMenu（containerId=0）与真实光标；状态/版本变化或强制同步时发。</summary>
+    private static void SyncRpgInventory(Session sess, bool force)
+    {
+        if (sess.Lease == null) return;
+        int stateId;
+        long revision;
+        int selected;
+        System.Collections.Generic.List<WbMcBridge.Rpg.McRpgStack> items;
+        WbMcBridge.Rpg.McRpgStack carried;
+        if (!WbMcBridge.Rpg.RpgRuntime.TryGetInventorySnapshot(sess.Lease, out stateId, out revision,
+            out items, out carried, out selected))
+            return;
+        if (!force && revision == sess.RpgInventoryRevision && stateId == sess.RpgInventoryStateId)
+            return;
+        McWire.Send(sess.S, McWire.Frame(WbMcBridge.Rpg.McRpgInventoryWire.PlayContainerSetContent, b =>
+            WbMcBridge.Rpg.McRpgInventoryWire.WriteContent(b, 0, stateId, items, carried)));
+        sess.RpgInventoryRevision = revision;
+        sess.RpgInventoryStateId = stateId;
+    }
+
     private static void WriteRpgExperience(Stream s, int totalExperience)
     {
         int total = Math.Max(0, totalExperience);
@@ -1539,6 +1634,7 @@ public sealed class McServer
         McWire.Send(sess.S, McWire.Frame(PlayAbilities,
             b => WbMcBridge.Rpg.McRpgStateWire.WriteAbilities(b)));
         SyncRpgStatus(sess);
+        SyncRpgInventory(sess, true);
         McWire.Send(sess.S, McWire.Frame(PlayGameEvent,
             b => WbMcBridge.Rpg.McRpgStateWire.WriteGameEvent(
                 b, WbMcBridge.Rpg.McRpgStateWire.GameEventLevelChunksLoadStart, 0f)));

@@ -48,6 +48,15 @@ namespace WbMcBridge.Rpg
         internal readonly List<long> AttackTargets = new List<long>();
         internal long KillCount;
         internal long LastKilledActorId;
+
+        // P2 权威库存/光标/待领物（只在主线程 Gate 内修改；连接线程经快照接口读取）
+        internal RpgInventory Inventory;
+        internal int InventoryStateId;
+        internal long InventoryRevision;
+        internal List<RpgStack> PendingRewards;
+        internal int SelectedHotbar;
+        internal long LastItemUseMs;
+        internal int PendingUseItemIntents;
     }
 
     internal struct RpgLeaseView
