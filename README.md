@@ -38,6 +38,37 @@ WorldBox 的群系也会转译为我的世界的群系了：对照表见 [AGENTS
 
 树也按树种分别生成，对照表见 [AGENTS.md 的树种对照一节](AGENTS.md#树种对照)。
 
+## Java RPG 实验设置
+
+> 当前为仅完成离线核对、尚未实机验证的实验设置。默认关闭；关闭时沿用现有 Java 创造模式流程。确认测试世界和存档副本后，再按下面的步骤启用。
+
+1. 把模组目录里的 [rpg.example.json](rpg.example.json) 复制为同目录下的 `rpg.json`，修改后再把 `"Enabled"` 设为 `true`。默认的 `"Enabled": false` 表示不启用 RPG，仍保持原来的 Java 创造模式行为。
+2. 填好世界绑定：
+   - `WorldKey` 是这个测试存档专用的稳定 ID，必须是 32 位十六进制字符、不带连字符的 UUID（`N` 格式）。不要把示例值用到真实存档；可以用 PowerShell 的 `[guid]::NewGuid().ToString("N")` 或 Python 的 `uuid.uuid4().hex` 生成，并固定写在这个存档的配置里。
+   - `SaveDirectory` 填该存档的**绝对目录**。Windows 上通常在 `C:\Users\<用户名>\AppData\LocalLow\mkarpenko\WorldBox\saves\saveN`（自动存档在 `autosaves` 下）；目录里应有该世界的 `map.wbox`。注意 `worldbox_Data` 不是这里说的存档目录。
+   - `TemporaryWorld` 默认 `false`，用于绑定上面的保存世界。改成 `true` 时仅用于临时实验，此时必须让 `WorldKey` 和 `SaveDirectory` 留空。
+   - `AllowRemote` 默认 `false`，只在本机回环地址联机。设为 `true` 只应用于隔离、可信的测试网络，不要把端口直接暴露到公网。
+3. 从存档读出 `CityId` 和篝火锚格。先让 WorldBox 保存测试世界，再只读解析 `SaveDirectory\map.wbox`：
+   - `map.wbox` 是 zlib 压缩的 JSON，不是 zip。解压后，在 `cities` 数组里按城市名找到目标城市，记下该元素的 `id`，填入 `CityId`（十进制正整数）。
+   - 在 `buildings` 数组里找 `"asset_id": "bonfire"` 且 `"cityID"` 等于上面城市 ID 的篝火，记下它的 `mainX`、`mainY`，分别填入 `CampX`、`CampY`。这两个值是 WorldBox 的格子坐标（`WorldTile.x/y`），必须是整数。
+   - 也可以用只读命令直接打印（不会改存档）：
+
+     ```powershell
+     python -c "import sys,zlib,json; b=open(sys.argv[1],'rb').read(); d=json.loads(zlib.decompress(b)); print('cities:', [(c.get('id'), c.get('name')) for c in d.get('cities', [])]); print('bonfires:', [(x.get('cityID'), x.get('mainX'), x.get('mainY')) for x in d.get('buildings', []) if x.get('asset_id') == 'bonfire'])"
+     ```
+
+     把命令最后的参数换成实际的 `map.wbox` 路径。`cities[].id` 与 `buildings[].cityID` 相等的那条 `bonfire` 记录就是同一座城市；若有多条同名城市，请结合城市名、世界中的位置和 `cityID` 交叉确认。
+   - 也可以让 `CampX`、`CampY` 都保持 `-1`，此时运行时会尝试用 `CityId` 对应城市的 `getTile()` 作为出生锚点（有 `type_bonfire` 时优先取篝火格）。若要显式指定营地锚格，两者要么都填有效坐标，要么都填 `-1`，不能只填一个。
+4. 坐标换算：`CampX/CampY` 是 WorldBox 锚格，不是 Minecraft 方块坐标。换算到 Java 世界的方块起点是 `x = CampX * 4`、`z = (mapH - 1 - tileY) * 4`，其中 `tileY` 就是 `CampY`、`mapH` 是地图的 WorldBox 格子高度。**z 是 `(mapH - 1 - tileY) * 4`，不是 `(mapH - tileY) * 4`**；少减这个 1 会整体偏 4 个方块。
+5. 改完 `rpg.json` 后重新启动/重开 WorldBox 并载入这个测试世界（运行库在启动安装阶段读取一次配置）。在模组日志 `mod.log` 里依次核对：
+   - `[rpg] enabled world=... source=... city=<CityId> ...`：配置被读取并进入启用路径；
+   - `[rpg] load settled ... rpg=True source=bound:...`：当前载入世界与配置绑定；
+   - `[rpg] world ready ... rpg=True key=...`：世界首帧已就绪，允许后续 RPG 登录；
+   - 用 Java 客户端连接后，查看 `[rpg] session granted ... spawnHint=x,y`：`x,y` 应等于 `CampX,CampY`；若两者留 `-1`，则应等于 `CityId` 城市 `getTile()` 的格子坐标。
+   - 若看到 `[rpg] disabled (no enabled rpg.json)`、`[rpg] rpg.json rejected` 或 `rpg=False`，先检查文件位置、JSON 格式、世界绑定和存档目录，再继续联机测试。
+
+当前阶段只完成了离线日志/协议核对，以上流程尚未实机验证。
+
 ## 基岩版怎么连
 
 1. 启动 WorldBox，日志里出现 `[main] bedrock server ready on 19132` 即可

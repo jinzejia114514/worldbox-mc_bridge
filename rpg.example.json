@@ -1,0 +1,10 @@
+{
+  "Enabled": false,
+  "WorldKey": "0123456789abcdef0123456789abcdef",
+  "SaveDirectory": "C:\\Users\\YOUR_USER\\AppData\\LocalLow\\mkarpenko\\WorldBox\\saves\\save1",
+  "TemporaryWorld": false,
+  "AllowRemote": false,
+  "CityId": 0,
+  "CampX": -1,
+  "CampY": -1
+}
