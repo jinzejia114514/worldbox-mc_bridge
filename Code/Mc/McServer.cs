@@ -41,6 +41,8 @@ public sealed class McServer
 
     /// <summary>两次攻击请求的最短间隔（毫秒），客户端刷攻击包也不会超过这个频率。</summary>
     public const long PlayerAttackIntervalMs = 200;
+    private const long RpgAttackIntervalMs = 650;
+    private const float RpgMeleeReachBlocks = 3.5f;
 
     /// <summary>登录后等第一帧的最长时间（100 ms 一轮，最多 15 秒）。</summary>
     private const int WorldWaitAttempts = 150;
@@ -69,6 +71,11 @@ public sealed class McServer
     const int PlayViewDistance = 85;            // update_view_distance
     const int PlayWorldBorderInit = 37;         // initialize_world_border
     const int PlayDisconnect = 29;              // play kick_disconnect（Component 网络 NBT）
+    const int PlayAbilities = 56;               // player_abilities
+    const int PlayCombatKill = 60;              // player_combat_kill
+    const int PlayRespawn = 71;                 // respawn（同维度）
+    const int PlaySetExperience = 92;           // set_experience
+    const int PlaySetHealth = 93;               // set_health
 
     // ---- serverbound login/configuration ----
     const int LoginSuccessOut = 2;              // login clientbound game_profile
@@ -99,6 +106,7 @@ public sealed class McServer
 
     // ---- serverbound play 包 id（同一张表）----
     const int SbAcceptTeleportation = 0;
+    const int SbClientCommand = 9;
     const int SbChunkBatchReceived = 8;
     const int SbKeepAlive = 24;
     const int SbMovePos = 26;                   // double x,y,z + byte flags
@@ -323,6 +331,13 @@ public sealed class McServer
         public long TeleportSeq;
         public int AwaitingTeleportId;
         public bool TeleportAccepted = true;
+        public int RpgSpawnTileX = -1;
+        public int RpgSpawnTileY = -1;
+        public bool RpgDeathSent;
+        public int RpgLastSentHp = -1;
+        public int RpgLastSentFood = -1;
+        public int RpgLastSentXp = -1;
+        public long RpgLastSentLifeId = -1L;
         public string Name = "player";
         public long EntMs;             // 上一次生物同步的时间（WbClock.Ms 毫秒）
         public long LastAttackMs;      // 上一次接受攻击请求的时间（WbClock.Ms 毫秒）
@@ -418,6 +433,11 @@ public sealed class McServer
             byte[] lb = McLoginBody.Build(entityId, lease != null ? (byte)2 : (byte)1);
             b.Write(lb, 0, lb.Length);
         }));
+        if (lease != null)
+        {
+            McWire.Send(s, McWire.Frame(PlayAbilities,
+                b => WbMcBridge.Rpg.McRpgStateWire.WriteAbilities(b)));
+        }
 
         var sess = new Session
         {
@@ -468,6 +488,20 @@ public sealed class McServer
         else
         {
             FindSpawn(sess, out spawnTileX, out spawnTileZ);
+        }
+        if (lease != null)
+        {
+            bool initiallyDead;
+            string startError;
+            if (!WbMcBridge.Rpg.RpgRuntime.RequestStartLease(lease, spawnTileX, spawnTileZ, 5000,
+                out initiallyDead, out startError))
+            {
+                WbMcBridge.Main.Log("[mc] " + who + ": RPG avatar start failed: " + (startError ?? "unknown"));
+                SendPlayDisconnect(s, "RPG 化身创建失败：" + (startError ?? "未知错误"));
+                return;
+            }
+            sess.RpgSpawnTileX = spawnTileX;
+            sess.RpgSpawnTileY = spawnTileZ;
         }
         int spawnBx = spawnTileX * BlocksPerTile + BlocksPerTile / 2;
         // 帧行号已经翻成 MC 方向，所以 tile y → MC z 也要翻（见 WbSnapshot.FrameRow）
@@ -572,6 +606,10 @@ public sealed class McServer
                         SendPlayDisconnect(s, "世界已切换或旧帧已失效，请重新连接");
                         return;
                     }
+                    if (sess.Lease != null)
+                    {
+                        SyncRpgStatus(sess);
+                    }
 
                     // 换图/开新世界：区块尺寸变了就重来
                     if (cur.w != sess.MapW || cur.h != sess.MapH)
@@ -604,10 +642,12 @@ public sealed class McServer
                     if (sess.HasPos && nowMs - sess.EntMs >= EntityTickMs)
                     {
                         sess.EntMs = nowMs;
+                        long excludeAvatar = sess.Lease != null
+                            ? WbMcBridge.Rpg.RpgRuntime.CurrentAvatarId(sess.Lease)
+                            : WbMcBridge.McPlayerActor.AvatarIdOf(sess.SelfId);
                         sess.Entities.Update(s, cur, sess.PX, sess.PY, sess.PZ,
                             sess.YGrid, sess.MapW, sess.MapH, BlocksPerTile,
-                            EntityRadiusBlocks, EntityMaxCount,
-                            WbMcBridge.McPlayerActor.AvatarIdOf(sess.SelfId));
+                            EntityRadiusBlocks, EntityMaxCount, excludeAvatar);
                     }
 
                     if (cur.seq == sess.FrameSeq)
@@ -665,6 +705,11 @@ public sealed class McServer
                     // 传送回执未到：客户端本地可以先动，但服务端不刷新玩法位置。
                     return true;
                 }
+                if (sess.Lease != null && !WbMcBridge.Rpg.RpgRuntime.IsLeaseAlive(sess.Lease))
+                {
+                    // 死亡/重生初始化期间不接受普通移动来刷新玩法位置。
+                    return true;
+                }
                 double x = ReadDouble(body);
                 double y = ReadDouble(body);
                 double z = ReadDouble(body);
@@ -677,6 +722,10 @@ public sealed class McServer
                 sess.PY = y;
                 sess.PZ = z;
                 sess.HasPos = true;
+                if (sess.Lease != null)
+                {
+                    WbMcBridge.Rpg.RpgRuntime.SubmitPose(sess.Lease, x, y, z);
+                }
 
                 // 掉地兜底：我们的地形是实心的（没有天然洞穴），所以人要是跑到地表以下
                 // 好几格，就是客户端区块还没到、先掉下去了。直接把ta拎回地表。
@@ -738,6 +787,33 @@ public sealed class McServer
                 }
                 return true;
             }
+            case SbClientCommand:
+            {
+                if (sess.Lease == null) return true;
+                if (body.Length - body.Position < 1) return true;
+                int action;
+                try { action = McWire.ReadVarInt(body); }
+                catch { return true; }
+                if (action != 0) return true;
+                if (!WbMcBridge.Rpg.RpgRuntime.IsLeaseDead(sess.Lease)) return true;
+                int hintX = sess.RpgSpawnTileX;
+                int hintY = sess.RpgSpawnTileY;
+                int respawnX, respawnY;
+                if (!PickRpgSpawn(sess, hintX, hintY, out respawnX, out respawnY))
+                {
+                    WbMcBridge.Main.Log("[mc] " + sess.Who + ": no safe RPG respawn");
+                    return true;
+                }
+                string respawnError;
+                if (!WbMcBridge.Rpg.RpgRuntime.RequestRespawn(sess.Lease, respawnX, respawnY, 5000,
+                    out respawnError))
+                {
+                    WbMcBridge.Main.Log("[mc] " + sess.Who + ": RPG respawn failed: " + respawnError);
+                    return true;
+                }
+                SendRpgRespawnSequence(sess, respawnX, respawnY);
+                return true;
+            }
             case SbChunkBatchReceived:
             case SbKeepAlive:
             case SbMoveRot:
@@ -755,7 +831,26 @@ public sealed class McServer
                 int action = McWire.ReadVarInt(body);
                 if (sess.Lease != null)
                 {
-                    // P0 先封住旧固定伤害路径；P1 的 RPG 战斗另走带攻击者的 getHit。
+                    // RPG 只把目标会话实体映射成 WB 单位 ID；真正的触及/阵营/冷却和
+                    // 带攻击者的 getHit 在主线程 RpgRuntime 中再次校验并结算。
+                    if (action == 1 && sess.TeleportAccepted && sess.AwaitingTeleportId == 0)
+                    {
+                        long nowAtk = WbMcBridge.WbClock.Ms;
+                        if (nowAtk - sess.LastAttackMs >= RpgAttackIntervalMs)
+                        {
+                            long targetUnit = sess.Entities.UnitOf(targetEntity);
+                            string attackError = null;
+                            if (targetUnit > 0L && TryValidateRpgMelee(sess, targetUnit, out attackError))
+                            {
+                                sess.LastAttackMs = nowAtk;
+                                WbMcBridge.Rpg.RpgRuntime.RequestAttack(sess.Lease, targetUnit);
+                            }
+                            else if (targetUnit > 0L)
+                            {
+                                WbMcBridge.Main.Log("[mc] " + sess.Who + ": RPG attack rejected: " + attackError);
+                            }
+                        }
+                    }
                     return true;
                 }
                 if (action == 1)
@@ -1135,6 +1230,131 @@ public sealed class McServer
         return McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, blockX, blockZ, BlocksPerTile) + 1;
     }
 
+    /// <summary>
+    /// P1 近战前置核验：当前帧有目标、眼位到目标包围体（脚上 1.8 高）距离在 3.5 方块内，
+    /// 并用与发块相同的区块投影做小范围射线遮挡。主线程的 RpgRuntime 仍会再次核对
+    /// 化身存活、目标身份/城镇居民和冷却。
+    /// </summary>
+    private static bool TryValidateRpgMelee(Session sess, long targetUnitId, out string error)
+    {
+        error = null;
+        WbFrame cur = WbMcBridge.Main.LatestFrame;
+        if (cur == null || !WbMcBridge.Rpg.RpgRuntime.IsFrameValidForLease(sess.Lease, cur.worldEpoch))
+        {
+            error = "world_frame_not_current";
+            return false;
+        }
+        WbActor target = null;
+        List<WbActor> list = cur.actors;
+        if (list != null)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                WbActor a = list[i];
+                if (a != null && a.id == targetUnitId) { target = a; break; }
+            }
+        }
+        if (target == null || !target.alive || target.hp <= 0)
+        {
+            error = "target_not_in_current_frame";
+            return false;
+        }
+
+        double tx = target.x * BlocksPerTile;
+        double tz = (sess.MapH - target.y) * BlocksPerTile;
+        int gx = (int)Math.Floor(tx);
+        int gz = (int)Math.Floor(tz);
+        int ground = McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, gx, gz, BlocksPerTile);
+        double minY = ground + 1.0;
+        double maxY = minY + 1.8;
+        double eyeX = sess.PX;
+        double eyeY = sess.PY + 1.62;
+        double eyeZ = sess.PZ;
+        double dx = tx - eyeX;
+        double dz = tz - eyeZ;
+        double dy = eyeY < minY ? minY - eyeY : (eyeY > maxY ? eyeY - maxY : 0.0);
+        double distanceSq = dx * dx + dy * dy + dz * dz;
+        if (distanceSq > RpgMeleeReachBlocks * RpgMeleeReachBlocks)
+        {
+            error = "out_of_reach";
+            return false;
+        }
+        double targetY = (minY + maxY) * 0.5;
+        if (!HasRpgMeleeLineOfSight(sess, eyeX, eyeY, eyeZ, tx, targetY, tz))
+        {
+            error = "blocked";
+            return false;
+        }
+        return true;
+    }
+
+    private static bool HasRpgMeleeLineOfSight(Session sess, double x0, double y0, double z0,
+        double x1, double y1, double z1)
+    {
+        double dx = x1 - x0;
+        double dy = y1 - y0;
+        double dz = z1 - z0;
+        double len = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        if (len <= 0.2) return true;
+        int steps = Math.Max(1, (int)Math.Ceiling(len / 0.1));
+        int lastCx = int.MinValue;
+        int lastCz = int.MinValue;
+        McChunkBody.Section[] sections = null;
+        int maxBlockX = sess.MapW * BlocksPerTile;
+        int maxBlockZ = sess.MapH * BlocksPerTile;
+        for (int i = 1; i < steps; i++)
+        {
+            double t = i / (double)steps;
+            double travelled = t * len;
+            if (travelled < 0.35 || len - travelled < 0.15) continue;
+            int wx = (int)Math.Floor(x0 + dx * t);
+            int wy = (int)Math.Floor(y0 + dy * t);
+            int wz = (int)Math.Floor(z0 + dz * t);
+            if (wx < 0 || wz < 0 || wx >= maxBlockX || wz >= maxBlockZ || wy < 0 || wy > 255)
+                return false;
+            int cx = FloorDiv(wx, 16);
+            int cz = FloorDiv(wz, 16);
+            if (sections == null || cx != lastCx || cz != lastCz)
+            {
+                sections = McChunkBody.BuildSections(cx, cz, sess.MapW, sess.MapH,
+                    sess.Tiles, sess.Kinds, sess.YGrid, sess.Props, sess.Biomes,
+                    sess.BiomeNames, BlocksPerTile, sess.WaterTop);
+                lastCx = cx;
+                lastCz = cz;
+            }
+            int block = McChunkBody.GetWorld(sections, cx, cz, wx, wy, wz);
+            if (BlockOccludesRpgMelee(block)) return false;
+        }
+        return true;
+    }
+
+    private static bool BlockOccludesRpgMelee(int block)
+    {
+        if (block == McChunkBody.Blocks.Air || block == McChunkBody.Blocks.Water ||
+            block == McChunkBody.Blocks.Lava)
+            return false;
+        switch (block)
+        {
+            case McChunkBody.Blocks.ShortGrass:
+            case McChunkBody.Blocks.Fern:
+            case McChunkBody.Blocks.DeadBush:
+            case McChunkBody.Blocks.Torchflower:
+            case McChunkBody.Blocks.Dandelion:
+            case McChunkBody.Blocks.Poppy:
+            case McChunkBody.Blocks.BlueOrchid:
+            case McChunkBody.Blocks.Allium:
+            case McChunkBody.Blocks.AzureBluet:
+            case McChunkBody.Blocks.OxeyeDaisy:
+            case McChunkBody.Blocks.Cornflower:
+            case McChunkBody.Blocks.LilyOfTheValley:
+            case McChunkBody.Blocks.BrownMushroom:
+            case McChunkBody.Blocks.RedMushroom:
+                return false;
+            default:
+                return true;
+        }
+    }
+
     /// <summary>从地图中心向外找最近的一块陆地格子作为出生点</summary>
     private static void FindSpawn(Session sess, out int tx, out int tz)
     {
@@ -1201,6 +1421,131 @@ public sealed class McServer
             McWire.WriteVarInt(b, teleportId);  // 单调递增的传送 ID
         }));
         return teleportId;
+    }
+
+    /// <summary>
+    /// RPG 状态投影：活着时按 WorldBox 化身 HP 比例发红心（至少保留一小格），
+    /// 本体确认死亡才发 0 并只触发一次死亡界面；经验按档位重算显示。
+    /// 不在每个 10ms 循环重发未变化值，避免客户端持续受击闪烁。
+    /// </summary>
+    private static void SyncRpgStatus(Session sess)
+    {
+        WbMcBridge.Rpg.RpgLeaseView view;
+        if (sess.Lease == null || !WbMcBridge.Rpg.RpgRuntime.TryGetLeaseView(sess.Lease, out view) ||
+            !view.Valid)
+            return;
+
+        if (view.Dead)
+        {
+            if (!sess.RpgDeathSent || sess.RpgLastSentLifeId != view.LifeId)
+            {
+                sbyte food = (sbyte)Math.Max(0, Math.Min(20, view.Food));
+                McWire.Send(sess.S, McWire.Frame(PlaySetHealth,
+                    b => WbMcBridge.Rpg.McRpgStateWire.WriteSetHealth(b, 0f, food, 0f)));
+                McWire.Send(sess.S, McWire.Frame(PlayCombatKill, b =>
+                {
+                    McWire.WriteVarInt(b, sess.SelfId);   // 当前 LocalPlayer 的 entity id
+                    WriteNbtTextComponent(b, "你已倒下。请选择重生。");
+                }));
+                sess.RpgDeathSent = true;
+                sess.RpgLastSentLifeId = view.LifeId;
+                sess.RpgLastSentHp = 0;
+                sess.RpgLastSentFood = view.Food;
+                WbMcBridge.Main.Log("[mc] " + sess.Who + ": RPG death screen sent life=" + view.LifeId);
+            }
+            return;
+        }
+
+        if (view.LifeId != sess.RpgLastSentLifeId)
+        {
+            sess.RpgDeathSent = false;
+            sess.RpgLastSentHp = -1;
+            sess.RpgLastSentFood = -1;
+            sess.RpgLastSentXp = -1;
+            sess.RpgLastSentLifeId = view.LifeId;
+        }
+
+        float health = view.MaxHp > 0
+            ? Math.Max(1f, Math.Min(20f, view.Hp / (float)view.MaxHp * 20f))
+            : 1f;
+        int healthKey = (int)Math.Round(health * 1000f);
+        if (healthKey != sess.RpgLastSentHp || view.Food != sess.RpgLastSentFood)
+        {
+            sbyte food = (sbyte)Math.Max(0, Math.Min(20, view.Food));
+            McWire.Send(sess.S, McWire.Frame(PlaySetHealth,
+                b => WbMcBridge.Rpg.McRpgStateWire.WriteSetHealth(b, health, food, 0f)));
+            sess.RpgLastSentHp = healthKey;
+            sess.RpgLastSentFood = view.Food;
+        }
+        if (view.Experience != sess.RpgLastSentXp)
+        {
+            McWire.Send(sess.S, McWire.Frame(PlaySetExperience, b => WriteRpgExperience(b, view.Experience)));
+            sess.RpgLastSentXp = view.Experience;
+        }
+    }
+
+    private static void WriteRpgExperience(Stream s, int totalExperience)
+    {
+        int total = Math.Max(0, totalExperience);
+        int level = 1;
+        int remaining = total;
+        for (int guard = 0; guard < 100000; guard++)
+        {
+            int need = 40 + 20 * (level - 1);
+            if (remaining < need) break;
+            remaining -= need;
+            level++;
+        }
+        int next = 40 + 20 * (level - 1);
+        float progress = next > 0 ? Math.Max(0f, Math.Min(0.999999f, remaining / (float)next)) : 0f;
+        WbMcBridge.Rpg.McRpgStateWire.WriteSetExperience(s, progress, level, total);
+    }
+
+    /// <summary>同维度死亡重生：清旧实体/旧账本，重发 respawn→位置→状态→关卡加载→新区块。</summary>
+    private static void SendRpgRespawnSequence(Session sess, int tileX, int tileY)
+    {
+        try { sess.Entities.Clear(sess.S); } catch { }
+        McWire.Send(sess.S, McWire.Frame(PlayRespawn,
+            b => WbMcBridge.Rpg.McRpgStateWire.WriteRespawn(b)));
+
+        int bx = tileX * BlocksPerTile + BlocksPerTile / 2;
+        int bz = (sess.MapH - 1 - tileY) * BlocksPerTile + BlocksPerTile / 2;
+        int by = McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, bx, bz, BlocksPerTile) + 1;
+        int cx = FloorDiv(bx, 16);
+        int cz = FloorDiv(bz, 16);
+        sess.CenterCx = cx;
+        sess.CenterCz = cz;
+        sess.Sent.Clear();
+        sess.Hashes.Clear();
+
+        McWire.Send(sess.S, McWire.Frame(PlayChunkCacheCenter, b =>
+        {
+            McWire.WriteVarInt(b, cx);
+            McWire.WriteVarInt(b, cz);
+        }));
+        SendPosition(sess, bx + 0.5, by, bz + 0.5, 0f, 0f);
+        sess.PX = bx + 0.5;
+        sess.PY = by;
+        sess.PZ = bz + 0.5;
+        sess.HasPos = true;
+        sess.RpgSpawnTileX = tileX;
+        sess.RpgSpawnTileY = tileY;
+        sess.RpgDeathSent = false;
+        sess.RpgLastSentHp = -1;
+        sess.RpgLastSentFood = -1;
+        sess.RpgLastSentXp = -1;
+        sess.RpgLastSentLifeId = -1L;
+
+        McWire.Send(sess.S, McWire.Frame(PlayAbilities,
+            b => WbMcBridge.Rpg.McRpgStateWire.WriteAbilities(b)));
+        SyncRpgStatus(sess);
+        McWire.Send(sess.S, McWire.Frame(PlayGameEvent,
+            b => WbMcBridge.Rpg.McRpgStateWire.WriteGameEvent(
+                b, WbMcBridge.Rpg.McRpgStateWire.GameEventLevelChunksLoadStart, 0f)));
+        int pushed = SyncChunks(sess);
+        WbMcBridge.Rpg.RpgRuntime.SubmitPose(sess.Lease, bx + 0.5, by, bz + 0.5);
+        WbMcBridge.Main.Log("[mc] " + sess.Who + ": RPG respawn at tile(" + tileX + "," + tileY
+            + ") block(" + bx + "," + by + "," + bz + "), chunks=" + pushed);
     }
 
     /// <summary>

@@ -27,6 +27,40 @@ namespace WbMcBridge.Rpg
         internal bool Dirty;
         internal bool Closed;
         internal string SaveError;
+
+        // P1 运行态（只在主线程 Gate 内修改；连接线程经 TryGetLeaseView 取快照）
+        internal RpgAvatar Avatar;
+        internal RpgLifeState LifeState;
+        internal bool Started;
+        internal long LifeId;
+        internal int Hp;
+        internal int MaxHp;
+        internal long DeathSerial;
+        internal bool HasPose;
+        internal double McX;
+        internal double McY;
+        internal double McZ;
+        internal long PoseSeq;
+        internal long AppliedPoseSeq;
+        internal int SpawnTileX = -1;
+        internal int SpawnTileY = -1;
+        internal long LastAttackMs;
+        internal readonly List<long> AttackTargets = new List<long>();
+        internal long KillCount;
+        internal long LastKilledActorId;
+    }
+
+    internal struct RpgLeaseView
+    {
+        internal bool Valid;
+        internal bool Dead;
+        internal int Hp;
+        internal int MaxHp;
+        internal int Food;
+        internal int Experience;
+        internal long LifeId;
+        internal long DeathSerial;
+        internal long AvatarId;
     }
 
     internal sealed class RpgJoinResult
@@ -163,6 +197,7 @@ namespace WbMcBridge.Rpg
             }
             WbSnapshot.ResetForWorldChange();
             bool hooked = RpgWorldHooks.Install();
+            InstallPlaySupport();
             Main.Log("[rpg] enabled world=" + (options.TemporaryWorld ? "<temporary>" : options.WorldKey)
                 + " source=" + (options.TemporaryWorld ? "temporary" : options.SaveDirectory)
                 + " city=" + options.CityId + " hooks=" + hooked + " remote=" + options.AllowRemote);
@@ -173,7 +208,9 @@ namespace WbMcBridge.Rpg
             lock (Gate)
             {
                 if (!_installed) return;
+                OnWorldEndLocked("uninstall");
                 SealAllLocked("uninstall");
+                FailPlayRequestsLocked("RPG 已关闭");
                 _active = false;
                 _loading = false;
                 _ready = false;
@@ -188,6 +225,7 @@ namespace WbMcBridge.Rpg
                 ReleaseRequests.Clear();
             }
             RpgWorldHooks.Uninstall();
+            UninstallPlaySupport();
             lock (Gate) _installed = false;
             Main.Log("[rpg] runtime uninstalled");
         }
@@ -390,6 +428,7 @@ namespace WbMcBridge.Rpg
             _sawClearWorld = false;
             _sawFinishing = false;
             _lastMapBoxInstanceId = 0;
+            OnWorldEndLocked("world epoch " + _epoch + " (" + reason + ")");
             SealAllLocked("world epoch " + _epoch + " (" + reason + ")");
             WbSnapshot.ResetForWorldChange();
             Main.Log("[rpg] world load started epoch=" + _epoch + " reason=" + reason
@@ -444,6 +483,8 @@ namespace WbMcBridge.Rpg
 
                 ProcessReleasesLocked();
                 ProcessJoinsLocked();
+                ProcessPlayRequestsLocked();
+                TickPlayLocked();
                 FlushDirtyLeasesLocked();
             }
         }
@@ -510,6 +551,7 @@ namespace WbMcBridge.Rpg
                 if (lease == null) continue;
                 RpgLease current;
                 if (!Leases.TryGetValue(lease.PlayerKey, out current) || !ReferenceEquals(current, lease)) continue;
+                OnLeaseReleaseLocked(lease);
                 Leases.Remove(lease.PlayerKey);
                 lease.Closed = true;
                 if (lease.Dirty) FlushLeaseLocked(lease, "disconnect");
@@ -548,6 +590,8 @@ namespace WbMcBridge.Rpg
             string playerKey = "java-offline:" + lower;
             if (Leases.ContainsKey(playerKey))
                 return Reject("该角色已有在线会话，请等原连接退出后再重连");
+            if (!_avatarSaveFilterReady)
+                return Reject("RPG 化身存档保护未就绪，已停止登录");
 
             string profilePath = null;
             if (!_temporary)
@@ -603,6 +647,7 @@ namespace WbMcBridge.Rpg
                 Profile = profile,
                 Dirty = profilePath != null && !File.Exists(profilePath),
             };
+            InitializePlayLeaseLocked(lease);
             Leases.Add(playerKey, lease);
 
             int hintX, hintY;

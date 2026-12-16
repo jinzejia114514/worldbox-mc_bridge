@@ -379,6 +379,11 @@ namespace WbMcBridge
                 {
                     continue;
                 }
+                // RPG 化身只由 RPG 战斗路径结算；旧 Java/基岩共用固定伤害不能打到它们。
+                if (WbMcBridge.Rpg.RpgAvatar.TryGetAlive(target, out _))
+                {
+                    continue;
+                }
                 WbAccess.GetHit(target, hits[h].Damage);
             }
         }

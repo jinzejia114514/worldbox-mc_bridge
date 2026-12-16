@@ -1,0 +1,603 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Threading;
+using UnityEngine;
+
+namespace WbMcBridge.Rpg
+{
+    internal enum RpgLifeState
+    {
+        Alive = 1,
+        Dead = 2
+    }
+
+    /// <summary>P1 玩家生命周期：自有化身、已校验位置、近战归属、本体确认的死亡与重生。</summary>
+    internal static partial class RpgRuntime
+    {
+        private const long AttackCooldownMs = 650L;
+        private const float MeleeReachTiles = 3.5f / 4f;
+        private const float UnarmedDamage = 12f;
+        private const int MaxAttackIntents = 32;
+
+        private sealed class PlayRequest
+        {
+            internal bool Respawn;
+            internal RpgLease Lease;
+            internal int TileX;
+            internal int TileY;
+            internal readonly ManualResetEvent Done = new ManualResetEvent(false);
+            internal bool Processed;
+            internal bool Cancelled;
+            internal bool Ok;
+            internal bool Dead;
+            internal string Error;
+        }
+
+        private sealed class AttackCandidate
+        {
+            internal long WorldEpoch;
+            internal long TargetId;
+            internal Actor Target;
+            internal ActorData Data;
+            internal RpgLease Attacker;
+            internal long AttackerLifeId;
+            internal int HpAfter;
+        }
+
+        private static readonly List<PlayRequest> PlayRequests = new List<PlayRequest>();
+        private static readonly Dictionary<long, AttackCandidate> KillCandidates = new Dictionary<long, AttackCandidate>();
+        private static readonly FieldInfo AttackedByField = typeof(Actor).GetField("attackedBy",
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        private static bool _avatarSaveFilterReady;
+        private static long _nextDeathSerial;
+
+        internal static void InstallPlaySupport()
+        {
+            bool ok = false;
+            try { ok = RpgAvatarSaveFilter.Install(); }
+            catch (Exception e) { Main.Log("[rpg] avatar save filter install failed: " + e); }
+            lock (Gate) _avatarSaveFilterReady = ok;
+            if (!ok) Main.Log("[rpg] avatar protection unavailable; RPG logins will be rejected");
+        }
+
+        internal static void UninstallPlaySupport()
+        {
+            try { RpgAvatarSaveFilter.Uninstall(); }
+            catch (Exception e) { Main.Log("[rpg] avatar save filter uninstall failed: " + e.Message); }
+            lock (Gate)
+            {
+                _avatarSaveFilterReady = false;
+                KillCandidates.Clear();
+            }
+        }
+
+        internal static void InitializePlayLeaseLocked(RpgLease lease)
+        {
+            lease.Avatar = null;
+            lease.Started = false;
+            lease.LifeState = lease.Profile != null && lease.Profile.Dead ? RpgLifeState.Dead : RpgLifeState.Alive;
+            lease.LifeId = 0L;
+            lease.Hp = 0;
+            lease.MaxHp = 0;
+            lease.DeathSerial = 0L;
+            lease.HasPose = false;
+            lease.McX = lease.McY = lease.McZ = 0.0;
+            lease.PoseSeq = lease.AppliedPoseSeq = 0L;
+            lease.SpawnTileX = lease.SpawnTileY = -1;
+            lease.LastAttackMs = 0L;
+            lease.AttackTargets.Clear();
+            lease.KillCount = 0L;
+            lease.LastKilledActorId = 0L;
+        }
+
+        internal static bool RequestStartLease(RpgLease lease, int tileX, int tileY, int timeoutMs,
+            out bool dead, out string error)
+        {
+            dead = false;
+            error = null;
+            PlayRequest request = new PlayRequest { Respawn = false, Lease = lease, TileX = tileX, TileY = tileY };
+            lock (Gate)
+            {
+                if (!_active || lease == null)
+                {
+                    error = "RPG 已关闭";
+                    return false;
+                }
+                PlayRequests.Add(request);
+            }
+            return WaitPlayRequest(request, timeoutMs, out dead, out error);
+        }
+
+        internal static bool RequestRespawn(RpgLease lease, int tileX, int tileY, int timeoutMs, out string error)
+        {
+            error = null;
+            PlayRequest request = new PlayRequest { Respawn = true, Lease = lease, TileX = tileX, TileY = tileY };
+            lock (Gate)
+            {
+                if (!_active || lease == null)
+                {
+                    error = "RPG 已关闭";
+                    return false;
+                }
+                PlayRequests.Add(request);
+            }
+            bool dead;
+            return WaitPlayRequest(request, timeoutMs, out dead, out error);
+        }
+
+        private static bool WaitPlayRequest(PlayRequest request, int timeoutMs, out bool dead, out string error)
+        {
+            bool signaled = request.Done.WaitOne(timeoutMs);
+            lock (Gate)
+            {
+                if (request.Processed)
+                {
+                    dead = request.Dead;
+                    error = request.Error;
+                    return request.Ok;
+                }
+                request.Cancelled = true;
+                PlayRequests.Remove(request);
+                dead = false;
+                error = signaled ? "请求未能处理" : "主线程未及时响应，请稍后重试";
+                return false;
+            }
+        }
+
+        internal static void SubmitPose(RpgLease lease, double x, double y, double z)
+        {
+            if (double.IsNaN(x) || double.IsInfinity(x) || double.IsNaN(y) || double.IsInfinity(y) ||
+                double.IsNaN(z) || double.IsInfinity(z))
+                return;
+            lock (Gate)
+            {
+                if (!IsCurrentLeaseLocked(lease) || !lease.Started || lease.LifeState != RpgLifeState.Alive) return;
+                lease.McX = x;
+                lease.McY = y;
+                lease.McZ = z;
+                lease.HasPose = true;
+                lease.PoseSeq++;
+            }
+        }
+
+        internal static void RequestAttack(RpgLease lease, long targetActorId)
+        {
+            if (targetActorId <= 0L) return;
+            lock (Gate)
+            {
+                if (!IsCurrentLeaseLocked(lease) || !lease.Started || lease.LifeState != RpgLifeState.Alive) return;
+                if (lease.AttackTargets.Count >= MaxAttackIntents)
+                    lease.AttackTargets.RemoveAt(0);
+                lease.AttackTargets.Add(targetActorId);
+            }
+        }
+
+        internal static bool IsLeaseAlive(RpgLease lease)
+        {
+            lock (Gate)
+            {
+                RpgLease current;
+                return lease != null && !lease.Closed && _active && _ready && _rpgOn &&
+                    lease.WorldEpoch == _epoch && Leases.TryGetValue(lease.PlayerKey, out current) &&
+                    ReferenceEquals(current, lease) && lease.Started && lease.LifeState == RpgLifeState.Alive;
+            }
+        }
+
+        internal static bool IsLeaseDead(RpgLease lease)
+        {
+            lock (Gate)
+            {
+                RpgLease current;
+                return lease != null && !lease.Closed && _active && _ready && _rpgOn &&
+                    lease.WorldEpoch == _epoch && Leases.TryGetValue(lease.PlayerKey, out current) &&
+                    ReferenceEquals(current, lease) && lease.Started && lease.LifeState == RpgLifeState.Dead;
+            }
+        }
+
+        internal static long CurrentAvatarId(RpgLease lease)
+        {
+            lock (Gate)
+            {
+                RpgLease current;
+                if (lease == null || lease.Closed || !Leases.TryGetValue(lease.PlayerKey, out current) ||
+                    !ReferenceEquals(current, lease) || lease.Avatar == null)
+                    return -1L;
+                return lease.Avatar.ActorId;
+            }
+        }
+
+        internal static bool TryGetLeaseView(RpgLease lease, out RpgLeaseView view)
+        {
+            view = new RpgLeaseView();
+            lock (Gate)
+            {
+                if (!IsCurrentLeaseLocked(lease) || !lease.Started) return false;
+                view.Valid = true;
+                view.Dead = lease.LifeState == RpgLifeState.Dead;
+                view.Hp = view.Dead ? 0 : lease.Hp;
+                view.MaxHp = lease.MaxHp;
+                view.Food = lease.Profile != null ? lease.Profile.Food : 20;
+                view.Experience = lease.Profile != null ? lease.Profile.Experience : 0;
+                view.LifeId = lease.LifeId;
+                view.DeathSerial = lease.DeathSerial;
+                view.AvatarId = lease.Avatar != null ? lease.Avatar.ActorId : -1L;
+                return true;
+            }
+        }
+
+        private static bool IsCurrentLeaseLocked(RpgLease lease)
+        {
+            RpgLease current;
+            return lease != null && !lease.Closed && _active && _ready && _rpgOn &&
+                lease.WorldEpoch == _epoch && Leases.TryGetValue(lease.PlayerKey, out current) &&
+                ReferenceEquals(current, lease);
+        }
+
+        private static void ProcessPlayRequestsLocked()
+        {
+            while (PlayRequests.Count > 0)
+            {
+                PlayRequest request = PlayRequests[0];
+                PlayRequests.RemoveAt(0);
+                if (request.Cancelled) continue;
+
+                string error = null;
+                bool ok = false;
+                if (!IsCurrentLeaseLocked(request.Lease))
+                {
+                    error = "会话已失效";
+                }
+                else if (request.Respawn)
+                {
+                    if (request.Lease.LifeState != RpgLifeState.Dead)
+                    {
+                        error = "当前不是死亡状态";
+                    }
+                    else
+                    {
+                        ok = SpawnAvatarLocked(request.Lease, request.TileX, request.TileY, false, out error);
+                    }
+                }
+                else if (request.Lease.Started)
+                {
+                    error = "化身已经启动";
+                }
+                else
+                {
+                    ok = StartLeaseLocked(request.Lease, request.TileX, request.TileY, out error);
+                }
+                request.Ok = ok;
+                request.Error = error;
+                request.Dead = request.Lease != null && request.Lease.LifeState == RpgLifeState.Dead;
+                request.Processed = true;
+                request.Done.Set();
+            }
+        }
+
+        private static bool StartLeaseLocked(RpgLease lease, int tileX, int tileY, out string error)
+        {
+            error = null;
+            lease.SpawnTileX = tileX;
+            lease.SpawnTileY = tileY;
+            lease.Started = true;
+
+            if (lease.Profile.Dead)
+            {
+                lease.LifeState = RpgLifeState.Dead;
+                lease.DeathSerial = NextDeathSerialLocked();
+                lease.Hp = 0;
+                lease.Avatar = null;
+                lease.LifeId = 0L;
+                return true;
+            }
+
+            if (!SpawnAvatarLocked(lease, tileX, tileY, true, out error))
+            {
+                lease.Started = false;
+                return false;
+            }
+            return true;
+        }
+
+        private static bool SpawnAvatarLocked(RpgLease lease, int tileX, int tileY, bool restoreSavedHealth,
+            out string error)
+        {
+            error = null;
+            if (!_ready || !_rpgOn || _loading)
+            {
+                error = "世界尚未就绪";
+                return false;
+            }
+            string spawnError;
+            RpgAvatar avatar = RpgAvatar.Spawn(lease.Username, tileX, tileY, out spawnError);
+            if (avatar == null)
+            {
+                error = spawnError ?? "创建 RPG 化身失败";
+                return false;
+            }
+
+            if (restoreSavedHealth && lease.Profile.HealthRatio > 0.0 && lease.Profile.HealthRatio < 1.0 &&
+                avatar.MaxHp > 0)
+            {
+                int target = Math.Max(1, (int)Math.Ceiling(avatar.MaxHp * lease.Profile.HealthRatio));
+                int delta = target - avatar.Hp;
+                if (delta != 0) avatar.Actor.changeHealth(delta);
+            }
+
+            lease.Avatar = avatar;
+            lease.LifeId = avatar.LifeId;
+            lease.LifeState = RpgLifeState.Alive;
+            lease.Hp = avatar.Hp;
+            lease.MaxHp = avatar.MaxHp;
+            lease.Profile.Dead = false;
+            lease.Profile.HealthRatio = avatar.HealthRatio;
+            lease.SpawnTileX = tileX;
+            lease.SpawnTileY = tileY;
+            lease.McX = tileX * McServer.BlocksPerTile + McServer.BlocksPerTile / 2;
+            lease.McY = 0.0;
+            lease.McZ = (MapBox.height - 1 - tileY) * McServer.BlocksPerTile + McServer.BlocksPerTile / 2;
+            lease.HasPose = true;
+            lease.PoseSeq = lease.AppliedPoseSeq = 1L;
+            lease.LastAttackMs = 0L;
+            lease.AttackTargets.Clear();
+            lease.Dirty = true;
+            Main.Log("[rpg] avatar spawned player=" + lease.PlayerKey + " actor=" + avatar.ActorId
+                + " life=" + avatar.LifeId + " tile=" + tileX + "," + tileY + " hp=" + avatar.Hp + "/" + avatar.MaxHp);
+            return true;
+        }
+
+        private static void TickPlayLocked()
+        {
+            if (!_active) return;
+            foreach (RpgLease lease in Leases.Values)
+            {
+                if (!lease.Started) continue;
+                if (lease.LifeState == RpgLifeState.Dead)
+                {
+                    lease.Hp = 0;
+                    continue;
+                }
+                RpgAvatar avatar = lease.Avatar;
+                if (avatar == null) continue;
+                if (!avatar.IsAlive)
+                {
+                    MarkAvatarDeadLocked(lease);
+                    continue;
+                }
+
+                if (lease.HasPose)
+                {
+                    int mapH = MapBox.height;
+                    int tileX = (int)Math.Floor(lease.McX / McServer.BlocksPerTile);
+                    int tileY = mapH - 1 - (int)Math.Floor(lease.McZ / McServer.BlocksPerTile);
+                    if ((tileX != avatar.TileX || tileY != avatar.TileY) &&
+                        tileX >= 0 && tileY >= 0 && tileX < MapBox.width && tileY < mapH)
+                    {
+                        lease.AppliedPoseSeq = lease.PoseSeq;
+                        avatar.PlaceAt(tileX, tileY);
+                    }
+                }
+
+                ApplyPendingAttacksLocked(lease);
+
+                if (!avatar.IsAlive)
+                {
+                    MarkAvatarDeadLocked(lease);
+                    continue;
+                }
+                lease.Hp = avatar.Hp;
+                lease.MaxHp = avatar.MaxHp;
+                lease.Profile.Dead = false;
+                lease.Profile.HealthRatio = avatar.HealthRatio;
+            }
+            UpdateKillCandidatesLocked();
+        }
+
+        private static void ApplyPendingAttacksLocked(RpgLease lease)
+        {
+            if (lease.AttackTargets.Count == 0 || lease.Avatar == null) return;
+            long now = WbClock.Ms;
+            if (now - lease.LastAttackMs < AttackCooldownMs)
+            {
+                lease.AttackTargets.Clear();
+                return;
+            }
+            MapBox world = MapBox.instance;
+            if (world == null || world.units == null)
+            {
+                lease.AttackTargets.Clear();
+                return;
+            }
+
+            while (lease.AttackTargets.Count > 0)
+            {
+                long targetId = lease.AttackTargets[0];
+                lease.AttackTargets.RemoveAt(0);
+                Actor target = world.units.get(targetId);
+                if (target == null || !target.isAlive()) continue;
+                if (RpgAvatar.TryGetAlive(target, out _)) continue;      // 首版关闭 PvP
+                if (target.city != null) continue;                       // 保护城镇居民
+
+                Vector2 own, theirs;
+                if (!UnitPosition(lease.Avatar.Actor, out own) || !UnitPosition(target, out theirs)) continue;
+                float dx = own.x - theirs.x;
+                float dy = own.y - theirs.y;
+                if (dx * dx + dy * dy > MeleeReachTiles * MeleeReachTiles) continue;
+
+                float hpBefore;
+                bool confirmedKilled;
+                if (!lease.Avatar.ApplyHit(lease.Avatar, target, UnarmedDamage, out hpBefore, out confirmedKilled))
+                    continue;
+
+                lease.LastAttackMs = now;
+                KillCandidates[targetId] = new AttackCandidate
+                {
+                    WorldEpoch = _epoch,
+                    TargetId = targetId,
+                    Target = target,
+                    Data = WbAccess.Data(target),
+                    Attacker = lease,
+                    AttackerLifeId = lease.LifeId,
+                    HpAfter = target.getHealth()
+                };
+                Main.Log("[rpg] player hit player=" + lease.PlayerKey + " target=" + targetId
+                    + " damage=" + UnarmedDamage + " hp=" + hpBefore + "->" + target.getHealth());
+                break;
+            }
+        }
+
+        private static void UpdateKillCandidatesLocked()
+        {
+            if (KillCandidates.Count == 0) return;
+            List<long> done = null;
+            foreach (KeyValuePair<long, AttackCandidate> pair in KillCandidates)
+            {
+                AttackCandidate c = pair.Value;
+                bool remove = false;
+                if (c.WorldEpoch != _epoch || c.Attacker == null || !c.Attacker.Started ||
+                    c.Attacker.LifeState != RpgLifeState.Alive || c.Attacker.Avatar == null ||
+                    c.Attacker.LifeId != c.AttackerLifeId)
+                {
+                    remove = true;
+                }
+                else
+                {
+                    Actor target = c.Target;
+                    ActorData data = target != null ? WbAccess.Data(target) : null;
+                    if (target == null || data == null || !ReferenceEquals(data, c.Data) || data.id != c.TargetId)
+                    {
+                        remove = true;
+                    }
+                    else if (!target.isAlive())
+                    {
+                        BaseSimObject last = AttackedByField != null
+                            ? AttackedByField.GetValue(target) as BaseSimObject : null;
+                        if (ReferenceEquals(last, c.Attacker.Avatar.Actor))
+                        {
+                            c.Attacker.KillCount++;
+                            c.Attacker.LastKilledActorId = c.TargetId;
+                            Main.Log("[rpg] confirmed kill by player=" + c.Attacker.PlayerKey
+                                + " target=" + c.TargetId + " life=" + c.Attacker.LifeId);
+                        }
+                        remove = true;
+                    }
+                    else if (target.getHealth() > c.HpAfter)
+                    {
+                        remove = true;       // 恢复/被治疗后，旧击杀候选作废
+                    }
+                }
+                if (remove)
+                {
+                    if (done == null) done = new List<long>();
+                    done.Add(pair.Key);
+                }
+            }
+            if (done != null)
+            {
+                for (int i = 0; i < done.Count; i++) KillCandidates.Remove(done[i]);
+            }
+        }
+
+        private static bool UnitPosition(Actor actor, out Vector2 pos)
+        {
+            pos = default(Vector2);
+            if (actor == null) return false;
+            Vector2 p = actor.current_position;
+            int w = MapBox.width;
+            int h = MapBox.height;
+            if (p.x >= -1f && p.y >= -1f && p.x <= w + 1f && p.y <= h + 1f)
+            {
+                pos = p;
+                return true;
+            }
+            WorldTile tile = actor.current_tile;
+            if (tile == null) return false;
+            pos = new Vector2(tile.x + 0.5f, tile.y + 0.5f);
+            return true;
+        }
+
+        private static void MarkAvatarDeadLocked(RpgLease lease)
+        {
+            if (lease.LifeState == RpgLifeState.Dead) return;
+            lease.LifeState = RpgLifeState.Dead;
+            lease.DeathSerial = NextDeathSerialLocked();
+            lease.Avatar = null;
+            lease.Hp = 0;
+            lease.HasPose = false;
+            lease.AttackTargets.Clear();
+            lease.Profile.Dead = true;
+            lease.Profile.HealthRatio = 0;
+            lease.Dirty = true;
+            Main.Log("[rpg] avatar confirmed dead player=" + lease.PlayerKey + " life=" + lease.LifeId);
+            FlushLeaseLocked(lease, "death");
+        }
+
+        private static long NextDeathSerialLocked()
+        {
+            if (_nextDeathSerial == long.MaxValue) _nextDeathSerial = 0L;
+            return ++_nextDeathSerial;
+        }
+
+        private static void OnLeaseReleaseLocked(RpgLease lease)
+        {
+            if (lease == null) return;
+            if (lease.Started && lease.LifeState == RpgLifeState.Alive && lease.Avatar != null &&
+                Config.game_loaded && !SmoothLoader.isLoading() && MapBox.instance != null && MapBox.width > 0)
+            {
+                if (!lease.Avatar.IsAlive)
+                {
+                    lease.LifeState = RpgLifeState.Dead;
+                    lease.Profile.Dead = true;
+                    lease.Profile.HealthRatio = 0;
+                }
+                else
+                {
+                    lease.Profile.HealthRatio = lease.Avatar.HealthRatio;
+                }
+            }
+            if (lease.Avatar != null)
+            {
+                lease.Avatar.DespawnCleanup();
+                lease.Avatar = null;
+            }
+            if (lease.Started)
+            {
+                if (lease.LifeState == RpgLifeState.Dead)
+                {
+                    lease.Profile.Dead = true;
+                    lease.Profile.HealthRatio = 0;
+                }
+                else
+                {
+                    lease.Profile.Dead = false;
+                }
+                lease.Dirty = true;
+            }
+            lease.HasPose = false;
+            lease.AttackTargets.Clear();
+        }
+
+        private static void OnWorldEndLocked(string reason)
+        {
+            if (Leases.Count > 0)
+            {
+                foreach (RpgLease lease in Leases.Values) OnLeaseReleaseLocked(lease);
+            }
+            KillCandidates.Clear();
+        }
+
+        private static void FailPlayRequestsLocked(string message)
+        {
+            for (int i = 0; i < PlayRequests.Count; i++)
+            {
+                PlayRequest req = PlayRequests[i];
+                req.Ok = false;
+                req.Error = message;
+                req.Processed = true;
+                req.Done.Set();
+            }
+            PlayRequests.Clear();
+        }
+    }
+}
