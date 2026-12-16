@@ -91,6 +91,16 @@ namespace WbMcBridge.Rpg
             }
         }
 
+        private static bool InventoryEmpty(RpgInventory inventory)
+        {
+            if (inventory == null || inventory.Cursor != null) return false;
+            for (int i = 0; i < RpgInventory.SlotCount; i++)
+            {
+                if (inventory.GetSlot(i) != null) return false;
+            }
+            return true;
+        }
+
         private static List<RpgStack> EmptyInventorySlots()
         {
             var slots = new List<RpgStack>(RpgInventory.SlotCount);
@@ -115,6 +125,13 @@ namespace WbMcBridge.Rpg
             lease.InventoryRevision = 1L;
             lease.PendingUseItemIntents = 0;
             lease.LastItemUseMs = 0L;
+            if (!lease.Profile.StarterKitGranted && InventoryEmpty(lease.Inventory))
+            {
+                lease.Inventory.TryAdd(RpgTownRules.ItemSwordWood, 1);
+                lease.Inventory.TryAdd(RpgTownRules.ItemBread, 2);
+                lease.Profile.StarterKitGranted = true;
+                lease.Dirty = true;
+            }
             SyncProfileInventoryLocked(lease);
         }
 

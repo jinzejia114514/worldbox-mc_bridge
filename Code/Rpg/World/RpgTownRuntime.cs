@@ -377,6 +377,16 @@ namespace WbMcBridge.Rpg
             return dx * dx + dz * dz <= maxBlocks * maxBlocks;
         }
 
+        private static bool PlayerNearTownAnchorLocked(RpgLease lease, City city, float maxBlocks)
+        {
+            int tx, ty;
+            if (TryGetCityAnchor(city, out tx, out ty) && PlayerNearTileLocked(lease, tx, ty, maxBlocks))
+                return true;
+            if (TryGetWorkbenchAnchor(city, out tx, out ty) && PlayerNearTileLocked(lease, tx, ty, maxBlocks))
+                return true;
+            return false;
+        }
+
         // ------------------------------------------------------------------
         // 任务进度/菜单
         // ------------------------------------------------------------------
@@ -859,9 +869,7 @@ namespace WbMcBridge.Rpg
                 City city;
                 string error;
                 if (!TryResolveCityLocked(lease, out city, out error)) return TownFail("城镇不可用：" + error);
-                int bx, by;
-                if (!TryGetWorkbenchAnchor(city, out bx, out by) ||
-                    !PlayerNearTileLocked(lease, bx, by, 8f))
+                if (!PlayerNearTownAnchorLocked(lease, city, 8f))
                     return TownFail("离告示板太远了。");
                 if (token.Kind == RpgTownTokenKind.AcceptQuest)
                     return AcceptQuestLocked(lease, city, null, token.Key);
@@ -886,9 +894,7 @@ namespace WbMcBridge.Rpg
                 City city;
                 string error;
                 if (!TryResolveCityLocked(lease, out city, out error)) return TownFail("城镇不可用：" + error);
-                int wx, wy;
-                if (!TryGetWorkbenchAnchor(city, out wx, out wy) ||
-                    !PlayerNearTileLocked(lease, wx, wy, 8f))
+                if (!PlayerNearTownAnchorLocked(lease, city, 8f))
                     return TownFail("离营地工作台太远了。");
                 return ApplyCraftTokenLocked(lease, token);
             }

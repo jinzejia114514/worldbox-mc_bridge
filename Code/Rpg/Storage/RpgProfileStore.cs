@@ -106,6 +106,7 @@ namespace WbMcBridge.Rpg
         public RpgStack Cursor { get; set; }
         public List<RpgStack> PendingRewards { get; set; }
         public int SelectedHotbar { get; set; }
+        public bool StarterKitGranted { get; set; }
         public List<RpgQuestProgress> Quests { get; set; }
 
         internal static RpgProfile New() { return new RpgProfile { SchemaVersion = CurrentSchema }; }
