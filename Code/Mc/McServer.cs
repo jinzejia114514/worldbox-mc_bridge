@@ -2144,7 +2144,10 @@ public sealed class McServer
     {
         try
         {
-            McWire.Send(s, McWire.Frame(0, b => WriteNbtTextComponent(b, reason)));
+            // 1.21.1 登录阶段的 login_disconnect 仍是 JSON 文本组件（VarInt 长度 + UTF-8），
+            // 不是 Play 阶段用的 NBT 组件；写错会让客户端解码出多余字节。
+            string json = Newtonsoft.Json.JsonConvert.SerializeObject(new { text = reason ?? string.Empty });
+            McWire.Send(s, McWire.Frame(0, b => McWire.WriteString(b, json)));
         }
         catch (Exception e)
         {

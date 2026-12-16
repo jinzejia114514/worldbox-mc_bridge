@@ -74,11 +74,11 @@ namespace WbMcBridge.Rpg
             Installed = false;
         }
 
-        private static void Postfix(SavedMap __result)
+        private static void Postfix(SavedMap __instance)
         {
             try
             {
-                RpgAvatar.StripFromSavedMap(__result);
+                RpgAvatar.StripFromSavedMap(__instance);
             }
             catch (Exception ex)
             {
