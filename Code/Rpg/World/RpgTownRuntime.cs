@@ -412,12 +412,14 @@ namespace WbMcBridge.Rpg
         {
             tx = -1;
             ty = -1;
-            if (_options != null && _options.CampX >= 0 && _options.CampY >= 0)
+            if (_options != null && _options.CampX >= 0 && _options.CampY >= 0 &&
+                RpgTownWorld.TryValidateCampTile(_options.CampX, _options.CampY, out _))
             {
                 tx = _options.CampX;
                 ty = _options.CampY;
                 return true;
             }
+            // 配置营地被占/失效时退回当前真实城镇锚格。
             return RpgTownWorld.TryGetCityTile(city, out tx, out ty);
         }
 
@@ -1080,7 +1082,7 @@ namespace WbMcBridge.Rpg
                 City city;
                 string error;
                 if (!TryResolveCityLocked(lease, out city, out error)) return TownFail("城镇不可用：" + error);
-                if (!PlayerNearTownAnchorLocked(lease, city, 8f))
+                if (!PlayerNearTownAnchorLocked(lease, city, NpcInteractRangeBlocks))
                     return TownFail("离告示板太远了。");
                 if (token.Kind == RpgTownTokenKind.AcceptQuest)
                     return AcceptQuestLocked(lease, city, null, token.Key);
@@ -1105,7 +1107,7 @@ namespace WbMcBridge.Rpg
                 City city;
                 string error;
                 if (!TryResolveCityLocked(lease, out city, out error)) return TownFail("城镇不可用：" + error);
-                if (!PlayerNearTownAnchorLocked(lease, city, 8f))
+                if (!PlayerNearTownAnchorLocked(lease, city, NpcInteractRangeBlocks))
                     return TownFail("离营地工作台太远了。");
                 return ApplyCraftTokenLocked(lease, token);
             }

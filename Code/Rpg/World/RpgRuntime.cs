@@ -718,30 +718,40 @@ namespace WbMcBridge.Rpg
             tileX = -1;
             tileY = -1;
             if (_options == null) return;
-            if (_options.CampX >= 0 && _options.CampY >= 0)
+            bool hasCamp = _options.CampX >= 0 && _options.CampY >= 0;
+            if (hasCamp && RpgTownWorld.TryValidateCampTile(_options.CampX, _options.CampY, out _))
             {
                 tileX = _options.CampX;
                 tileY = _options.CampY;
                 return;
             }
-            if (_options.CityId <= 0) return;
-            try
+            if (_options.CityId > 0)
             {
-                MapBox world = World.world;
-                City city = world != null && world.cities != null ? world.cities.get(_options.CityId) : null;
-                if (city != null && city.isAlive())
+                try
                 {
-                    WorldTile tile = city.getTile();
-                    if (tile != null)
+                    MapBox world = World.world;
+                    City city = world != null && world.cities != null ? world.cities.get(_options.CityId) : null;
+                    if (city != null && city.isAlive())
                     {
-                        tileX = tile.x;
-                        tileY = tile.y;
+                        WorldTile tile = city.getTile();
+                        if (tile != null)
+                        {
+                            tileX = tile.x;
+                            tileY = tile.y;
+                            return;
+                        }
                     }
                 }
+                catch (Exception e)
+                {
+                    Main.Log("[rpg] city spawn hint failed: " + e.Message);
+                }
             }
-            catch (Exception e)
+            // 城镇不可查时仍把配置营地交给服务端投影安全扫描；最终仍会校验脚下支撑与头顶空间。
+            if (hasCamp)
             {
-                Main.Log("[rpg] city spawn hint failed: " + e.Message);
+                tileX = _options.CampX;
+                tileY = _options.CampY;
             }
         }
 
