@@ -57,6 +57,9 @@ public sealed class McServer
     /// <summary>掉地拎回的最短间隔（毫秒）。</summary>
     private const long LiftCooldownMs = 600;
 
+    /// <summary>非阻塞 RPG 重生请求等待候选保存、死亡收尾与后续保存排定的上限（毫秒）。</summary>
+    private const int RpgRespawnWaitMs = 30000;
+
     /// <summary>空群系名表：老帧 / 反序列化出 null 时用它兜底，别让采集端少给字段把服务端线程炸了</summary>
     private static readonly string[] BiomeNamesEmpty = new string[0];
 
@@ -351,6 +354,7 @@ public sealed class McServer
         public long RpgLastSentLifeId = -1L;
         public long RpgInventoryRevision = -1L;
         public int RpgInventoryStateId = -1;
+        public WbMcBridge.Rpg.RpgRuntime.PlayRequest PendingRespawn;
         public long LastRpgNpcInteractMs;
         public long LastRpgNpcInteractUnit;
         public string Name = "player";
@@ -584,6 +588,8 @@ public sealed class McServer
                     return;
                 }
 
+                PollPendingRpgRespawn(sess);
+
                 // 收包（不阻塞）
                 try
                 {
@@ -704,6 +710,11 @@ public sealed class McServer
         }
         finally
         {
+            if (sess.PendingRespawn != null)
+            {
+                WbMcBridge.Rpg.RpgRuntime.CancelPlayRequest(sess.PendingRespawn);
+                sess.PendingRespawn = null;
+            }
             Interlocked.Decrement(ref _active);
             WbMcBridge.McPlayerActor.Remove(sess.SelfId);
         }
@@ -725,6 +736,23 @@ public sealed class McServer
             // 旧世界/旧会话意图直接丢弃，主循环下一轮负责提示并断开。
             return true;
         }
+
+        if (sess.PendingRespawn != null)
+        {
+            // 死亡界面旧输入不可以在主线程已生成新化身、但 respawn 序列尚未发给客户端时混入新生命。
+            // 重复点重生只回执提示；其它包一律等到本连接下一次 Poll 发完 respawn 序列再处理。
+            if (id == SbClientCommand && body.Length - body.Position >= 1)
+            {
+                try
+                {
+                    if (McWire.ReadVarInt(body) == 0)
+                        SendRpgSystemText(sess, "上一次重生请求仍在处理中，请稍候");
+                }
+                catch { }
+            }
+            return true;
+        }
+
         switch (id)
         {
             case SbMovePos:
@@ -963,23 +991,35 @@ public sealed class McServer
                 try { action = McWire.ReadVarInt(body); }
                 catch { return true; }
                 if (action != 0) return true;
-                if (!WbMcBridge.Rpg.RpgRuntime.IsLeaseDead(sess.Lease)) return true;
+                if (sess.PendingRespawn != null)
+                {
+                    SendRpgSystemText(sess, "上一次重生请求仍在处理中，请稍候");
+                    return true;
+                }
+                if (!WbMcBridge.Rpg.RpgRuntime.IsLeaseDead(sess.Lease))
+                {
+                    SendRpgRespawnFeedback(sess, "当前不是死亡状态");
+                    return true;
+                }
                 int hintX = sess.RpgSpawnTileX;
                 int hintY = sess.RpgSpawnTileY;
                 int respawnX, respawnY;
                 if (!PickRpgSpawn(sess, hintX, hintY, out respawnX, out respawnY))
                 {
                     WbMcBridge.Main.Log("[mc] " + sess.Who + ": no safe RPG respawn");
+                    SendRpgRespawnFeedback(sess, "没有可用的安全重生点");
                     return true;
                 }
-                string respawnError;
-                if (!WbMcBridge.Rpg.RpgRuntime.RequestRespawn(sess.Lease, respawnX, respawnY, 5000,
-                    out respawnError))
+                string queueError;
+                WbMcBridge.Rpg.RpgRuntime.PlayRequest request;
+                if (!WbMcBridge.Rpg.RpgRuntime.QueueRespawn(sess.Lease, respawnX, respawnY,
+                    RpgRespawnWaitMs, out request, out queueError))
                 {
-                    WbMcBridge.Main.Log("[mc] " + sess.Who + ": RPG respawn failed: " + respawnError);
+                    WbMcBridge.Main.Log("[mc] " + sess.Who + ": RPG respawn failed: " + queueError);
+                    SendRpgRespawnFeedback(sess, queueError);
                     return true;
                 }
-                SendRpgRespawnSequence(sess, respawnX, respawnY);
+                sess.PendingRespawn = request;
                 return true;
             }
             case SbChunkBatchReceived:
@@ -1778,6 +1818,39 @@ public sealed class McServer
         int next = 40 + 20 * (level - 1);
         float progress = next > 0 ? Math.Max(0f, Math.Min(0.999999f, remaining / (float)next)) : 0f;
         WbMcBridge.Rpg.McRpgStateWire.WriteSetExperience(s, progress, level, total);
+    }
+
+    private static void SendRpgSystemText(Session sess, string message)
+    {
+        if (sess == null || sess.S == null || string.IsNullOrEmpty(message)) return;
+        McWire.Send(sess.S, McWire.Frame(PlaySystemChat, b =>
+            WbMcBridge.Rpg.McRpgTextWire.WriteSystemChat(b, message)));
+    }
+
+    private static void SendRpgRespawnFeedback(Session sess, string error)
+    {
+        SendRpgSystemText(sess, WbMcBridge.Rpg.RpgRuntime.RespawnFailureFeedback(error));
+    }
+
+    private static void PollPendingRpgRespawn(Session sess)
+    {
+        if (sess == null || sess.PendingRespawn == null) return;
+        bool processed, ok;
+        string error;
+        if (!WbMcBridge.Rpg.RpgRuntime.TryGetPlayRequestResult(sess.PendingRespawn,
+            out processed, out ok, out error) || !processed)
+            return;
+        WbMcBridge.Rpg.RpgRuntime.PlayRequest request = sess.PendingRespawn;
+        if (ok)
+        {
+            // 先把 respawn 序列完整发给客户端，再清除 Pending 放行后续包。
+            SendRpgRespawnSequence(sess, request.TileX, request.TileY);
+            sess.PendingRespawn = null;
+            return;
+        }
+        WbMcBridge.Main.Log("[mc] " + sess.Who + ": RPG respawn failed: " + (error ?? "unknown"));
+        SendRpgRespawnFeedback(sess, error);
+        sess.PendingRespawn = null;
     }
 
     /// <summary>同维度死亡重生：清旧实体/旧账本，重发 respawn→位置→状态→关卡加载→新区块。</summary>

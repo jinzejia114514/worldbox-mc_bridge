@@ -22,7 +22,7 @@ namespace WbMcBridge.Rpg
         private static readonly List<RpgViewRequest> ViewRequests = new List<RpgViewRequest>();
         private static readonly List<RpgLease> ViewLeases = new List<RpgLease>();
 
-        private sealed class PlayRequest
+        internal sealed class PlayRequest
         {
             internal bool Respawn;
             internal RpgLease Lease;
@@ -34,6 +34,11 @@ namespace WbMcBridge.Rpg
             internal bool Ok;
             internal bool Dead;
             internal string Error;
+            internal long WorldEpoch;
+            internal long SessionEpoch;
+            internal long DeathSerial;
+            internal long LifeId;
+            internal long DeadlineMs;
         }
 
         private sealed class AttackCandidate
@@ -117,10 +122,11 @@ namespace WbMcBridge.Rpg
             return WaitPlayRequest(request, timeoutMs, out dead, out error);
         }
 
-        internal static bool RequestRespawn(RpgLease lease, int tileX, int tileY, int timeoutMs, out string error)
+        internal static bool QueueRespawn(RpgLease lease, int tileX, int tileY, int timeoutMs,
+            out PlayRequest request, out string error)
         {
+            request = null;
             error = null;
-            PlayRequest request = new PlayRequest { Respawn = true, Lease = lease, TileX = tileX, TileY = tileY };
             lock (Gate)
             {
                 if (!_active || lease == null)
@@ -128,10 +134,78 @@ namespace WbMcBridge.Rpg
                     error = "RPG 已关闭";
                     return false;
                 }
+                request = NewRespawnRequestLocked(lease, tileX, tileY, timeoutMs);
                 PlayRequests.Add(request);
+                return true;
+            }
+        }
+
+        private static PlayRequest NewRespawnRequestLocked(RpgLease lease, int tileX, int tileY, int timeoutMs)
+        {
+            long now = WbClock.Ms;
+            long deadline;
+            if (timeoutMs < 0) deadline = long.MaxValue;
+            else if (timeoutMs > 0 && now > long.MaxValue - timeoutMs) deadline = long.MaxValue;
+            else deadline = now + Math.Max(0, timeoutMs);
+            return new PlayRequest
+            {
+                Respawn = true,
+                Lease = lease,
+                TileX = tileX,
+                TileY = tileY,
+                WorldEpoch = _epoch,
+                SessionEpoch = lease != null ? lease.SessionEpoch : 0L,
+                DeathSerial = lease != null ? lease.DeathSerial : 0L,
+                LifeId = lease != null ? lease.LifeId : 0L,
+                DeadlineMs = deadline
+            };
+        }
+
+        internal static bool RequestRespawn(RpgLease lease, int tileX, int tileY, int timeoutMs, out string error)
+        {
+            error = null;
+            PlayRequest request;
+            string queueError;
+            if (!QueueRespawn(lease, tileX, tileY, timeoutMs, out request, out queueError))
+            {
+                error = queueError;
+                return false;
             }
             bool dead;
             return WaitPlayRequest(request, timeoutMs, out dead, out error);
+        }
+
+        internal static bool TryGetPlayRequestResult(PlayRequest request,
+            out bool processed, out bool ok, out string error)
+        {
+            lock (Gate)
+            {
+                processed = request != null && request.Processed;
+                ok = processed && request.Ok;
+                error = processed ? request.Error : null;
+                return processed;
+            }
+        }
+
+        internal static void CancelPlayRequest(PlayRequest request)
+        {
+            if (request == null) return;
+            lock (Gate)
+            {
+                if (request.Processed) return;
+                request.Cancelled = true;
+                CompletePlayRequestLocked(request, false, "连接已关闭");
+                PlayRequests.Remove(request);
+            }
+        }
+
+        internal static string RespawnFailureFeedback(string error)
+        {
+            if (string.IsNullOrWhiteSpace(error))
+                return "重生未完成，请再次点击重生重试。";
+            if (error.IndexOf("重新连接", StringComparison.Ordinal) >= 0)
+                return "重生未完成：" + error;
+            return "重生未完成：" + error + "；请再次点击重生重试。";
         }
 
         private static bool WaitPlayRequest(PlayRequest request, int timeoutMs, out bool dead, out string error)
@@ -245,32 +319,52 @@ namespace WbMcBridge.Rpg
 
         private static void ProcessPlayRequestsLocked()
         {
-            while (PlayRequests.Count > 0)
+            long now = WbClock.Ms;
+            for (int i = 0; i < PlayRequests.Count; )
             {
-                PlayRequest request = PlayRequests[0];
-                PlayRequests.RemoveAt(0);
-                if (request.Cancelled) continue;
+                PlayRequest request = PlayRequests[i];
+                if (request.Cancelled)
+                {
+                    PlayRequests.RemoveAt(i);
+                    continue;
+                }
+
+                if (request.Respawn && request.DeadlineMs != long.MaxValue && now >= request.DeadlineMs)
+                {
+                    PlayRequests.RemoveAt(i);
+                    CompletePlayRequestLocked(request, false, "重生请求已超时");
+                    continue;
+                }
 
                 string error = null;
                 bool ok = false;
                 if (!IsCurrentLeaseLocked(request.Lease))
                 {
-                    error = "会话已失效";
+                    error = request.Respawn ? "会话已失效，请重新连接" : "会话已失效";
                 }
                 else if (request.Respawn)
                 {
-                    if (request.Lease.LifeState != RpgLifeState.Dead)
+                    RpgLease lease = request.Lease;
+                    if (request.WorldEpoch != _epoch || lease.WorldEpoch != request.WorldEpoch ||
+                        request.SessionEpoch != lease.SessionEpoch || request.DeathSerial != lease.DeathSerial ||
+                        request.LifeId != lease.LifeId)
+                    {
+                        error = "重生请求已失效";
+                    }
+                    else if (lease.LifeState != RpgLifeState.Dead)
                     {
                         error = "当前不是死亡状态";
                     }
-                    else if (request.Lease.TownBusy)
+                    else if (lease.TownBusy)
                     {
-                        // 候选写盘/死亡收尾尚未完成：先结算候选、归还光标并排后续保存，再允许复活。
-                        error = "上一笔城镇结算正在保存，请稍候再重生";
+                        // 候选写盘、光标归还/死亡收尾与后续保存排定都在主线程 Tick 内按序完成；
+                        // 这里只保留请求，后续 Tick 在 TownBusy 解除后再校验并尝试一次。
+                        i++;
+                        continue;
                     }
                     else
                     {
-                        ok = SpawnAvatarLocked(request.Lease, request.TileX, request.TileY, false, out error);
+                        ok = SpawnAvatarLocked(lease, request.TileX, request.TileY, false, out error);
                     }
                 }
                 else if (request.Lease.Started)
@@ -281,12 +375,19 @@ namespace WbMcBridge.Rpg
                 {
                     ok = StartLeaseLocked(request.Lease, request.TileX, request.TileY, out error);
                 }
-                request.Ok = ok;
-                request.Error = error;
-                request.Dead = request.Lease != null && request.Lease.LifeState == RpgLifeState.Dead;
-                request.Processed = true;
-                request.Done.Set();
+
+                PlayRequests.RemoveAt(i);
+                CompletePlayRequestLocked(request, ok, error);
             }
+        }
+
+        private static void CompletePlayRequestLocked(PlayRequest request, bool ok, string error)
+        {
+            request.Ok = ok;
+            request.Error = error;
+            request.Dead = request.Lease != null && request.Lease.LifeState == RpgLifeState.Dead;
+            request.Processed = true;
+            request.Done.Set();
         }
 
         private static bool StartLeaseLocked(RpgLease lease, int tileX, int tileY, out string error)
