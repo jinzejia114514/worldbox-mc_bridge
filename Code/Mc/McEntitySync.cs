@@ -34,6 +34,15 @@ public sealed class McEntitySync
 
         /// <summary>死亡动画放完之前先别删实体（WbClock.Ms 时间点，0 = 没在死）</summary>
         public long DyingUntil;
+
+        /// <summary>客户端当前村民类型；-1 = 生成时不是村民，不参与人类村民外观更新</summary>
+        public int VillagerType = -1;
+
+        /// <summary>客户端当前收到的村民职业，用于职业变化时只增量补发元数据</summary>
+        public int VillagerProfession;
+
+        /// <summary>客户端当前收到的幼年标记（出生默认 false），用于长大后只补发一次 true→false</summary>
+        public bool Baby;
     }
 
     /// <summary>
@@ -120,7 +129,7 @@ public sealed class McEntitySync
         // 换表本身是整份替换、发布后不再改，抓到这个引用就是稳定快照。
         IReadOnlyList<WbActor> list = frame != null ? frame.actors : null;
         UpdateCore(s, frame, list, px, py, pz, yGrid, mapW, mapH, blocksPerTile,
-            radiusBlocks, maxEntities, selfUnitId, true);
+            radiusBlocks, maxEntities, selfUnitId, true, false);
     }
 
     /// <summary>
@@ -131,6 +140,8 @@ public sealed class McEntitySync
     /// 不发 entity_status 也不进入死亡等待，死亡动画由 RPG 层按本体确认的死亡另行处理。</para>
     /// <para><paramref name="frame"/> 仅为调用约定保留，可传 null；<paramref name="selfUnitId"/>
     /// 仍排除玩家自己的化身。</para>
+    /// <para>只有这条 RPG 路径会给人形人类（<c>human</c>/<c>civ_human</c>）套用原版平原村民的
+    /// 职业和真实幼年状态；普通模式、其他种族保持原有外观。</para>
     /// </summary>
     public void Update(
         NetworkStream s, WbFrame frame, IReadOnlyList<WbActor> actors,
@@ -139,19 +150,21 @@ public sealed class McEntitySync
         double radiusBlocks, int maxEntities, long selfUnitId)
     {
         UpdateCore(s, frame, actors, px, py, pz, yGrid, mapW, mapH, blocksPerTile,
-            radiusBlocks, maxEntities, selfUnitId, false);
+            radiusBlocks, maxEntities, selfUnitId, false, true);
     }
 
     /// <summary>
     /// 同步核心：列表可能是全局列表（<paramref name="consumeGlobalEvents"/> = true，保持旧行为）
     /// 或玩家独立快照（false，不碰全局事件窗口）。两条路径共用同一套 spawn/move/remove 逻辑。
+    /// <paramref name="rpgHumanAppearance"/> 只有玩家独立 RPG 快照入口传 true，
+    /// 用来启用人形人类的职业与真实幼年外观；其余入口不改变外观。
     /// </summary>
     private void UpdateCore(
         NetworkStream s, WbFrame frame, IReadOnlyList<WbActor> actors,
         double px, double py, double pz,
         float[] yGrid, int mapW, int mapH, int blocksPerTile,
         double radiusBlocks, int maxEntities, long selfUnitId,
-        bool consumeGlobalEvents)
+        bool consumeGlobalEvents, bool rpgHumanAppearance)
     {
         if (actors == null || yGrid == null)
         {
@@ -249,6 +262,15 @@ public sealed class McEntitySync
 
             // 什么单位变什么生物：全在 EntityMap 里（种族判断、村民 biome、幼年体都在那）
             EntityLook look = EntityMap.For(a.race);
+            bool rpgHumanVillager = rpgHumanAppearance && EntityMap.IsHuman(a.race);
+            int profession = rpgHumanVillager
+                ? EntityMap.VillagerProfessionFor(a.id, a.job)
+                : EntityMap.VillagerProfessionNone;
+            if (rpgHumanVillager)
+            {
+                // RPG 快照的 baby 已在 Unity 主线程从 Actor.isBaby() 采集，连接线程只读纯数据。
+                look.Baby = a.baby;
+            }
 
             byte[] add = McEntityBody.AddEntity(eid, GuidFor(a.id), look.TypeId,
                 bx, by, bz, 0f, 0f, 0f, 0);
@@ -260,12 +282,12 @@ public sealed class McEntitySync
             if (look.VillagerType >= 0)
             {
                 byte[] vd = McEntityBody.SetVillagerData(eid, look.VillagerType,
-                    EntityMap.VillagerProfessionNone, EntityMap.DefaultVillagerLevel);
+                    profession, EntityMap.DefaultVillagerLevel);
                 McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(vd, 0, vd.Length)));
             }
             if (look.Baby)
             {
-                byte[] baby = McEntityBody.SetBaby(eid);
+                byte[] baby = McEntityBody.SetBaby(eid, true);
                 McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(baby, 0, baby.Length)));
             }
 
@@ -274,7 +296,16 @@ public sealed class McEntitySync
             byte[] tp = McEntityBody.Teleport(eid, bx, by, bz, 0f, 0f);
             McWire.Send(s, McWire.Frame(McEntityBody.PlayTeleportEntity, b => b.Write(tp, 0, tp.Length)));
 
-            _byUnit[a.id] = new Spawned { EntityId = eid, X = bx, Y = by, Z = bz };
+            _byUnit[a.id] = new Spawned
+            {
+                EntityId = eid,
+                X = bx,
+                Y = by,
+                Z = bz,
+                VillagerType = look.VillagerType,
+                VillagerProfession = profession,
+                Baby = look.Baby,
+            };
             _byEntity[eid] = a.id;
         }
 
@@ -286,6 +317,11 @@ public sealed class McEntitySync
             if (!_byUnit.TryGetValue(a.id, out sp))
             {
                 continue;
+            }
+            if (rpgHumanAppearance)
+            {
+                // 必须在移动分支的 continue 前做：站着不动的单位也可能长大或换职业。
+                UpdateRpgHumanVillager(s, a, sp);
             }
             double bx = a.x * blocksPerTile;
             double bz = BlockZFromTileY(a.y, mapH, blocksPerTile);
@@ -474,6 +510,34 @@ public sealed class McEntitySync
         int wz = (int)Math.Floor(bz);
         int y = McChunkBody.SurfaceAt(yGrid, mapW, mapH, wx, wz, scale);
         return y + 1.0;
+    }
+
+    /// <summary>
+    /// RPG 人类村民的增量外观更新：只在职业或幼年状态真正变化时补发对应元数据，
+    /// 不重生成实体、不改名称、不动位置/移动包。其他种族直接跳过。
+    /// </summary>
+    private static void UpdateRpgHumanVillager(NetworkStream s, WbActor a, Spawned sp)
+    {
+        if (sp == null || sp.VillagerType < 0 || !EntityMap.IsHuman(a.race))
+        {
+            return;
+        }
+
+        int profession = EntityMap.VillagerProfessionFor(a.id, a.job);
+        if (sp.VillagerProfession != profession)
+        {
+            byte[] vd = McEntityBody.SetVillagerData(sp.EntityId, sp.VillagerType,
+                profession, EntityMap.DefaultVillagerLevel);
+            McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(vd, 0, vd.Length)));
+            sp.VillagerProfession = profession;
+        }
+
+        if (sp.Baby != a.baby)
+        {
+            byte[] baby = McEntityBody.SetBaby(sp.EntityId, a.baby);
+            McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(baby, 0, baby.Length)));
+            sp.Baby = a.baby;
+        }
     }
 
     /// <summary>单位名字；没有名字就用种族</summary>
