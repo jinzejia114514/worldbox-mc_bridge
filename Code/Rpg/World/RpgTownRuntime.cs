@@ -99,6 +99,7 @@ namespace WbMcBridge.Rpg
             internal RpgProfile CandidateProfile;
             internal RpgInventory CandidateInventory;
             internal bool DeferredBySave;
+            internal RpgCityTrade CityTrade;
             internal string NodeCooldownKey;
             internal long NodeCooldownUntil;
         }
@@ -568,8 +569,19 @@ namespace WbMcBridge.Rpg
                 RpgLease lease = outcome.Lease;
                 bool actualOk = outcome.Ok;
                 string error = outcome.Error;
+                RpgCityTrade trade = outcome.Request?.CityTrade;
+                bool stockChanged = false;
                 if (lease != null)
                 {
+                    // 先确认档案写入，再在同一个主线程回合核对并交换商品。多人抢最后一件时
+                    // 只有一个人会成功，落空者保留原背包并通过既有串行队列覆盖候选档案。
+                    if (actualOk && trade != null && !trade.TrySettle(out error))
+                    {
+                        actualOk = false;
+                        stockChanged = true;
+                        lease.Dirty = true;
+                        lease.Profile.Revision = Math.Max(lease.Profile.Revision, outcome.CandidateProfile.Revision);
+                    }
                     if (actualOk)
                     {
                         if (outcome.CandidateProfile == null || outcome.CandidateInventory == null)
@@ -584,8 +596,8 @@ namespace WbMcBridge.Rpg
                         }
                     }
                     lease.TownBusy = false;
-                    lease.TownBlocked = !actualOk;
-                    lease.TownBlockedReason = actualOk ? null : error;
+                    lease.TownBlocked = !actualOk && !stockChanged;
+                    lease.TownBlockedReason = lease.TownBlocked ? error : null;
                     if (actualOk) lease.SaveError = null;
 
                     // 写盘期间确认的击杀按原任务 InstanceId 记账；成功提交候选或失败保留原状态后
@@ -617,7 +629,11 @@ namespace WbMcBridge.Rpg
                 if (request.Cancelled || request.Processed) continue;
                 if (actualOk)
                 {
-                    request.Result = request.SuccessMessages ?? TownFail("已保存");
+                    request.Result = request.SuccessMessages ?? Single(Good("已保存"));
+                }
+                else if (stockChanged)
+                {
+                    request.Result = TownFail(error ?? "城仓库存已变化，交易已取消。");
                 }
                 else
                 {
@@ -1299,21 +1315,22 @@ namespace WbMcBridge.Rpg
         private static List<RpgTownMessage> OpenMerchantMenuLocked(RpgLease lease, City city, Actor merchant)
         {
             List<RpgTownMessage> messages = new List<RpgTownMessage>();
-            messages.Add(Title("【商人】金币：" + lease.Profile.Gold));
+            messages.Add(Title("【" + city.data.name + " · 买卖】持有 " + lease.Profile.Gold + " 金"));
             for (int i = 0; i < RpgTownRules.ShopOffers.Count; i++)
             {
                 RpgTownRules.ShopOffer offer = RpgTownRules.ShopOffers[i];
-                RpgTownRules.ItemDefinition item;
-                if (!RpgTownRules.TryGetItem(offer.ItemKey, out item)) continue;
+                if (!RpgTownRules.TryGetItem(offer.ItemKey, out var item)) continue;
+                if (!offer.MerchantSells && lease.Inventory.Count(offer.ItemKey) == 0) continue;
+                if (!RpgCityTrade.Quote(city, offer, out _, out string hint)) continue;
                 RpgTownTokenKind kind = offer.MerchantSells ? RpgTownTokenKind.BuyOffer : RpgTownTokenKind.SellOffer;
                 string cmd = AddTokenLocked(lease, kind, offer.Key, null, "merchant", city, merchant);
-                string label = offer.MerchantSells
-                    ? "购买：" + item.DisplayName + " ×1（" + offer.UnitPrice + " 金）"
-                    : "出售：" + item.DisplayName + " ×1（+" + offer.UnitPrice + " 金）";
+                string label = (offer.MerchantSells ? "【购买】" : "【出售】") + item.DisplayName +
+                    " ×1  " + (offer.MerchantSells ? "-" : "+") + offer.UnitPrice + " 金 · " + hint;
                 messages.Add(Action(label, cmd, offer.MerchantSells ? "green" : "yellow",
                     offer.MerchantSells ? "点击购买" : "点击出售"));
             }
-            messages.Add(Action("任务日志：/wbrpg journal", "/wbrpg journal", "yellow", "点击打开任务日志"));
+            string quests = AddTokenLocked(lease, RpgTownTokenKind.OpenQuestMenu, "", null, "talk", city, merchant);
+            messages.Add(Action("【委托】接取、交付或赚取金币", quests, "aqua"));
             return messages;
         }
 
@@ -1812,12 +1829,17 @@ namespace WbMcBridge.Rpg
             deferred = false;
             if (city == null || city.data == null) return TownFail("城镇不可用。");
             if (lease.Inventory == null) return TownFail("背包不可用。");
+            if (!RpgTownRules.TryGetShopOffer(token.Key, out var offer) ||
+                offer.MerchantSells != (token.Kind == RpgTownTokenKind.BuyOffer))
+                return TownFail("报价已变，请重新交谈。");
             Dictionary<string, int> counts = ItemCountsLocked(lease);
             RpgTownRules.ItemPlan plan;
             string error;
             if (!RpgTownRules.TryPlanShopOffer(token.Key, 1, lease.Profile.Gold, counts, out plan, out error) ||
                 plan == null)
-                return TownFail("交易失败：" + error);
+                return TownFail(error == "not_enough_gold" ? "金币不足。可接取巡街委托，完成一次得 5 金。" :
+                    error == "not_enough_items" ? "背包里没有这件商品。" : "报价已变，请重新交谈。");
+            if (!RpgCityTrade.Quote(city, offer, out request.CityTrade, out string hint)) return TownFail(hint);
             RpgInventory trial;
             string applyError;
             if (!TryApplyItemPlanLocked(lease.Inventory, plan, out trial, out applyError))
