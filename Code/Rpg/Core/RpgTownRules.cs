@@ -13,7 +13,7 @@ namespace WbMcBridge.Rpg
     [Serializable]
     public sealed class RpgQuestProgress
     {
-        /// <summary>任务模板键：patrol_bandit / supply_herbs / errand_watchtower。</summary>
+        /// <summary>任务模板键：patrol_bandit / supply_herbs / errand_watchtower / town_walk。</summary>
         public string Key { get; set; }
 
         /// <summary>接取时生成的实例 ID，用于协议/菜单令牌去重，不参与规则判断。</summary>
@@ -22,16 +22,16 @@ namespace WbMcBridge.Rpg
         /// <summary>委托所属 WorldBox 城市 ID（运行时配置的稳定字符串）。</summary>
         public string CityId { get; set; }
 
-        /// <summary>模板目标键快照：bandit / herb / watch_tower。</summary>
+        /// <summary>模板目标键快照：bandit / herb / watch_tower / town_walk。</summary>
         public string TargetKey { get; set; }
 
         /// <summary>交付时需从背包扣除的物品键快照；非物品任务为空字符串。</summary>
         public string TurnInItemKey { get; set; }
 
-        /// <summary>目标数量/交付时需持有的物品数量快照。</summary>
+        /// <summary>目标数量/交付时需持有的物品数量/巡街所需 MC 水平步行格数快照。</summary>
         public int Required { get; set; }
 
-        /// <summary>当前进度（0..Required）；草药补给由当前库存重算，不记录历史拾取。</summary>
+        /// <summary>当前进度（0..Required）；草药补给由当前库存重算，不记录历史拾取；巡街累计真实步行格数。</summary>
         public int Progress { get; set; }
 
         /// <summary>0 Active / 1 ReadyToReport / 2 Claimed / 3 Failed / 4 Abandoned / 5 Expired。</summary>
@@ -82,7 +82,8 @@ namespace WbMcBridge.Rpg
         {
             BanditPatrol = 0,
             HerbSupply = 1,
-            TowerErrand = 2
+            TowerErrand = 2,
+            TownWalk = 3
         }
 
         public enum QuestState
@@ -122,10 +123,14 @@ namespace WbMcBridge.Rpg
         public const string QuestBanditPatrol = "patrol_bandit";
         public const string QuestHerbSupply = "supply_herbs";
         public const string QuestTowerErrand = "errand_watchtower";
+        public const string QuestTownWalk = "town_walk";
 
         public const string TargetBandit = "bandit";
         public const string TargetHerb = "herb";
         public const string TargetWatchTower = "watch_tower";
+        public const string TargetTownWalk = "town_walk";
+
+        public const int TownWalkRequiredBlocks = 32;
 
         public const string ItemSwordWood = "sword_wood";
         public const string ItemSwordStone = "sword_stone";
@@ -306,7 +311,8 @@ namespace WbMcBridge.Rpg
         }
 
         // WorldBox 719 ActorAssetLibrary classic civ ids: human(3392), elf(3442), orc(3513), dwarf(3581).
-        // 所有任务与商店角色都只开放给这四个经典文明物种；bandit 是不可作为委托人的 mob。
+        // 旧版字符串来源入口和商店角色沿用这四个经典文明物种的兼容表；新 bool 来源入口的任意文明
+        // 与城市告示板资格由运行时校验，不由本表决定。bandit 是不可作为委托人的 mob。
         private static readonly string[] TownSpeciesTable = new string[]
         {
             "human", "elf", "orc", "dwarf"
@@ -360,6 +366,19 @@ namespace WbMcBridge.Rpg
                 DeliveryCityGiver,
                 WatchTowerBuildingType,
                 WatchTowerArrivalRadiusBlocks,
+                TownSpeciesTable),
+            new QuestDefinition(
+                QuestTownWalk,
+                "巡街：巡视城镇",
+                QuestKind.TownWalk,
+                TargetTownWalk,
+                "",
+                TownWalkRequiredBlocks,
+                5,
+                10,
+                DeliveryCityGiver,
+                "",
+                0f,
                 TownSpeciesTable)
         };
 
@@ -540,7 +559,8 @@ namespace WbMcBridge.Rpg
         }
 
         /// <summary>
-        /// 委托人/商人必须是四个经典文明之一；bandit、civ_* 动物文明、亡灵和怪物都返回 false。
+        /// 旧版四经典文明兼容判断（委托人字符串入口与商人沿用）；bandit、civ_* 动物文明、亡灵和怪物都返回 false。
+        /// 任意文明委托人与城市告示板由运行时校验后走 TryAccept 的 bool qualifiedSource 重载。
         /// 成年、存活、属于目标城市（actor.city）和角色键绑定由运行时另行校验。
         /// </summary>
         public static bool IsTownSpecies(string actorAssetId)
@@ -592,6 +612,10 @@ namespace WbMcBridge.Rpg
             return false;
         }
 
+        /// <summary>
+        /// 旧版字符串来源入口的模板物种过滤：只认模板 AllowedGiverSpecies 中的四经典文明。
+        /// 运行时已校验任意文明居民/告示板时改用 TryAccept 的 bool qualifiedSource 重载。
+        /// </summary>
         public static bool IsGiverSpeciesAllowed(string templateId, string actorAssetId)
         {
             QuestDefinition template;
@@ -643,7 +667,8 @@ namespace WbMcBridge.Rpg
         }
 
         /// <summary>
-        /// 同一玩家（任务列表）是否已经接过该模板，任何状态都算。首版每模板终身只接一次。
+        /// 兼容旧调用：同一玩家（任务列表）是否出现过该模板，任何状态都算。
+        /// 接取去重已改为只看开放任务；本方法保留旧的“曾接取”语义供外部调用方兼容。
         /// </summary>
         public static bool HasTakenTemplate(IReadOnlyList<RpgQuestProgress> quests, string templateId)
         {
@@ -664,12 +689,35 @@ namespace WbMcBridge.Rpg
             return false;
         }
 
+        /// <summary>同一玩家是否仍持有该模板的开放任务（Active/ReadyToReport）；终态不阻止再次接取。</summary>
+        public static bool HasOpenTemplate(IReadOnlyList<RpgQuestProgress> quests, string templateId)
+        {
+            if (quests == null || string.IsNullOrEmpty(templateId))
+            {
+                return false;
+            }
+
+            for (int i = 0; i < quests.Count; i++)
+            {
+                RpgQuestProgress quest = quests[i];
+                if (quest != null && IsOpenState(quest.State) &&
+                    string.Equals(quest.Key, templateId, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         /// <summary>
-        /// 校验并承接一条任务。existing 是该玩家自己的任务列表（其他玩家互不影响）。
-        /// 城市模板不因单人接取而消耗；但同玩家同模板只接一次、同时最多 3 条未领取。
-        /// giverSpecies 是委托人真实 actor.asset.id；cityAlive 由运行时按城市状态给出。
-        /// targetReady 是运行时确认的发布前提：巡路=任务区域附近有存活的真实 bandit；
-        /// 哨塔=配置哨塔锚点存活且属于目标城市；草药补给可传 true（由采集点/库存循环保证）。
+        /// 兼容旧调用的字符串来源入口：giverSpecies 是委托人真实 actor.asset.id，
+        /// 仍按模板 AllowedGiverSpecies 与四经典文明兼容表过滤。新调用应改用 bool qualifiedSource 重载。
+        /// 终态记录不阻止同模板再次接取；但同一玩家同时只允许一条同模板开放任务，且最多 3 条未领取。
+        /// 调用方在接取时移除旧终态记录，以保持档案按模板的唯一键。
+        /// cityAlive 由运行时按城市状态给出；targetReady 是运行时确认的发布前提：
+        /// 巡路=任务区域附近有存活真实 bandit；哨塔=配置哨塔锚点存活且属于目标城市；
+        /// 草药补给可传 true（由采集点/库存循环保证）；巡街无需敌人或建筑，忽略 targetReady。
         /// instanceId 为空时生成 GUID；调用方可在需要确定性时自行传入。
         /// 只创建任务对象，不修改 existing 列表，也不发奖励。
         /// </summary>
@@ -678,6 +726,45 @@ namespace WbMcBridge.Rpg
             string templateId,
             string cityId,
             string giverSpecies,
+            bool cityAlive,
+            bool targetReady,
+            string instanceId,
+            out RpgQuestProgress accepted,
+            out string error)
+        {
+            return TryAcceptCore(existing, templateId, cityId,
+                IsGiverSpeciesAllowed(templateId, giverSpecies), cityAlive, targetReady, instanceId,
+                out accepted, out error);
+        }
+
+        /// <summary>
+        /// 运行时已校验来源的接取入口。qualifiedSource=true 只表示来源是本城合格成年存活文明居民
+        /// 或城市告示板；false 表示来源未通过资格校验。任意文明物种与告示板都由此进入，
+        /// 不受四经典文明表限制；调用方不得把野兽、怪物、其他城市单位或未校验兜底值传成 true。
+        /// 终态允许再次接同模板，开放态仍按模板限一条；最多 3 条未领取。
+        /// 巡街无需敌人/建筑配置，忽略 targetReady；其余模板仍要求 targetReady=true。
+        /// 接取不修改 existing，也不发奖励；调用方自行移除旧终态记录并生成实例 ID。
+        /// </summary>
+        public static bool TryAccept(
+            IReadOnlyList<RpgQuestProgress> existing,
+            string templateId,
+            string cityId,
+            bool qualifiedSource,
+            bool cityAlive,
+            bool targetReady,
+            string instanceId,
+            out RpgQuestProgress accepted,
+            out string error)
+        {
+            return TryAcceptCore(existing, templateId, cityId, qualifiedSource, cityAlive, targetReady,
+                instanceId, out accepted, out error);
+        }
+
+        private static bool TryAcceptCore(
+            IReadOnlyList<RpgQuestProgress> existing,
+            string templateId,
+            string cityId,
+            bool qualifiedSource,
             bool cityAlive,
             bool targetReady,
             string instanceId,
@@ -706,13 +793,13 @@ namespace WbMcBridge.Rpg
                 return false;
             }
 
-            if (!IsGiverSpeciesAllowed(templateId, giverSpecies))
+            if (!qualifiedSource)
             {
                 error = "giver_species_not_allowed";
                 return false;
             }
 
-            if (HasTakenTemplate(existing, templateId))
+            if (HasOpenTemplate(existing, templateId))
             {
                 error = "template_already_taken";
                 return false;
@@ -724,7 +811,7 @@ namespace WbMcBridge.Rpg
                 return false;
             }
 
-            if (!targetReady)
+            if (template.Kind != QuestKind.TownWalk && !targetReady)
             {
                 error = "target_unavailable";
                 return false;
@@ -776,6 +863,42 @@ namespace WbMcBridge.Rpg
             if (quest.Progress >= quest.Required)
             {
                 quest.State = StateReadyToReport;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// 巡街进度：blocks 是调用方采样并验真的本任务 MC 水平步行格数（正整数）。
+        /// 只对仍为 Active 的 town_walk 累加；到 Required（32）即转 ReadyToReport，之后不再接收进度。
+        /// 用剩余量比较后钳制，不产生整数溢出；不校验位置/防传送，也不发奖励。
+        /// </summary>
+        public static bool RecordTownWalk(RpgQuestProgress quest, int blocks)
+        {
+            if (quest == null || !string.Equals(quest.Key, QuestTownWalk, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (quest.State != StateActive || quest.Required <= 0 || quest.Progress < 0 || quest.Progress >= quest.Required)
+            {
+                return false;
+            }
+
+            if (blocks <= 0)
+            {
+                return false;
+            }
+
+            int remaining = quest.Required - quest.Progress;
+            if (blocks >= remaining)
+            {
+                quest.Progress = quest.Required;
+                quest.State = StateReadyToReport;
+            }
+            else
+            {
+                quest.Progress += blocks;
             }
 
             return true;
@@ -837,7 +960,8 @@ namespace WbMcBridge.Rpg
 
         /// <summary>
         /// 纯状态/库存可交付判断，不修改 quest。草药补给始终看当前 herbCount；
-        /// 巡路和跑腿要求已进入 ReadyToReport。城市/NPC/交付点是否仍存活、玩家距离由运行时校验。
+        /// 巡路、跑腿和巡街要求已进入 ReadyToReport 且进度达标。
+        /// 城市/NPC/交付点是否仍存活、交付对象是否本城合格居民/告示板、玩家距离由运行时校验。
         /// </summary>
         public static bool IsDeliverable(RpgQuestProgress quest, int herbCount)
         {
@@ -852,7 +976,8 @@ namespace WbMcBridge.Rpg
             }
 
             if (string.Equals(quest.Key, QuestBanditPatrol, StringComparison.Ordinal)
-                || string.Equals(quest.Key, QuestTowerErrand, StringComparison.Ordinal))
+                || string.Equals(quest.Key, QuestTowerErrand, StringComparison.Ordinal)
+                || string.Equals(quest.Key, QuestTownWalk, StringComparison.Ordinal))
             {
                 return quest.State == StateReadyToReport && quest.Progress >= quest.Required;
             }
@@ -862,8 +987,8 @@ namespace WbMcBridge.Rpg
 
         /// <summary>
         /// 结算领取：校验可交付后把任务标记为 Claimed，并返回对玩家的变更计划。
-        /// 草药补给在计划中扣除 Required 份 herb；巡路/跑腿无物品扣除；金币与经验来自任务快照。
-        /// 重复调用（已 Claimed）返回 false 且不产生第二份计划。
+        /// 草药补给在计划中扣除 Required 份 herb；巡路/跑腿/巡街无物品扣除；金币与经验来自任务快照。
+        /// 重复调用（已 Claimed）返回 false 且不产生第二份计划；每次结算只会成功一次。
         /// 调用方必须先把计划应用到库存/档案副本，和 Claimed 状态及存档 revision 一起原子提交。
         /// </summary>
         public static bool TryClaim(
@@ -908,7 +1033,8 @@ namespace WbMcBridge.Rpg
             bool supply = string.Equals(quest.Key, QuestHerbSupply, StringComparison.Ordinal);
             bool patrol = string.Equals(quest.Key, QuestBanditPatrol, StringComparison.Ordinal);
             bool tower = string.Equals(quest.Key, QuestTowerErrand, StringComparison.Ordinal);
-            if (!supply && !patrol && !tower)
+            bool walk = string.Equals(quest.Key, QuestTownWalk, StringComparison.Ordinal);
+            if (!supply && !patrol && !tower && !walk)
             {
                 error = "unknown_quest";
                 return false;
