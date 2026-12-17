@@ -443,12 +443,18 @@ namespace WbMcBridge.Rpg
 
         // 固定价、无限存货（首版不持久化商人库存；玩家金币/材料/容量由计划与调用方校验）：
         // 面包 2、绷带 4、石剑 12 来自 未来.md 示例；布料 3 用于让绷带配方可起步。
+        // 城市商人出售基础原料：木材 2、石料 2、矿石 3、草药 2、熟肉 2。
         private static readonly ShopOffer[] ShopOfferTable = new ShopOffer[]
         {
             new ShopOffer("buy_bread", ItemBread, true, 2, 64),
             new ShopOffer("buy_bandage", ItemBandage, true, 4, 64),
             new ShopOffer("buy_stone_sword", ItemSwordStone, true, 12, 1),
             new ShopOffer("buy_cloth", ItemCloth, true, 3, 64),
+            new ShopOffer("buy_wood", ItemWood, true, 2, 64),
+            new ShopOffer("buy_stone", ItemStone, true, 2, 64),
+            new ShopOffer("buy_ore", ItemOre, true, 3, 64),
+            new ShopOffer("buy_herb", ItemHerb, true, 2, 64),
+            new ShopOffer("buy_meat", ItemMeat, true, 2, 64),
             new ShopOffer("sell_herb", ItemHerb, false, 1, 64),
             new ShopOffer("sell_wood", ItemWood, false, 1, 64),
             new ShopOffer("sell_stone", ItemStone, false, 1, 64),
