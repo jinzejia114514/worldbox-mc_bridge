@@ -137,8 +137,8 @@ namespace WbMcBridge.Rpg
     /// </summary>
     internal static class RpgVisibility
     {
-        /// <summary>1 个 WorldBox 格 = 4×4 个 MC 方块。</summary>
-        internal const int BlocksPerTile = 4;
+        /// <summary>与区块、角色及近战距离使用相同的实时投影倍率。</summary>
+        internal static int BlocksPerTile { get { return McServer.BlocksPerTile; } }
 
         /// <summary>默认可见半径（MC 方块），与基岩版单位同步的 96 格贴近。</summary>
         internal const int DefaultRadiusBlocks = 96;
@@ -306,10 +306,11 @@ namespace WbMcBridge.Rpg
                     + " world=" + w + "x" + h;
                 return slot;
             }
+            float padX = Math.Max(0, h - w) * 0.5f + PositionMarginTiles;
+            float padY = Math.Max(0, w - h) * 0.5f + PositionMarginTiles;
             if (float.IsNaN(request.X) || float.IsInfinity(request.X)
                 || float.IsNaN(request.Y) || float.IsInfinity(request.Y)
-                || request.X < -PositionMarginTiles || request.Y < -PositionMarginTiles
-                || request.X > w + PositionMarginTiles || request.Y > h + PositionMarginTiles)
+                || request.X < -padX || request.Y < -padY || request.X > w + padX || request.Y > h + padY)
             {
                 slot.Error = "玩家位置无效: " + request.X + "," + request.Y;
                 return slot;

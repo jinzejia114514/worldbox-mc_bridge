@@ -30,7 +30,11 @@ namespace WbMcBridge.Rpg
         {
             string path = Path.Combine(modFolder, "rpg.json");
             if (!File.Exists(path)) return null;
-            RpgOptions options = RpgProfileStore.Read<RpgOptions>(path);
+            return Validate(RpgProfileStore.Read<RpgOptions>(path));
+        }
+
+        internal static RpgOptions Validate(RpgOptions options)
+        {
             if (!options.Enabled) return null;
             if (options.TemporaryWorld)
             {

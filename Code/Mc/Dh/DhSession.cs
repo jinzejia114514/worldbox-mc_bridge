@@ -82,7 +82,10 @@ namespace WbMcBridge
         /// <summary>地形变了就换视图；帧序号一变就把 section 缓存整批作废</summary>
         public void Refresh(DhLodView view)
         {
+            bool resized = _handshakeSent && _view != null && view != null &&
+                (_view.W != view.W || _view.H != view.H);
             _view = view;
+            if (resized) _handshakeSent = false;
             if (view == null)
             {
                 return;
@@ -194,6 +197,13 @@ namespace WbMcBridge
                 return;
             }
 
+            // DH 只接受与真实矩形相交的节。纯补海、负坐标和越界细节级别均返回 OutOfRange。
+            if (!DhLodSource.IntersectsMap(_view, sectionPos))
+            {
+                SendDh(DhWire.Exception(futureId, 1, "worldbox: outside source map"));
+                return;
+            }
+
             byte[] dto;
             try
             {
@@ -278,7 +288,7 @@ namespace WbMcBridge
                 return ServerKey;
             }
 
-            return ServerKey + "_" + _view.W + "x" + _view.H;
+            return ServerKey + "_" + _view.W + "x" + _view.H + "_" + McProjection.Current.CacheKey;
         }
 
         private static long NowUnixMs()

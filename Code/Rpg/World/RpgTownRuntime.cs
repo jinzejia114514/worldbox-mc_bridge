@@ -949,8 +949,8 @@ namespace WbMcBridge.Rpg
 
         private static bool PlayerNearTileLocked(RpgLease lease, int tileX, int tileY, float maxBlocks)
         {
-            double bx = tileX * McServer.BlocksPerTile + 2.0;
-            double bz = (MapBox.height - 1 - tileY) * McServer.BlocksPerTile + 2.0;
+            double bx = tileX * McServer.BlocksPerTile + McServer.BlocksPerTile * 0.5;
+            double bz = (MapBox.height - 1 - tileY) * McServer.BlocksPerTile + McServer.BlocksPerTile * 0.5;
             double dx = bx - lease.McX;
             double dz = bz - lease.McZ;
             return dx * dx + dz * dz <= maxBlocks * maxBlocks;
@@ -958,8 +958,8 @@ namespace WbMcBridge.Rpg
 
         private static bool BlockNearTile(int blockX, int blockZ, int tileX, int tileY, float maxBlocks)
         {
-            double bx = tileX * McServer.BlocksPerTile + 2.0;
-            double bz = (MapBox.height - 1 - tileY) * McServer.BlocksPerTile + 2.0;
+            double bx = tileX * McServer.BlocksPerTile + McServer.BlocksPerTile * 0.5;
+            double bz = (MapBox.height - 1 - tileY) * McServer.BlocksPerTile + McServer.BlocksPerTile * 0.5;
             double dx = (blockX + 0.5) - bx;
             double dz = (blockZ + 0.5) - bz;
             return dx * dx + dz * dz <= maxBlocks * maxBlocks;

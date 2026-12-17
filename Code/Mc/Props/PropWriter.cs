@@ -35,7 +35,7 @@ internal sealed class PropWriter
         int scale = Math.Max(1, _owner.Scale);
         int tx = wx / scale;
         int tz = wz / scale;
-        if (tx < 0 || tz < 0 || tx >= _owner.MapW || tz >= _owner.MapH)
+        if (wx < 0 || wz < 0 || tx >= _owner.MapW || tz >= _owner.MapH)
         {
             return false;
         }
@@ -175,7 +175,7 @@ internal struct PropContext
         int scale = Math.Max(1, Scale);
         int tx = wx / scale;
         int tz = wz / scale;
-        if (tx < 0 || tz < 0 || tx >= MapW || tz >= MapH)
+        if (wx < 0 || wz < 0 || tx >= MapW || tz >= MapH)
         {
             return false;
         }

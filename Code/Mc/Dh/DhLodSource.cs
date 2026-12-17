@@ -61,8 +61,8 @@ namespace WbMcBridge
     /// </summary>
     internal static class DhLodSource
     {
-        /// <summary>一列 WorldBox tile 在 MC 里是 4×4 方块，必须和 <c>McServer.BlocksPerTile</c> 一致</summary>
-        public const int BlocksPerTile = 4;
+        /// <summary>只按原图尺寸及当前倍率取样，不向外扩展近景补海。</summary>
+        public static int BlocksPerTile { get { return McProjection.Current.Scale; } }
 
         /// <summary>
         /// 每个数据点的厚度（方块）。
@@ -196,6 +196,14 @@ namespace WbMcBridge
         // ------------------------------------------------------------------
         // 采样
         // ------------------------------------------------------------------
+
+        internal static bool IntersectsMap(DhLodView view, long sectionPos)
+        {
+            int detail = DhLodEncoder.Detail(sectionPos);
+            if (view == null || detail < 6 || detail > 30) return false;
+            long x = DhLodEncoder.OriginBlockX(sectionPos), z = DhLodEncoder.OriginBlockZ(sectionPos);
+            return x >= 0 && z >= 0 && x < (long)view.W * BlocksPerTile && z < (long)view.H * BlocksPerTile;
+        }
 
         /// <summary>给某个 section 造一个采样器（relX/relZ 是 section 内 0~63，x 外层、z 内层）</summary>
         public static DhSampler Sampler(DhLodView view, long sectionPos)

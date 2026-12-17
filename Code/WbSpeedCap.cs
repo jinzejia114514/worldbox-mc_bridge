@@ -32,7 +32,7 @@ namespace WbMcBridge
         /// 单位速度上限（WorldBox 格 / 秒）。1.5 格/秒 = MC 里 6 方块/秒，
         /// 比 MC 走路（4.3）快一点，按 20 Hz 采样每 tick 只有 0.3 个方块，看着是连续的。
         /// </summary>
-        public const float MaxTilesPerSecond = 1.5f;
+        public static float MaxTilesPerSecond { get { return 6f / McServer.BlocksPerTile; } }
 
         private const string HarmonyId = "yg.worldbox.mcbridge.speedcap";
 

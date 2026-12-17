@@ -196,13 +196,19 @@ namespace WbMcBridge.Be
             if (!session.StartGameSent || session.Terrain == null
                 || !Finite(x) || !Finite(y) || !Finite(z) || !Finite(pitch) || !Finite(yaw)
                 || Math.Abs(x) > 30000000 || Math.Abs(z) > 30000000 || y < -1024 || y > 4096) return;
+            McWorldBounds bounds = session.Terrain.Bounds;
+            if (!bounds.InSquare(x, z))
+            {
+                x = (float)Math.Max(bounds.MinX + 0.5, Math.Min(bounds.MinX + bounds.Side - 0.5, x));
+                z = (float)Math.Max(bounds.MinZ + 0.5, Math.Min(bounds.MinZ + bounds.Side - 0.5, z));
+                BeOutbound.Send(session, BePackets.MovePlayerPacket(1, x, y, z, pitch, yaw, false));
+            }
             session.PlayerX = x;
             session.PlayerY = y;
             session.PlayerZ = z;
             session.Pitch = pitch;
             session.Yaw = yaw;
-            // 同一套坐标换算：一 WorldBox 格 = 4 方块，帧行号就是 MC 的 +z，
-            // WorldBox 的 tile y 与它反向，所以 z 要翻回去（和 Java 侧一致）。
+            // 补海区没有对应的本体格，化身暂时停在原图边缘。
             int tileX = (int)Math.Floor(x / BeWorld.Scale);
             int tileZ = session.Terrain.Depth - 1 - (int)Math.Floor(z / BeWorld.Scale);
             if (tileX < 0) tileX = 0;

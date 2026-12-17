@@ -7,7 +7,7 @@ namespace WbMcBridge.Be
     /// <summary>复用 Java 版的地形生成结果，在边界处转换为 Bedrock 844 区块。</summary>
     public static class BeWorld
     {
-        internal const int Scale = McServer.BlocksPerTile;
+        internal static int Scale { get { return McServer.BlocksPerTile; } }
         internal const float EyeHeight = 1.62f;
 
         /// <summary>一份稳定的地形输入，避免跨区块读取被主线程轮转复用的帧数组。</summary>
@@ -16,6 +16,7 @@ namespace WbMcBridge.Be
             internal readonly long Sequence;
             internal readonly int Width;
             internal readonly int Depth;
+            internal readonly McWorldBounds Bounds;
             private readonly byte[] _tiles;
             private readonly byte[] _props;
             private readonly byte[] _biomes;
@@ -41,7 +42,8 @@ namespace WbMcBridge.Be
                 _biomes = Copy(frame.biomesBytes, cells);
                 _kinds = frame.kinds == null ? Array.Empty<string>() : frame.kinds.ToArray();
                 _biomeNames = frame.biomes == null ? Array.Empty<string>() : frame.biomes.ToArray();
-                _heights = McChunkBody.BuildYGrid(heights, bases, Width, Depth, null);
+                Bounds = new McWorldBounds(Width, Depth, Scale);
+                _heights = McChunkBody.BuildYGrid(heights, bases, Width, Depth, null, _tiles, _kinds);
                 _waterTop = McChunkBody.BuildWaterTop(_tiles, _kinds, _heights, Width, Depth, null, Scale);
             }
 
@@ -94,13 +96,9 @@ namespace WbMcBridge.Be
             /// <summary>该世界坐标列的水面高度（0 = 没水）。诊断用。</summary>
             internal int WaterSurfaceAt(int x, int z)
             {
-                int tx = x / Scale;
-                int tz = z / Scale;
-                if (tx < 0 || tz < 0 || tx >= Width || tz >= Depth)
-                {
-                    return 0;
-                }
-                return McChunkBody.WaterTopAt(_waterTop, Width, Depth, tx, tz);
+                if (!Bounds.InSquare(x, z)) return McChunkBody.NoWater;
+                if (!Bounds.InMap(x, z)) return McChunkBody.SeaLevel;
+                return McChunkBody.WaterTopAt(_waterTop, Width, Depth, x / Scale, z / Scale);
             }
 
             /// <summary>

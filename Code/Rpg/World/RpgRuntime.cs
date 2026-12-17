@@ -188,6 +188,15 @@ namespace WbMcBridge.Rpg
             get { lock (Gate) return _installed; }
         }
 
+        internal static bool CanReconfigure
+        {
+            get
+            {
+                lock (Gate) return Leases.Count == 0 && JoinRequests.Count == 0 && ReleaseRequests.Count == 0 &&
+                    TownWaiting.Count == 0 && TownSaveOutcomes.Count == 0 && PendingClaimPaths.Count == 0 && !_loading;
+            }
+        }
+
         internal static string ConfigError { get; private set; }
 
         internal static void Install(string modFolder)
@@ -196,6 +205,9 @@ namespace WbMcBridge.Rpg
             {
                 if (_installed) return;
                 _installed = true;
+                ConfigError = null;
+                _options = null;
+                _autoCityId = 0;
                 _epoch = NextEpochLocked();
                 _loading = true;
                 _ready = false;

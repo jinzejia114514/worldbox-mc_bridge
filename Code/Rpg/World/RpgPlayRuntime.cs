@@ -16,7 +16,6 @@ namespace WbMcBridge.Rpg
     internal static partial class RpgRuntime
     {
         private const long AttackCooldownMs = 650L;
-        private const float MeleeReachTiles = 3.5f / 4f;
         private const float UnarmedDamage = 12f;
         private const int MaxAttackIntents = 32;
         private static readonly List<RpgViewRequest> ViewRequests = new List<RpgViewRequest>();
@@ -493,8 +492,9 @@ namespace WbMcBridge.Rpg
                 if (lease.HasPose)
                 {
                     int mapH = MapBox.height;
-                    int tileX = (int)Math.Floor(lease.McX / McServer.BlocksPerTile);
-                    int tileY = mapH - 1 - (int)Math.Floor(lease.McZ / McServer.BlocksPerTile);
+                    // 补海没有对应的 WorldTile，和创造、基岩一样只把化身投到最近的本体边缘。
+                    int tileX = Math.Max(0, Math.Min(MapBox.width - 1, (int)Math.Floor(lease.McX / McServer.BlocksPerTile)));
+                    int tileY = Math.Max(0, Math.Min(mapH - 1, mapH - 1 - (int)Math.Floor(lease.McZ / McServer.BlocksPerTile)));
                     if ((tileX != avatar.TileX || tileY != avatar.TileY) &&
                         tileX >= 0 && tileY >= 0 && tileX < MapBox.width && tileY < mapH)
                     {
@@ -573,12 +573,13 @@ namespace WbMcBridge.Rpg
                     continue;
                 }
 
-                Vector2 own, theirs;
-                if (!UnitPosition(lease.Avatar.Actor, out own) || !UnitPosition(target, out theirs))
-                    continue;
-                float dx = own.x - theirs.x;
-                float dy = own.y - theirs.y;
-                if (dx * dx + dy * dy > MeleeReachTiles * MeleeReachTiles)
+                // 玩家在 1 个 WorldBox 格内也能移动。以最后接受的 MC 位置复核，避免高倍率下
+                // 用格心代替手持武器的位置，导致明明就在眼前却打不中。
+                Vector2 theirs;
+                if (!lease.HasPose || !UnitPosition(target, out theirs)) continue;
+                double dx = lease.McX - theirs.x * McServer.BlocksPerTile;
+                double dz = lease.McZ - (MapBox.height - theirs.y) * McServer.BlocksPerTile;
+                if (dx * dx + dz * dz > McServer.RpgMeleeReachBlocks * McServer.RpgMeleeReachBlocks)
                 {
                     PublishCombatFeedbackLocked(lease, DescribeAttackReject("out_of_reach"));
                     continue;

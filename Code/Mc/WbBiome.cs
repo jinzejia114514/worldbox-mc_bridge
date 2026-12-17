@@ -29,6 +29,7 @@ public static class WbBiome
         public const int CherryGrove = 5;
         public const int DarkForest = 8;
         public const int DeepDark = 10;
+        public const int DeepOcean = 13;
         public const int Desert = 14;
         public const int DripstoneCaves = 15;
         public const int FlowerForest = 20;

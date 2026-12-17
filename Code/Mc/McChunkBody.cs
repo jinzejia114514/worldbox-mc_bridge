@@ -17,7 +17,7 @@ public static class McChunkBody
     public const int SectionCount = Height / 16;   // 24
 
     /// <summary>MC 水面所在方块 y（水方块最上一层）</summary>
-    public const int SeaLevel = 62;
+    public const int SeaLevel = McProjection.WaterLine;
 
     // ------------------------------------------------------------------
     // WorldBox 高度语义（来自 TileLibrary.init() 里各 TileType 的 height_min）
@@ -39,19 +39,13 @@ public static class McChunkBody
     public const int WbHeightMax = 255;
 
     /// <summary>WorldBox 高度锚点（严格递增）</summary>
-    private static readonly float[] WbAnchor = { 0, 30, 69, 97, 98, 108, 128, 199, 210, 230, 255 };
-
-    /// <summary>对应锚点在 MC 里的地表 y。海平面 62，沙滩 63（只比水面高 1 格）。</summary>
-    private static readonly float[] McAnchor = { 30, 40, 55, 62, 63, 66, 72, 92, 101, 115, 128 };
+    private static readonly float[] WbAnchor = { 0, 30, 70, 97, 98, 108, 128, 199, 210, 230, 255 };
 
     /// <summary>
     /// 各 TileType 的 height_min 分界（和 WbAnchor 里的 30/70/98/108/128/199/210/230 一致），
     /// 用来算某个高度属于哪一段、下一段从哪开始。
     /// </summary>
-    private static readonly int[] BandEdge = { 0, 30, 70, 98, 108, 128, 199, 210, 230, 255 };
-
-    /// <summary>Fritsch–Carlson 单调三次 Hermite 的节点切线（静态算一次）</summary>
-    private static readonly float[] Tangent = BuildTangents();
+    private static readonly int[] BandEdge = { 0, 30, 70, 98, 108, 128, 199, 210, 230, 256 };
 
     /// <summary>高度图平滑遍数（每遍 3×3 核 [1 2 1]，半径约 1 格）</summary>
     public const int SmoothPasses = 3;
@@ -69,13 +63,13 @@ public static class McChunkBody
     /// </summary>
     public const int TailSmoothPasses = 2;
 
-    private static float[] BuildTangents()
+    internal static float[] BuildTangents(float[] anchors)
     {
         int n = WbAnchor.Length;
         var d = new float[n - 1];
         for (int i = 0; i < n - 1; i++)
         {
-            d[i] = (McAnchor[i + 1] - McAnchor[i]) / (WbAnchor[i + 1] - WbAnchor[i]);
+            d[i] = (anchors[i + 1] - anchors[i]) / (WbAnchor[i + 1] - WbAnchor[i]);
         }
         var m = new float[n];
         m[0] = d[0];
@@ -114,14 +108,17 @@ public static class McChunkBody
     /// </summary>
     public static float HeightToY(float wbHeight)
     {
+        McProjection projection = McProjection.Current;
+        float[] anchors = projection.Anchors;
+        float[] slopes = projection.Slopes;
         if (wbHeight <= WbAnchor[0])
         {
-            return McAnchor[0];
+            return anchors[0];
         }
         int n = WbAnchor.Length;
         if (wbHeight >= WbAnchor[n - 1])
         {
-            return McAnchor[n - 1];
+            return anchors[n - 1];
         }
         int i = 0;
         while (i < n - 2 && wbHeight > WbAnchor[i + 1])
@@ -136,7 +133,7 @@ public static class McChunkBody
         float h10 = t3 - 2f * t2 + t;
         float h01 = -2f * t3 + 3f * t2;
         float h11 = t3 - t2;
-        return h00 * McAnchor[i] + h10 * h * Tangent[i] + h01 * McAnchor[i + 1] + h11 * h * Tangent[i + 1];
+        return h00 * anchors[i] + h10 * h * slopes[i] + h01 * anchors[i + 1] + h11 * h * slopes[i + 1];
     }
 
     /// <summary>整数版（日志/出生点用）</summary>
@@ -159,7 +156,8 @@ public static class McChunkBody
     ///
     /// <paramref name="reuse"/> 是调用方给的表（服务端每个会话一张，避免每秒重分配几 MB），可为 null。
     /// </summary>
-    public static float[] BuildYGrid(byte[] heights, byte[] bases, int mapW, int mapH, float[] reuse)
+    public static float[] BuildYGrid(byte[] heights, byte[] bases, int mapW, int mapH, float[] reuse,
+        byte[] tiles = null, string[] kinds = null)
     {
         int n = mapW * mapH;
         var grid = (reuse != null && reuse.Length >= n) ? reuse : new float[n];
@@ -167,12 +165,15 @@ public static class McChunkBody
         {
             for (int i = 0; i < n; i++)
             {
-                grid[i] = SeaLevel + 1;
+                grid[i] = McProjection.WaterLine + 1;
             }
             return grid;
         }
 
         bool hasBases = bases != null && bases.Length >= n;
+        bool hasMaterials = tiles != null && tiles.Length >= n && kinds != null;
+        if (_bands == null || _bands.Length < n) _bands = new byte[n];
+        McProjection projection = McProjection.Current;
         for (int i = 0; i < n; i++)
         {
             int raw = heights[i];
@@ -184,7 +185,18 @@ public static class McChunkBody
                     raw = BandRelativeHeight(raw, b);
                 }
             }
-            grid[i] = HeightToY(raw);
+            // 719 的道路、耕地等可能没有单独的 height_min。原始噪声属于海底时，
+            // 用当前材质判定海陆，避免在手工填海之后仍然得到海底地表。干坑保留原段位。
+            int band = 0;
+            while (band < 8 && raw >= BandEdge[band + 1]) band++;
+            if (hasMaterials && tiles[i] < kinds.Length)
+            {
+                string kind = kinds[tiles[i]];
+                if (IsWaterKind(kind)) band = Math.Min(2, band);
+                else if (band < 3 && kind != "pit" && kind != "lava" && !string.IsNullOrEmpty(kind)) band = 3;
+            }
+            _bands[i] = (byte)band;
+            grid[i] = projection.ClampTile(band, HeightToY(raw));
         }
 
         // 平滑与坡度限制在复用的缓冲区里做，避免每次重算都分配几 MB
@@ -210,13 +222,12 @@ public static class McChunkBody
             cur = dst;
             dst = t;
         }
-        if (!ReferenceEquals(cur, grid))
-        {
-            Array.Copy(cur, grid, n);
-        }
+        // 平滑只改变段内形状，不能把岛抹进水下，或把海沟抬成陆地。
+        for (int i = 0; i < n; i++) grid[i] = projection.ClampTile(_bands[i], cur[i]);
         return grid;
     }
 
+    [ThreadStatic] private static byte[] _bands;
     [ThreadStatic] private static float[] _bufTmp;
     [ThreadStatic] private static float[] _bufAlt;
 
@@ -389,7 +400,7 @@ public static class McChunkBody
     {
         if (yGrid == null || mapW <= 0 || mapH <= 0)
         {
-            return SeaLevel + 1;
+            return McProjection.WaterLine + 1;
         }
         if (scale < 1)
         {
@@ -537,7 +548,11 @@ public static class McChunkBody
     /// <summary>某个世界方块坐标处的地表 y（整数，带抖动）</summary>
     public static int SurfaceAt(float[] yGrid, int mapW, int mapH, int wx, int wz, int scale)
     {
-        return QuantizeY(SurfaceFSample(yGrid, mapW, mapH, wx, wz, scale), wx, wz);
+        scale = Math.Max(1, scale);
+        if (wx < 0 || wz < 0 || wx >= mapW * scale || wz >= mapH * scale) return McProjection.Current.DeepBed;
+        if (yGrid == null) return McProjection.WaterLine + 1;
+        int y = QuantizeY(SurfaceFSample(yGrid, mapW, mapH, wx, wz, scale), wx, wz);
+        return McProjection.Current.ClampColumn(yGrid[(wz / scale) * mapW + wx / scale], y);
     }
 
     /// <summary>
@@ -550,7 +565,7 @@ public static class McChunkBody
     public static long ChunkContentHash(
         int cx, int cz, int mapW, int mapH,
         byte[] tiles, byte[] bases, byte[] props, byte[] biomes,
-        float[] yGrid, short[] waterTop, int blocksPerTile, int pad = 2)
+        float[] yGrid, short[] waterTop, int blocksPerTile, int pad = 5)
     {
         if (tiles == null || mapW <= 0 || mapH <= 0)
         {
@@ -560,14 +575,14 @@ public static class McChunkBody
         {
             blocksPerTile = 1;
         }
-        int span = Math.Max(1, 16 / blocksPerTile);
         unchecked
         {
             long h = 1469598103934665603L;
-            int b0x = cx * span - pad;
-            int b1x = cx * span + span + pad;
-            int b0z = cz * span - pad;
-            int b1z = cz * span + span + pad;
+            // 反推首尾列而非将区块号乘整数商，适用于任意边长和负坐标补海。
+            int b0x = FloorDiv(cx * 16, blocksPerTile) - pad;
+            int b1x = FloorDiv(cx * 16 + 15, blocksPerTile) + pad;
+            int b0z = FloorDiv(cz * 16, blocksPerTile) - pad;
+            int b1z = FloorDiv(cz * 16 + 15, blocksPerTile) + pad;
             for (int tz = b0z; tz <= b1z; tz++)
             {
                 if (tz < 0 || tz >= mapH)
@@ -616,14 +631,11 @@ public static class McChunkBody
     {
         if (heights == null || heights.Length < mapW * mapH || mapW <= 0 || mapH <= 0)
         {
-            return SeaLevel + 1;
+            return McProjection.WaterLine + 1;
         }
         if (scale < 1) scale = 1;
+        if (wx < 0 || wz < 0 || wx >= mapW * scale || wz >= mapH * scale) return McProjection.Current.DeepBed;
         int tx = wx / scale, tz = wz / scale;
-        if (tx < 0) tx = 0;
-        if (tz < 0) tz = 0;
-        if (tx > mapW - 1) tx = mapW - 1;
-        if (tz > mapH - 1) tz = mapH - 1;
         return HeightToYInt(heights[tz * mapW + tx]);
     }
 
@@ -1029,7 +1041,7 @@ public static class McChunkBody
     /// 海平面通吃：把「半径内有一格水位是 SeaLevel」的水格也压到 SeaLevel。
     ///
     /// 只在**降低**用，从不抬高；所以山顶那种四周都是高岸的封闭水塘完全不受影响
-    /// （它附近没有 SeaLevel 的水格）。连通的海、河口、贴着岩壁的那一列水面都会归到 62。
+    /// （它附近没有 SeaLevel 的水格）。连通的海、河口、贴着岩壁的那一列水面都会归到海平面。
     /// </summary>
     private static void ClampToSeaNearbyWater(bool[] water, short[] top, int mapW, int mapH, int reachTiles)
     {
@@ -1372,8 +1384,8 @@ public static class McChunkBody
                 int wx = cx * 16 + lx;
                 int wz = cz * 16 + lz;
 
-                float gy = SurfaceFSample(yGrid, mapW, mapH, wx, wz, scale);
-                int surface = QuantizeY(gy, wx, wz);
+                int surface = SurfaceAt(yGrid, mapW, mapH, wx, wz, scale);
+                bool padding = wx < 0 || wz < 0 || wx >= mapW * scale || wz >= mapH * scale;
 
                 int tx = FloorDiv(wx, scale);
                 int tz = FloorDiv(wz, scale);
@@ -1402,7 +1414,12 @@ public static class McChunkBody
                 // 老路径（没传水面表）退回「低于海平面就算水」。
                 int wTop = WaterTopAt(waterTop, mapW, mapH, tx, tz);
                 bool water;
-                if (waterTop != null)
+                if (padding)
+                {
+                    water = true;
+                    wTop = SeaLevel;
+                }
+                else if (waterTop != null)
                 {
                     // 水面铺不进这一列（地面高过水面）就是岸，不留水，也不把水面往上抬
                     water = wTop != NoWater && wTop > surface;
@@ -1448,7 +1465,7 @@ public static class McChunkBody
                 // 群系容器是 4×4×4，索引 = ((ly*4 + z/4)*4 + x/4)，见 PalettedContainer.Strategy。
                 // 这里把一整列（四个 y 单元、24 个 section）都填成地表群系：
                 // 草/树叶/水的 tint 只看方块所在位置那一格，而天空和迷雾看的是玩家所在格，两者要一致。
-                int biomeId = WbBiome.McId(biome, surfaceBlock);
+                int biomeId = padding ? WbBiome.Mc.DeepOcean : WbBiome.McId(biome, surfaceBlock);
 
                 // 特殊群系不铺草（冻土→雪、炼狱→黑石、腐化→深板岩…），映射见 WbBiome.Surface
                 surfaceBlock = WbBiome.Surface(biome, surfaceBlock);
@@ -1771,11 +1788,11 @@ public static class McChunkBody
             {
                 int wx = cx * 16 + lx;
                 int wz = cz * 16 + lz;
-                int top = QuantizeY(SurfaceFSample(yGrid, mapW, mapH, wx, wz, scale), wx, wz);
+                int top = SurfaceAt(yGrid, mapW, mapH, wx, wz, scale);
                 int wTop = WaterTopAt(waterTop, mapW, mapH, FloorDiv(wx, scale), FloorDiv(wz, scale));
                 if (wTop != NoWater)
                 {
-                    top = Math.Max(wTop, top + 1);      // 水列最高点是水面
+                    top = Math.Max(wTop, top);      // 水列最高点是水面
                 }
                 else if (top < SeaLevel)
                 {

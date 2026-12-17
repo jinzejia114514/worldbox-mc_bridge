@@ -235,7 +235,7 @@ namespace WbMcBridge.Be
                             // Stack 应用完 → 开局
                             if (!s.StartGameSent)
                             {
-                                BeChunkPush.SendStartGame(s);
+                                lock (BridgeSettings.SessionGate) BeChunkPush.SendStartGame(s);
                                 s.StartGameSent = true;
                             }
                         }

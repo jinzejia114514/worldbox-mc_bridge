@@ -146,6 +146,7 @@ namespace WbMcBridge.Be
                 {
                     int x = s.CenterChunkX + dx;
                     int z = s.CenterChunkZ + dz;
+                    if (!s.Terrain.Bounds.IncludesChunk(x, z)) continue;
                     long key = ChunkKey(x, z);
                     long have = 0;
                     bool sent = s.SentChunks.Contains(key) && s.ChunkHashes.TryGetValue(key, out have);
@@ -242,6 +243,7 @@ namespace WbMcBridge.Be
                 {
                     int x = s.CenterChunkX + dx;
                     int z = s.CenterChunkZ + dz;
+                    if (!s.Terrain.Bounds.IncludesChunk(x, z)) continue;
                     long key = ChunkKey(x, z);
                     long have;
                     if (!s.SentChunks.Contains(key) || !s.ChunkHashes.TryGetValue(key, out have))

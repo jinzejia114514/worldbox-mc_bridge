@@ -19,7 +19,7 @@ public sealed class McServer
     public const int ProtocolVersion = 767;
 
     /// <summary>1 个 WorldBox 格子 = N×N 个 MC 方块（像素不是 1:1）</summary>
-    public const int BlocksPerTile = 4;
+    public static int BlocksPerTile { get { return McProjection.Current.Scale; } }
 
     /// <summary>按视距推区块的半径（区块数）</summary>
     public const int ViewChunks = 12;
@@ -45,7 +45,7 @@ public sealed class McServer
     private const long RpgAttackPacketGateMs = 50;
     private const long RpgCombatFeedbackMinGapMs = 250;
     private const long RpgNpcInteractPairWindowMs = 150;
-    private const float RpgMeleeReachBlocks = 3.5f;
+    internal const float RpgMeleeReachBlocks = 3.5f;
     private const float RpgBlockReachBlocks = 4.75f;
 
     /// <summary>登录后等第一帧的最长时间（100 ms 一轮，最多 15 秒）。</summary>
@@ -266,7 +266,10 @@ public sealed class McServer
                 loopback = remote != null && IPAddress.IsLoopback(remote.Address);
             }
             catch { }
-            HandleLoginAndPlay(s, who, connId, loopback);
+            // 从登录开始计数，包含首批区块正在发送、还没进入 Play 循环的连接。状态查询不占用。
+            lock (WbMcBridge.BridgeSettings.SessionGate) WbMcBridge.BridgeSettings.JavaSessions++;
+            try { HandleLoginAndPlay(s, who, connId, loopback); }
+            finally { lock (WbMcBridge.BridgeSettings.SessionGate) WbMcBridge.BridgeSettings.JavaSessions--; }
         }
         catch (Exception e)
         {
@@ -329,6 +332,7 @@ public sealed class McServer
         public string[] Kinds;
         public int MapW;
         public int MapH;
+        public McWorldBounds Bounds;
         public long FrameSeq = long.MinValue;
         public int CenterCx;
         public int CenterCz;
@@ -665,6 +669,7 @@ public sealed class McServer
                         {
                             continue;
                         }
+                        SendWorldBorder(sess);
                         SyncChunks(sess);
                         continue;
                     }
@@ -791,6 +796,16 @@ public sealed class McServer
                 {
                     return true;
                 }
+                if (!sess.Bounds.InSquare(x, z))
+                {
+                    if (sess.AwaitingTeleportId == 0)
+                    {
+                        double edgeX = Math.Max(sess.Bounds.MinX + 0.5, Math.Min(sess.Bounds.MinX + sess.Bounds.Side - 0.5, x));
+                        double edgeZ = Math.Max(sess.Bounds.MinZ + 0.5, Math.Min(sess.Bounds.MinZ + sess.Bounds.Side - 0.5, z));
+                        SendPosition(sess, edgeX, y, edgeZ, 0f, 0f);
+                    }
+                    return true;
+                }
                 sess.PX = x;
                 sess.PY = y;
                 sess.PZ = z;
@@ -818,8 +833,8 @@ public sealed class McServer
                 // 告诉 WorldBox 侧该采哪一带的单位，避免全图几千个单位每帧都去取名。
                 // 注意缩放：帧是 MC 方向（行 = z），而 WorldBox 的 tile y 跟它反向，
                 // 所以这里把 z 翻回去，否则化身在地图上会上下颠倒。
-                WbSnapshot.FocusTileX = (int)Math.Floor(x / BlocksPerTile);
-                WbSnapshot.FocusTileZ = sess.MapH - 1 - (int)Math.Floor(z / BlocksPerTile);
+                WbSnapshot.FocusTileX = Math.Max(0, Math.Min(sess.MapW - 1, (int)Math.Floor(x / BlocksPerTile)));
+                WbSnapshot.FocusTileZ = Math.Max(0, Math.Min(sess.MapH - 1, sess.MapH - 1 - (int)Math.Floor(z / BlocksPerTile)));
                 // RPG 使用自己拥有的化身；旧 Set 会造无敌国王，不能再从这条路径偷偷造出来。
                 if (sess.Lease == null)
                 {
@@ -1342,14 +1357,15 @@ public sealed class McServer
         }
         sess.MapW = frame.w;
         sess.MapH = frame.h;
+        sess.Bounds = new McWorldBounds(frame.w, frame.h, BlocksPerTile);
         sess.Tiles = frame.tilesBytes;
         sess.Heights = frame.heightsBytes;
         sess.Bases = frame.basesBytes;
         sess.Props = frame.propsBytes;
-        sess.YGrid = McChunkBody.BuildYGrid(sess.Heights, sess.Bases, sess.MapW, sess.MapH, sess.YGrid);
         sess.Kinds = frame.kinds.ToArray();
+        sess.YGrid = McChunkBody.BuildYGrid(sess.Heights, sess.Bases, sess.MapW, sess.MapH, sess.YGrid, sess.Tiles, sess.Kinds);
         sess.WaterTop = McChunkBody.BuildWaterTop(
-            sess.Tiles, sess.Kinds, sess.YGrid, sess.MapW, sess.MapH, sess.WaterTop);
+            sess.Tiles, sess.Kinds, sess.YGrid, sess.MapW, sess.MapH, sess.WaterTop, BlocksPerTile);
         sess.Biomes = frame.biomesBytes;
         sess.BiomeNames = frame.biomes != null ? frame.biomes.ToArray() : BiomeNamesEmpty;
         sess.FrameSeq = frame.seq;
@@ -1364,13 +1380,13 @@ public sealed class McServer
         if (frame.basesBytes != null) sess.Bases = frame.basesBytes;
         if (frame.propsBytes != null) sess.Props = frame.propsBytes;
         if (frame.biomesBytes != null) sess.Biomes = frame.biomesBytes;
-        sess.YGrid = McChunkBody.BuildYGrid(sess.Heights, sess.Bases, sess.MapW, sess.MapH, sess.YGrid);
         if (frame.kinds != null)
         {
             sess.Kinds = frame.kinds.ToArray();
         }
+        sess.YGrid = McChunkBody.BuildYGrid(sess.Heights, sess.Bases, sess.MapW, sess.MapH, sess.YGrid, sess.Tiles, sess.Kinds);
         sess.WaterTop = McChunkBody.BuildWaterTop(
-            sess.Tiles, sess.Kinds, sess.YGrid, sess.MapW, sess.MapH, sess.WaterTop);
+            sess.Tiles, sess.Kinds, sess.YGrid, sess.MapW, sess.MapH, sess.WaterTop, BlocksPerTile);
         if (frame.biomes != null && frame.biomes.Count > 0)
         {
             sess.BiomeNames = frame.biomes.ToArray();
@@ -1510,7 +1526,7 @@ public sealed class McServer
 
     /// <summary>
     /// RPG 近战前置核验：只用该玩家自己的同步视野快照找目标，并以主线程写入的本体化身
-    /// 实际 WorldBox 位置（而非客户端 MC 坐标）判断 3.5 方块触及和区块投影视线。
+    /// 已接受的连续位置判断 3.5 方块触及和区块投影视线。
     /// 真正的 Player/PvP/自身保护、冷却和带攻击者的本体 getHit 仍由主线程 RpgRuntime 裁定。
     /// </summary>
     private static bool TryValidateRpgMelee(Session sess, long targetUnitId, out string error)
@@ -1568,7 +1584,11 @@ public sealed class McServer
             error = "avatar_pose_stale";
             return false;
         }
-        int avatarGround = McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, agx, agz, BlocksPerTile);
+        if (!sess.HasPos || !sess.Bounds.InMap(sess.PX, sess.PZ))
+        {
+            error = "out_of_reach";
+            return false;
+        }
 
         double tx = target.x * BlocksPerTile;
         double tz = (sess.MapH - target.y) * BlocksPerTile;
@@ -1576,10 +1596,10 @@ public sealed class McServer
         int gz = (int)Math.Floor(tz);
         int ground = McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, gx, gz, BlocksPerTile);
         double minY = ground + 1.0;
-        double maxY = minY + 1.8;
-        double eyeX = avatarBx;
-        double eyeY = avatarGround + 1.0 + 1.62;
-        double eyeZ = avatarBz;
+        double maxY = minY + (target.baby && EntityMap.IsHuman(target.race) ? 0.975 : 1.8);
+        double eyeX = sess.PX;
+        double eyeY = sess.PY + 1.62;
+        double eyeZ = sess.PZ;
         double dx = tx - eyeX;
         double dz = tz - eyeZ;
         double dy = eyeY < minY ? minY - eyeY : (eyeY > maxY ? eyeY - maxY : 0.0);
@@ -1669,7 +1689,7 @@ public sealed class McServer
     private static void FindSpawn(Session sess, out int tx, out int tz)
     {
         tx = sess.MapW / 2;
-        tz = sess.MapH / 2;
+        tz = sess.MapH - 1 - sess.MapH / 2;
         int cx = sess.MapW / 2;
         int cz = sess.MapH / 2;
         long best = long.MaxValue;
@@ -1690,7 +1710,7 @@ public sealed class McServer
                 {
                     best = d;
                     tx = x;
-                    tz = z;
+                    tz = sess.MapH - 1 - z; // 采样行号转回 WorldBox 格坐标
                 }
             }
         }
@@ -2087,13 +2107,10 @@ public sealed class McServer
     /// </summary>
     private static void SendWorldBorder(Session sess)
     {
-        double cx = sess.MapW / 2.0 * BlocksPerTile;
-        double cz = sess.MapH / 2.0 * BlocksPerTile;
-
-        // 边界要落在地图外面一点，并且对齐到区块整数：正好压着最后一块区块的边时，
-        // 客户端会把那片区块当成边界外的区域不画（站在边界上看得最明显）。
-        int span = Math.Max(sess.MapW, sess.MapH) * BlocksPerTile;
-        double diameter = ((span + 15) / 16 + 1) * 16;
+        // 正方形直径严格取原图长边。区块覆盖范围单独做向外取整，边界本身不扩张。
+        double cx = sess.Bounds.Width * 0.5;
+        double cz = sess.Bounds.Depth * 0.5;
+        double diameter = sess.Bounds.Side;
 
         McWire.Send(sess.S, McWire.Frame(PlayWorldBorderInit, b =>
         {
@@ -2129,13 +2146,11 @@ public sealed class McServer
     /// <summary>把中心区块周围 ViewChunks 半径内尚未发送过的区块推下去，返回本次发送数量</summary>
     private static int SyncChunks(Session sess)
     {
-        int maxCx = (sess.MapW * BlocksPerTile + 15) / 16;
-        int maxCz = (sess.MapH * BlocksPerTile + 15) / 16;
-
-        int loX = Math.Max(0, sess.CenterCx - ViewChunks);
-        int loZ = Math.Max(0, sess.CenterCz - ViewChunks);
-        int hiX = Math.Min(maxCx - 1, sess.CenterCx + ViewChunks);
-        int hiZ = Math.Min(maxCz - 1, sess.CenterCz + ViewChunks);
+        McWorldBounds bounds = sess.Bounds;
+        int loX = Math.Max(bounds.MinChunkX, sess.CenterCx - ViewChunks);
+        int loZ = Math.Max(bounds.MinChunkZ, sess.CenterCz - ViewChunks);
+        int hiX = Math.Min(bounds.MaxChunkX, sess.CenterCx + ViewChunks);
+        int hiZ = Math.Min(bounds.MaxChunkZ, sess.CenterCz + ViewChunks);
 
         // 客户端会把走远的区块自己卸掉，服务端不能再认为“已经发过”。
         // 留 2 格余量，落在这个范围外的就从账本里清掉，玩家走回来时会重新下发。
@@ -2192,7 +2207,7 @@ public sealed class McServer
         WbMcBridge.Main.Log(string.Format(
             "[mc] {0}: pushed {1} chunks around ({2},{3}) | total {4} | map {5}x{6} tiles = {7}x{8} chunks",
             sess.Who, batch.Count, sess.CenterCx, sess.CenterCz, sess.Sent.Count,
-            sess.MapW, sess.MapH, maxCx, maxCz));
+            sess.MapW, sess.MapH, bounds.MaxChunkX - bounds.MinChunkX + 1, bounds.MaxChunkZ - bounds.MinChunkZ + 1));
 
         return batch.Count;
     }
@@ -2242,74 +2257,10 @@ public sealed class McServer
         return ((long)cx << 32) | (uint)cz;
     }
 
-    /// <summary>每个区块覆盖多少格 tile（16 方块 ÷ 每格方块数）</summary>
-    private const int ChunkTileSpan = 16 / BlocksPerTile;
-
-    /// <summary>
-    /// 采样依赖的外扩格数。`SampleY` 用 Catmull–Rom 双三次采样，会读到
-    /// `x1-1 .. x1+2`；而 `x1` 的取值范围本身还要跨出区块边界，所以每边至少外扩 2 格。
-    /// 平滑/坡度限制带来的间接影响会传播得更远 —— 那些影响已经落在 yGrid 里，
-    /// 所以把 yGrid 也纳入哈希，就能保证「渲染结果变了」必然导致「哈希变了」。
-    /// </summary>
-    private const int HashPad = 2;
-
-    /// <summary>
-    /// 一个区块的**渲染依赖**哈希：覆盖本区块外扩 HashPad 格的范围，
-    /// 同时包含 tile 类型、类型段位、以及平滑后的地表高度 yGrid。
-    ///
-    /// 边界格变化时隔壁区块的渲染也会变，所以哈希范围必须外扩 HashPad 格并包含 yGrid，
-    /// 否则那边哈希不变就不会重发，留下一条陈旧接缝。
-    /// </summary>
     private static long ChunkHash(int cx, int cz, Session sess)
     {
-        unchecked
-        {
-            long h = 1469598103934665603L;
-            int b0x = cx * ChunkTileSpan - HashPad;
-            int b1x = cx * ChunkTileSpan + ChunkTileSpan + HashPad;
-            int b0z = cz * ChunkTileSpan - HashPad;
-            int b1z = cz * ChunkTileSpan + ChunkTileSpan + HashPad;
-            for (int tz = b0z; tz <= b1z; tz++)
-            {
-                if (tz < 0 || tz >= sess.MapH)
-                {
-                    continue;
-                }
-                int row = tz * sess.MapW;
-                for (int tx = b0x; tx <= b1x; tx++)
-                {
-                    if (tx < 0 || tx >= sess.MapW)
-                    {
-                        continue;
-                    }
-                    int i = row + tx;
-                    h = (h ^ sess.Tiles[i]) * 1099511628211L;
-                    if (sess.Bases != null)
-                    {
-                        h = (h ^ sess.Bases[i]) * 1099511628211L;
-                    }
-                    if (sess.Props != null)
-                    {
-                        h = (h ^ sess.Props[i]) * 1099511628211L;
-                    }
-                    if (sess.Biomes != null)
-                    {
-                        h = (h ^ sess.Biomes[i]) * 1099511628211L;
-                    }
-                    if (sess.YGrid != null)
-                    {
-                        // 量化到 1/64 方块：比抖动幅度细得多，能抓到“只动一点”的变化
-                        h = (h ^ (int)(sess.YGrid[i] * 64f)) * 1099511628211L;
-                    }
-                    if (sess.WaterTop != null)
-                    {
-                        // 水面也要进哈希：倒一格水、或者水面被邻格带高，都得重推这片区块
-                        h = (h ^ sess.WaterTop[i]) * 1099511628211L;
-                    }
-                }
-            }
-            return h;
-        }
+        return McChunkBody.ChunkContentHash(cx, cz, sess.MapW, sess.MapH, sess.Tiles, sess.Bases,
+            sess.Props, sess.Biomes, sess.YGrid, sess.WaterTop, BlocksPerTile);
     }
 
     private void SendDisconnect(NetworkStream s, string reason)
