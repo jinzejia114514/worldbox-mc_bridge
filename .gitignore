@@ -27,3 +27,8 @@ Thumbs.db
 # ---- Python »º´æ ----
 __pycache__/
 *.pyc
+
+# ---- æœ¬åœ°è¿è¡Œæ—¶æ–‡ä»¶ ----
+/mod.log.1
+/rpg.json
+/rpg.json.bak
