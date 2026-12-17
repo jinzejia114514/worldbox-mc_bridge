@@ -44,6 +44,13 @@ namespace WbMcBridge
         /// <summary>模组目录（调试文件写在这里）</summary>
         public static string ModFolder { get { return _modFolder; } }
 
+        public override void PostInit()
+        {
+            base.PostInit();
+            try { BridgeSettingsWindow.Install(); }
+            catch (Exception e) { Log("[settings] 底栏初始化失败：" + e); }
+        }
+
         protected override void OnModLoad()
         {
             try
@@ -63,6 +70,7 @@ namespace WbMcBridge
 
             try
             {
+                BridgeSettings.Load();
                 DirtyTiles.Install();
                 RpgRuntime.Install(_modFolder);
 
