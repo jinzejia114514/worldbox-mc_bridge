@@ -78,6 +78,11 @@ public class WbActor
     public string name;
     public string job;
     public bool alive;
+
+    /// <summary>
+    /// 仅 RPG 独立视野在 Unity 主线程按 <c>Actor.isBaby()</c> 填入；普通模式采集保持默认值，
+    /// 不改变原有创造/全局同步的外观。</summary>
+    public bool baby;
 }
 
 /// <summary>单位事件（受击 / 死亡），见 <see cref="WbFrame.events"/></summary>

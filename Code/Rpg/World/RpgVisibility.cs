@@ -554,6 +554,8 @@ namespace WbMcBridge.Rpg
                 {
                     dto.job = a.citizen_job.id;
                 }
+                // 这里仍在 Unity 主线程：只把本体真实生长状态拷进纯数据快照，连接线程不碰 Actor。
+                dto.baby = a.isBaby();
                 dto.alive = true;
                 actors[i] = dto;
             }
