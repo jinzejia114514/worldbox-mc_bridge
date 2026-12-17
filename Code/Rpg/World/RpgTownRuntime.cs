@@ -37,6 +37,12 @@ namespace WbMcBridge.Rpg
         OpenShopMenu = 7
     }
 
+    internal sealed partial class RpgLease
+    {
+        // 只保留这次生命、这份委托的上一采样点。档案只保存完成的整格数。
+        internal RpgWalkMeter Walk;
+    }
+
     internal sealed class RpgPendingKillCredit
     {
         internal readonly List<string> QuestInstanceIds = new List<string>();
@@ -486,6 +492,9 @@ namespace WbMcBridge.Rpg
             foreach (RpgLease lease in Leases.Values)
             {
                 if (!lease.Started || lease.LifeState != RpgLifeState.Alive || lease.Quests == null) continue;
+                // 采样跟随已接受的移动，保留转弯和折返，城镇查询仍按原有的低频节拍。
+                if (!lease.TownBusy && !lease.TownBlocked && lease.HasPose)
+                    TickTownWalkLocked(lease, now);
                 if (now < lease.TownNextCheckMs) continue;
                 lease.TownNextCheckMs = now + TownRefreshIntervalMs;
                 if (!lease.TownBusy && RefreshQuestProgressLocked(lease)) lease.Dirty = true;
@@ -961,6 +970,38 @@ namespace WbMcBridge.Rpg
         // 任务进度/菜单
         // ------------------------------------------------------------------
 
+        private static void TickTownWalkLocked(RpgLease lease, long now)
+        {
+            for (int i = 0; i < lease.Quests.Count; i++)
+            {
+                RpgQuestProgress q = lease.Quests[i];
+                if (q == null || q.Key != RpgTownRules.QuestTownWalk || q.State != RpgTownRules.StateActive)
+                    continue;
+                int blocks = lease.Walk.Sample(q.InstanceId, lease.LifeId, now, lease.McX, lease.McZ);
+                if (blocks == 0 || lease.McX < 0 || lease.McZ < 0 ||
+                    lease.McX >= MapBox.width * McServer.BlocksPerTile ||
+                    lease.McZ >= MapBox.height * McServer.BlocksPerTile) return;
+                // 途中可离开城界，仍须回发布城市交付。没有建筑的村庄也能完成。
+                if (!RpgTownRules.RecordTownWalk(q, blocks)) return;
+                lease.Dirty = true;
+                if (q.State == RpgTownRules.StateReadyToReport)
+                {
+                    lease.TownNotice = Action("巡街完成！回「" + QuestTownName(q) +
+                        "」找任意成年居民或到营地交付。", "/wbrpg journal", "green", "查看任务日志");
+                }
+                return;
+            }
+        }
+
+        private static string QuestTownName(RpgQuestProgress q)
+        {
+            long id;
+            City city;
+            if (long.TryParse(q.CityId, out id) && RpgTownWorld.TryGetCity(id, out city, out _) &&
+                !string.IsNullOrWhiteSpace(city.data.name)) return city.data.name;
+            return "城镇 #" + q.CityId;
+        }
+
         private static bool RefreshQuestProgressLocked(RpgLease lease)
         {
             if (lease == null || lease.Quests == null) return false;
@@ -1179,8 +1220,12 @@ namespace WbMcBridge.Rpg
                 }
                 if (existing != null)
                 {
-                    // 同模板已在别城接取时，这里没有可接项；只展示本城委托的进度并可交付。
-                    if (!QuestBelongsToCity(existing, city)) continue;
+                    if (!QuestBelongsToCity(existing, city))
+                    {
+                        messages.Add(Note(QuestStatusText(existing) + " · 交付城市：" + QuestTownName(existing)));
+                        shown++;
+                        continue;
+                    }
                     if (RpgTownRules.IsDeliverable(existing, herbCount))
                     {
                         string cmd = AddTokenLocked(lease, RpgTownTokenKind.DeliverQuest, template.TemplateId,
@@ -1201,8 +1246,10 @@ namespace WbMcBridge.Rpg
                 if (!CheckQuestTargetReadyLocked(lease, city, template.TemplateId, out readyError)) continue;
                 string acceptCmd = AddTokenLocked(lease, RpgTownTokenKind.AcceptQuest, template.TemplateId, null,
                     role, city, giver);
-                messages.Add(Action("接取：" + template.DisplayName + "（奖励 " +
-                    template.RewardMoney + " 金 / " + template.RewardXp + " XP）", acceptCmd, "aqua", "点击接取委托"));
+                string objective = template.TemplateId == RpgTownRules.QuestTownWalk
+                    ? " · 走满 " + template.RequiredCount + " 格再回来" : "";
+                messages.Add(Action("【接取】" + template.DisplayName + objective + "（" +
+                    template.RewardMoney + " 金 / " + template.RewardXp + " XP）", acceptCmd, "aqua", "点击接取，回本城找任意居民交付"));
                 shown++;
             }
             if (shown == 0 && !atLimit) messages.Add(Note("当前没有可接委托。"));
@@ -1469,7 +1516,8 @@ namespace WbMcBridge.Rpg
                     if (quest == null) continue;
                     string color = quest.State == RpgTownRules.StateActive ? "yellow" :
                         quest.State == RpgTownRules.StateReadyToReport ? "green" : "gray";
-                    list.Add(new RpgTownMessage(QuestStatusText(quest), null, color));
+                    string town = RpgTownRules.IsOpenState(quest.State) ? "【" + QuestTownName(quest) + "】" : "";
+                    list.Add(new RpgTownMessage(town + QuestStatusText(quest), null, color));
                 }
             }
             if (lease.PendingRewards != null && lease.PendingRewards.Count > 0)
@@ -1665,14 +1713,19 @@ namespace WbMcBridge.Rpg
             candidate.SelectedHotbar = lease.SelectedHotbar;
             RpgQuestProgress accepted;
             string cityKey = city.data.id.ToString();
-            // NPC 已在上一层按 IsAliveCitizen/阵营复核；城镇告示板也是合格来源。规则层不再按四族判定。
-            bool qualifiedSource = true;
+            // 交谈令牌已经验过居民身份和距离，告示板仍须在营地旁。
+            bool qualifiedSource = giver != null || PlayerNearTownAnchorLocked(lease, city, NpcInteractRangeBlocks);
             if (!RpgTownRules.TryAccept(candidate.Quests, templateId, cityKey, qualifiedSource,
-                city.isAlive(), targetReady, null, out accepted, out error) ||
-                accepted == null)
-                return TownFail("无法接取委托：" + error);
+                city.isAlive(), targetReady, null, out accepted, out error) || accepted == null)
+                return TownFail(error == "too_many_open_quests" ? "委托已满，请先交付一项。" :
+                    error == "template_already_taken" ? "已有这项委托，打开任务日志查看进度。" : "接取失败，请重新交谈。");
+            // 一个模板只保留最新实例。只替换候选副本里的终态，旧按钮仍绑定旧实例。
+            candidate.Quests.RemoveAll(q => q.Key == templateId && RpgTownRules.IsTerminalState(q.State));
             candidate.Quests.Add(accepted);
-            List<RpgTownMessage> success = Single(Good("已接取委托：" + QuestName(accepted.Key) + "。"));
+            string goal = templateId == RpgTownRules.QuestTownWalk
+                ? "累计走满 " + accepted.Required + " 格，可原路折返。" : "";
+            List<RpgTownMessage> success = Single(Good("已接取「" + QuestName(accepted.Key) + "」。" + goal +
+                "找「" + city.data.name + "」任意成年居民或到营地交付。"));
             if (!TryDeferTownSaveLocked(lease, request, candidate, lease.Inventory, success, out error))
                 return TownFail("保存准备失败：" + error);
             deferred = true;
