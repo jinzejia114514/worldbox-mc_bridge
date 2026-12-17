@@ -15,7 +15,7 @@ namespace WbMcBridge.Rpg
     }
 
     /// <summary>一次 RPG 登录的租约。连接线程用它确认世界代次、会话代次和所有权；字段只读。</summary>
-    internal sealed class RpgLease
+    internal sealed partial class RpgLease
     {
         internal string PlayerKey;
         internal string Username;
@@ -67,6 +67,7 @@ namespace WbMcBridge.Rpg
         internal bool TownBusy;
         internal bool TownBlocked;
         internal string TownBlockedReason;
+        internal RpgTownMessage TownNotice;
         internal readonly List<RpgPendingKillCredit> PendingKillCredits = new List<RpgPendingKillCredit>();
 
         // 指南针展示状态（只在主线程更新；连接线程经 RpgLeaseView 读取）
@@ -318,6 +319,19 @@ namespace WbMcBridge.Rpg
                 return lease != null && _active && _ready && _rpgOn && !lease.Closed &&
                     lease.WorldEpoch == _epoch && Leases.TryGetValue(lease.PlayerKey, out current) &&
                     ReferenceEquals(current, lease);
+            }
+        }
+
+        // 由本人的 Java 连接单独消费一次。读取状态或实体视野快照时不消费聊天提示。
+        internal static RpgTownMessage TakeTownNotice(RpgLease lease)
+        {
+            lock (Gate)
+            {
+                if (!IsCurrentLeaseLocked(lease) || !lease.Started || lease.LifeState != RpgLifeState.Alive)
+                    return null;
+                RpgTownMessage message = lease.TownNotice;
+                lease.TownNotice = null;
+                return message;
             }
         }
 
