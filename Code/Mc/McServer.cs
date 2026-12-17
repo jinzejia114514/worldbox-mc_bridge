@@ -68,6 +68,7 @@ public sealed class McServer
 
     // ---- clientbound play 包 id（取自 ferrumc assets/data/packets.json）----
     const int PlayBlockChangedAck = 5;
+    const int PlayBlockChange = 9;
     const int PlayCommands = 17;
     const int PlayKeepAlive = 38;
     const int PlaySystemChat = 108;
@@ -124,6 +125,7 @@ public sealed class McServer
     const int SbChunkBatchReceived = 8;
     const int SbSetCarriedItem = 47;
     const int SbSetCreativeModeSlot = 50;
+    const int SbPlayerAction = 36;              // block_dig
     const int SbUseItemOn = 56;
     const int SbUseItem = 57;
     const int SbKeepAlive = 24;
@@ -370,6 +372,13 @@ public sealed class McServer
         public int LastRpgNpcInteractAction;
         public long LastRpgAttackPacketMs;
         public long LastRpgCombatFeedbackMs;
+        public long LastWorldActionMs;
+        public long LastWorldActionPos;
+        public int OpenMerchantActorId;
+        public int OpenWindowId;
+        public int SelectedTrade = -1;
+        public long LastNpcActorId;
+        public long NextNpcPauseMs;
         public bool RpgWelcomeHintSent;
         public string Name = "player";
         public long EntMs;             // 上一次生物同步的时间（WbClock.Ms 毫秒）
@@ -463,7 +472,7 @@ public sealed class McServer
         int entityId = (int)(connId & 0x7FFFFFFF);
         McWire.Send(s, McWire.Frame(PlayLogin, b =>
         {
-            byte[] lb = McLoginBody.Build(entityId, lease != null ? (byte)2 : (byte)1);
+            byte[] lb = McLoginBody.Build(entityId, lease != null ? (byte)0 : (byte)1);
             b.Write(lb, 0, lb.Length);
         }));
         if (lease != null)
@@ -604,6 +613,7 @@ public sealed class McServer
 
                 PollPendingRpgRespawn(sess);
                 PollRpgCombatFeedback(sess);
+                PollMerchantPause(sess);
 
                 // 收包（不阻塞）
                 try
@@ -894,6 +904,16 @@ public sealed class McServer
                     SyncRpgInventory(sess, true);
                     return true;
                 }
+                if (click.ContainerId == 1 && sess.OpenWindowId == 1)
+                {
+                    if (click.Slot == 2 && sess.SelectedTrade >= 0)
+                    {
+                        SendTownMessages(sess, WbMcBridge.Rpg.RpgRuntime.RequestBarter(
+                            sess.Lease, sess.SelectedTrade, sess.OpenMerchantActorId, 2500));
+                        SendMerchantWindow(sess);
+                    }
+                    return true;
+                }
                 WbMcBridge.Rpg.RpgRuntime.HandleInventoryClick(sess.Lease, click);
                 // 不采信客户端预测的 changedSlots/carried，统一回权威整包。
                 SyncRpgInventory(sess, true);
@@ -907,6 +927,13 @@ public sealed class McServer
                 if (containerId == 0)
                 {
                     WbMcBridge.Rpg.RpgRuntime.HandleContainerClose(sess.Lease);
+                    SyncRpgInventory(sess, true);
+                }
+                else if (containerId == 1 && sess.OpenWindowId == 1)
+                {
+                    sess.OpenWindowId = 0;
+                    sess.OpenMerchantActorId = 0;
+                    sess.SelectedTrade = -1;
                     SyncRpgInventory(sess, true);
                 }
                 return true;
@@ -962,7 +989,61 @@ public sealed class McServer
                 if (!trimmed.StartsWith("wbrpg", StringComparison.OrdinalIgnoreCase) &&
                     !trimmed.StartsWith("/wbrpg", StringComparison.OrdinalIgnoreCase))
                     return true;
+                if (string.Equals(trimmed, "/wbrpg trade", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(trimmed, "wbrpg trade", StringComparison.OrdinalIgnoreCase))
+                {
+                    OpenMerchantWindow(sess);
+                    return true;
+                }
+                if (string.Equals(trimmed, "/wbrpg quests", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(trimmed, "wbrpg quests", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (sess.LastNpcActorId > 0L)
+                        SendTownMessages(sess, WbMcBridge.Rpg.RpgRuntime.RequestTownNpcInteract(
+                            sess.Lease, sess.LastNpcActorId, 3000));
+                    return true;
+                }
                 SendTownMessages(sess, WbMcBridge.Rpg.RpgRuntime.RequestTownCommand(sess.Lease, trimmed, 8000));
+                return true;
+            }
+            case SbPlayerAction:
+            {
+                if (sess.Lease == null || !sess.HasPos) return true;
+                int status;
+                long packedPos = 0L;
+                try
+                {
+                    status = McWire.ReadVarInt(body);
+                    packedPos = ReadInt64(body);
+                    body.ReadByte(); // face
+                    if (body.Length - body.Position > 0) McWire.ReadVarInt(body); // sequence
+                }
+                catch { return true; }
+                if (status != 2) return true; // 只在原版破坏完成帧结算
+                int bx, by, bz;
+                DecodeBlockPos(packedPos, out bx, out by, out bz);
+                double bdx = bx + 0.5 - sess.PX;
+                double bdy = by + 0.5 - (sess.PY + 1.62);
+                double bdz = bz + 0.5 - sess.PZ;
+                if (bdx * bdx + bdy * bdy + bdz * bdz > 49.0) return true;
+                long now = WbMcBridge.WbClock.Ms;
+                if (sess.LastWorldActionPos == packedPos && now - sess.LastWorldActionMs < 150L) return true;
+                sess.LastWorldActionPos = packedPos;
+                sess.LastWorldActionMs = now;
+                int block;
+                if (!TryGetProjectedTownBlock(sess, bx, by, bz, out block) ||
+                    block == McChunkBody.Blocks.Air || block == McChunkBody.Blocks.Water ||
+                    block == McChunkBody.Blocks.Lava)
+                    return true;
+                SendTownMessages(sess, WbMcBridge.Rpg.RpgRuntime.RequestWorldAction(
+                    sess.Lease, 1, bx, by, bz, block, 1500));
+                return true;
+            }
+            case 45: // select_trade
+            {
+                if (sess.OpenWindowId != 1) return true;
+                try { sess.SelectedTrade = McWire.ReadVarInt(body); }
+                catch { sess.SelectedTrade = -1; }
                 return true;
             }
             case SbUseItemOn:
@@ -1011,6 +1092,7 @@ public sealed class McServer
                     return true;
                 int projectedBlock;
                 bool inBounds = TryGetProjectedTownBlock(sess, bx, by, bz, out projectedBlock);
+                if (inBounds && TryToggleDoor(sess, bx, by, bz, projectedBlock)) return true;
                 int terrainSurface = McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, bx, bz,
                     BlocksPerTile);
                 // 地表格/空气/液体不是节点交互部分；只允许结构投影在地表之上的实际方块。
@@ -1137,8 +1219,10 @@ public sealed class McServer
                             }
                             sess.LastRpgNpcInteractAction = action;
                             sess.LastRpgNpcInteractUnit = targetUnit;
-                            SendTownMessages(sess,
-                                WbMcBridge.Rpg.RpgRuntime.RequestTownNpcInteract(sess.Lease, targetUnit, 3000));
+                            var replies = WbMcBridge.Rpg.RpgRuntime.RequestTownNpcInteract(sess.Lease, targetUnit, 3000);
+                            if (replies != null && replies.Count > 0 && replies[0].Color != "red")
+                                sess.LastNpcActorId = targetUnit;
+                            SendTownMessages(sess, replies);
                             // 主线程交互可能短暂等待；完成后重新记时间，确保紧随其后的配对 interact(0) 被合并。
                             sess.LastRpgNpcInteractMs = WbMcBridge.WbClock.Ms;
                         }
@@ -1888,6 +1972,39 @@ public sealed class McServer
         sess.RpgInventoryStateId = stateId;
     }
 
+    private static void SendMerchantWindow(Session sess)
+    {
+        if (sess == null || sess.S == null || sess.Lease == null) return;
+        System.Collections.Generic.List<WbMcBridge.Rpg.McRpgStack> items =
+            WbMcBridge.Rpg.McRpgTradeWire.BuildWindowItems(sess.Lease);
+        McWire.Send(sess.S, McWire.Frame(WbMcBridge.Rpg.McRpgInventoryWire.PlayContainerSetContent, b =>
+            WbMcBridge.Rpg.McRpgInventoryWire.WriteContent(b, 1, 0, items, WbMcBridge.Rpg.McRpgStack.Empty)));
+    }
+
+    private static void OpenMerchantWindow(Session sess)
+    {
+        if (sess == null || sess.S == null || sess.Lease == null || sess.LastNpcActorId <= 0L) return;
+        sess.OpenWindowId = 1;
+        sess.OpenMerchantActorId = (int)sess.LastNpcActorId;
+        sess.SelectedTrade = -1;
+        WbMcBridge.Rpg.RpgRuntime.RequestNpcPause(sess.Lease, sess.LastNpcActorId);
+        sess.NextNpcPauseMs = WbMcBridge.WbClock.Ms + 5000L;
+        McWire.Send(sess.S, McWire.Frame(WbMcBridge.Rpg.McRpgTradeWire.PlayOpenWindow,
+            b => WbMcBridge.Rpg.McRpgTradeWire.WriteOpenWindow(b, 1, "以物易物")));
+        McWire.Send(sess.S, McWire.Frame(WbMcBridge.Rpg.McRpgTradeWire.PlayTradeList,
+            b => WbMcBridge.Rpg.McRpgTradeWire.WriteTradeList(b, 1)));
+        SendMerchantWindow(sess);
+    }
+
+    private void PollMerchantPause(Session sess)
+    {
+        if (sess == null || sess.OpenWindowId != 1 || sess.Lease == null) return;
+        long now = WbMcBridge.WbClock.Ms;
+        if (now < sess.NextNpcPauseMs) return;
+        sess.NextNpcPauseMs = now + 5000L;
+        WbMcBridge.Rpg.RpgRuntime.RequestNpcPause(sess.Lease, sess.OpenMerchantActorId);
+    }
+
     private static void SendTownMessages(Session sess, System.Collections.Generic.List<WbMcBridge.Rpg.RpgTownMessage> messages)
     {
         if (sess == null || sess.S == null || messages == null) return;
@@ -1919,6 +2036,43 @@ public sealed class McServer
             v = (v << 8) | (byte)b;
         }
         return v;
+    }
+
+    private static bool IsDoorState(int state)
+    {
+        return (state >= 4590 && state <= 4653) ||
+               (state >= 11822 && state <= 12125) ||
+               (state >= 12142 && state <= 12205);
+    }
+
+    private static long PackBlockPos(int x, int y, int z)
+    {
+        return ((long)(x & 0x3FFFFFF) << 38) | ((long)(z & 0x3FFFFFF) << 12) | (uint)(y & 0xFFF);
+    }
+
+    private static void SendBlockState(Session sess, int x, int y, int z, int state)
+    {
+        long pos = PackBlockPos(x, y, z);
+        McWire.Send(sess.S, McWire.Frame(PlayBlockChange, b =>
+        {
+            McWire.WriteLong(b, pos);
+            McWire.WriteVarInt(b, state);
+        }));
+    }
+
+    /// <summary>右键门：翻转上下两半的 open 位，并保留到本次世界会话结束。</summary>
+    private static bool TryToggleDoor(Session sess, int bx, int by, int bz, int block)
+    {
+        if (!IsDoorState(block)) return false;
+        bool upper = (block & 8) == 0;
+        int otherY = by + (upper ? -1 : 1);
+        int toggled = block ^ 2;
+        int other = toggled ^ 8;
+        SendBlockState(sess, bx, by, bz, toggled);
+        SendBlockState(sess, bx, otherY, bz, other);
+        McChunkBody.SetDoorState(bx, by, bz, toggled);
+        McChunkBody.SetDoorState(bx, otherY, bz, other);
+        return true;
     }
 
     private static bool TryGetProjectedTownBlock(Session sess, int bx, int by, int bz, out int block)

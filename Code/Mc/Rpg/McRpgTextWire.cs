@@ -69,10 +69,10 @@ namespace WbMcBridge.Rpg
             // 9 merchant
             // 10 tower
             // 11 node
-            McWire.WriteVarInt(s, 12);
+            McWire.WriteVarInt(s, 14);
 
             WriteNode(s, NodeTypeRoot, 1);
-            WriteNode(s, NodeTypeLiteral | FlagExecutable, 2, 3, 4, 6);
+            WriteNode(s, NodeTypeLiteral | FlagExecutable, 2, 3, 4, 6, 12, 13);
             McWire.WriteString(s, "wbrpg");
             WriteNode(s, NodeTypeLiteral | FlagExecutable);
             McWire.WriteString(s, "journal");
@@ -96,6 +96,10 @@ namespace WbMcBridge.Rpg
             McWire.WriteString(s, "tower");
             WriteNode(s, NodeTypeLiteral | FlagExecutable);
             McWire.WriteString(s, "node");
+            WriteNode(s, NodeTypeLiteral | FlagExecutable);
+            McWire.WriteString(s, "trade");
+            WriteNode(s, NodeTypeLiteral | FlagExecutable);
+            McWire.WriteString(s, "quests");
 
             McWire.WriteVarInt(s, 0); // rootIndex
         }

@@ -92,6 +92,44 @@ namespace WbMcBridge
             }
         }
 
+        private static readonly MethodInfo ChopTreeMethod = typeof(Building).GetMethod("chopTree", Any);
+        private static readonly MethodInfo RemoveBuildingMethod = typeof(Building).GetMethod("removeBuildingFinal", Any);
+        private static readonly FieldInfo ChoppedField = typeof(Building).GetField("chopped", Any);
+
+        /// <summary>调用本体砍树流程；已倒下的返回 false。</summary>
+        public static bool TryChopTree(Building b)
+        {
+            if (b == null || ChopTreeMethod == null) return false;
+            bool chopped = ChoppedField != null && ChoppedField.GetValue(b) is bool && (bool)ChoppedField.GetValue(b);
+            if (chopped) return false;
+            try
+            {
+                ChopTreeMethod.Invoke(b, null);
+                return true;
+            }
+            catch (Exception e)
+            {
+                Main.Log("[harvest] chopTree failed: " + e.Message);
+                return false;
+            }
+        }
+
+        /// <summary>移除本体建筑（收割小麦/矿物等）；只走本体移除流程。</summary>
+        public static bool RemoveBuilding(Building b)
+        {
+            if (b == null || RemoveBuildingMethod == null) return false;
+            try
+            {
+                RemoveBuildingMethod.Invoke(b, null);
+                return true;
+            }
+            catch (Exception e)
+            {
+                Main.Log("[harvest] removeBuilding failed: " + e.Message);
+                return false;
+            }
+        }
+
         /// <summary>MapBox.isPaused()（原版是私有方法）</summary>
         public static bool IsPaused(MapBox world)
         {

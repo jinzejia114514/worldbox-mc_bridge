@@ -14,6 +14,7 @@ namespace WbMcBridge.Rpg
         public int Count;
         // 仅 RPG 指南针使用；其他物品保持默认值，线格式仍是不带组件补丁的普通物品。
         public bool IsRpgCompass;
+        public bool IsGuideBook;
         public bool CompassHasTarget;
         public int CompassTargetX;
         public int CompassTargetY;
@@ -271,15 +272,41 @@ namespace WbMcBridge.Rpg
             McWire.WriteVarInt(stream, stack.Count);
             McWire.WriteVarInt(stream, stack.ItemId);
             bool compass = stack.IsRpgCompass && stack.ItemId == CompassItemId;
-            McWire.WriteVarInt(stream, compass ? 3 : 0); // added component count
+            bool guide = stack.IsGuideBook && stack.ItemId == 1092;
+            McWire.WriteVarInt(stream, compass ? 3 : (guide ? 1 : 0)); // added component count
             McWire.WriteVarInt(stream, 0); // removed component count
             if (compass) WriteCompassComponents(stream, stack);
+            else if (guide) WriteGuideComponents(stream);
         }
 
         /// <summary>
         /// RPG 指南针的展示组件：自定义名字、两行 lore、以及用真实客户端指南针渲染逻辑指向目标的
         /// lodestone_tracker。这个补丁只由 RPG 背包快照写入，正常模式物品栈不经过这里。
         /// </summary>
+        /// <summary>成书内容组件 written_book_content(id=34)。</summary>
+        private static void WriteGuideComponents(Stream stream)
+        {
+            McWire.WriteVarInt(stream, 34);
+            McWire.WriteString(stream, "WorldBox 冒险指南");
+            stream.WriteByte(0); // Filterable filtered absent
+            McWire.WriteString(stream, "WorldBox");
+            McWire.WriteVarInt(stream, 0); // generation
+            string[] pages =
+            {
+                "欢迎来到 WorldBox！\n右键成年居民打开对话：接委托、交任务、打开交易框。\n左键可攻击居民和怪物。",
+                "采集：左键砍树得木材，挖石头得石料，挖矿物得矿石；左键小麦可直接收割并进背包。\n按 E 查看背包，指南针可切换营地和任务方向。",
+                "交易：右键居民点“买卖”，打开原版交易框。\n6 小麦换 1 面包；木材可换木斧、木锹、木镐；木材加石料换石质工具；木材加矿石换铁质工具。",
+                "任务：居民处可接巡街、盗匪、哨塔、采集任务。接到后按提示完成，回本城任意居民交付领取金币和经验。\n血量、饥饿、金币会在 TAB 和动作栏显示。"
+            };
+            McWire.WriteVarInt(stream, pages.Length);
+            for (int i = 0; i < pages.Length; i++)
+            {
+                McRpgTextWire.WriteRichComponent(stream, new[] { new RpgChatPart(pages[i], "black") });
+                stream.WriteByte(0); // Filterable filtered absent
+            }
+            stream.WriteByte(1); // resolved
+        }
+
         private static void WriteCompassComponents(Stream stream, McRpgStack stack)
         {
             McWire.WriteVarInt(stream, ComponentCustomName);

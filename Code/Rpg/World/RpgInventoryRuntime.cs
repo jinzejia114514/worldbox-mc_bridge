@@ -87,6 +87,17 @@ namespace WbMcBridge.Rpg
                 case RpgTownRules.ItemStone: return 35;
                 case RpgTownRules.ItemOre: return 810;
                 case RpgTownRules.ItemMeat: return 989;
+                case RpgTownRules.ItemWheat: return 854;
+                case RpgTownRules.ItemPickWood: return 820;
+                case RpgTownRules.ItemPickStone: return 825;
+                case RpgTownRules.ItemPickIron: return 835;
+                case RpgTownRules.ItemAxeWood: return 821;
+                case RpgTownRules.ItemAxeStone: return 826;
+                case RpgTownRules.ItemAxeIron: return 836;
+                case RpgTownRules.ItemShovelWood: return 819;
+                case RpgTownRules.ItemShovelStone: return 824;
+                case RpgTownRules.ItemShovelIron: return 834;
+                case RpgTownRules.ItemGuide: return 1092;
                 case RpgTownRules.ItemCompass: return 928;
                 default: return 0;
             }
@@ -157,6 +168,11 @@ namespace WbMcBridge.Rpg
             if (!InventoryContainsKey(lease.Inventory, RpgTownRules.ItemCompass))
             {
                 if (lease.Inventory.TryAdd(RpgTownRules.ItemCompass, 1))
+                    lease.Dirty = true;
+            }
+            if (!InventoryContainsKey(lease.Inventory, RpgTownRules.ItemGuide))
+            {
+                if (lease.Inventory.TryAdd(RpgTownRules.ItemGuide, 1))
                     lease.Dirty = true;
             }
             SyncProfileInventoryLocked(lease);
@@ -380,6 +396,7 @@ namespace WbMcBridge.Rpg
             int id = ItemIdFor(s.Key);
             if (id <= 0) return McRpgStack.Empty;
             var wire = new McRpgStack(id, s.Count);
+            wire.IsGuideBook = s.Key == RpgTownRules.ItemGuide;
             if (s.Key == RpgTownRules.ItemCompass)
             {
                 wire.IsRpgCompass = true;

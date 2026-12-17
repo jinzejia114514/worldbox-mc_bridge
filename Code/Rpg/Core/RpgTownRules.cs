@@ -83,7 +83,8 @@ namespace WbMcBridge.Rpg
             BanditPatrol = 0,
             HerbSupply = 1,
             TowerErrand = 2,
-            TownWalk = 3
+            TownWalk = 3,
+            Gather = 4
         }
 
         public enum QuestState
@@ -124,6 +125,10 @@ namespace WbMcBridge.Rpg
         public const string QuestHerbSupply = "supply_herbs";
         public const string QuestTowerErrand = "errand_watchtower";
         public const string QuestTownWalk = "town_walk";
+        public const string QuestGatherWood = "gather_wood";
+        public const string QuestGatherStone = "gather_stone";
+        public const string QuestGatherOre = "gather_ore";
+        public const string QuestGatherWheat = "gather_wheat";
 
         public const string TargetBandit = "bandit";
         public const string TargetHerb = "herb";
@@ -143,6 +148,17 @@ namespace WbMcBridge.Rpg
         public const string ItemStone = "stone";
         public const string ItemOre = "ore";
         public const string ItemMeat = "meat";
+        public const string ItemWheat = "wheat";
+        public const string ItemPickWood = "wooden_pickaxe";
+        public const string ItemPickStone = "stone_pickaxe";
+        public const string ItemPickIron = "iron_pickaxe";
+        public const string ItemAxeWood = "wooden_axe";
+        public const string ItemAxeStone = "stone_axe";
+        public const string ItemAxeIron = "iron_axe";
+        public const string ItemShovelWood = "wooden_shovel";
+        public const string ItemShovelStone = "stone_shovel";
+        public const string ItemShovelIron = "iron_shovel";
+        public const string ItemGuide = "guide_book";
         public const string ItemCompass = "compass";
 
         public sealed class QuestDefinition
@@ -379,7 +395,15 @@ namespace WbMcBridge.Rpg
                 DeliveryCityGiver,
                 "",
                 0f,
-                TownSpeciesTable)
+                TownSpeciesTable),
+            new QuestDefinition(QuestGatherWood, "采集：收集木材", QuestKind.Gather, ItemWood,
+                ItemWood, 8, 6, 10, DeliveryCityGiver, "", 0f, TownSpeciesTable),
+            new QuestDefinition(QuestGatherStone, "采集：收集石料", QuestKind.Gather, ItemStone,
+                ItemStone, 8, 6, 10, DeliveryCityGiver, "", 0f, TownSpeciesTable),
+            new QuestDefinition(QuestGatherOre, "采集：收集矿石", QuestKind.Gather, ItemOre,
+                ItemOre, 4, 8, 15, DeliveryCityGiver, "", 0f, TownSpeciesTable),
+            new QuestDefinition(QuestGatherWheat, "采集：收集小麦", QuestKind.Gather, ItemWheat,
+                ItemWheat, 8, 6, 10, DeliveryCityGiver, "", 0f, TownSpeciesTable)
         };
 
         // 显示物品均为 Java 1.21.1 Items.java 实际注册项：
@@ -401,6 +425,17 @@ namespace WbMcBridge.Rpg
             new ItemDefinition(ItemStone, "minecraft:cobblestone", "石料", ItemCategory.Material, 64, 0, -1, 0, 0),
             new ItemDefinition(ItemOre, "minecraft:raw_iron", "矿石", ItemCategory.Material, 64, 0, -1, 0, 0),
             new ItemDefinition(ItemMeat, "minecraft:cooked_beef", "熟肉", ItemCategory.Food, 64, 0, -1, 0, 8),
+            new ItemDefinition(ItemWheat, "minecraft:wheat", "小麦", ItemCategory.Material, 64, 0, -1, 0, 0),
+            new ItemDefinition(ItemPickWood, "minecraft:wooden_pickaxe", "木镐", ItemCategory.Tool, 1, 4, 0, 0, 0),
+            new ItemDefinition(ItemPickStone, "minecraft:stone_pickaxe", "石镐", ItemCategory.Tool, 1, 6, 1, 0, 0),
+            new ItemDefinition(ItemPickIron, "minecraft:iron_pickaxe", "铁镐", ItemCategory.Tool, 1, 8, 2, 0, 0),
+            new ItemDefinition(ItemAxeWood, "minecraft:wooden_axe", "木斧", ItemCategory.Tool, 1, 5, 0, 0, 0),
+            new ItemDefinition(ItemAxeStone, "minecraft:stone_axe", "石斧", ItemCategory.Tool, 1, 7, 1, 0, 0),
+            new ItemDefinition(ItemAxeIron, "minecraft:iron_axe", "铁斧", ItemCategory.Tool, 1, 9, 2, 0, 0),
+            new ItemDefinition(ItemShovelWood, "minecraft:wooden_shovel", "木锹", ItemCategory.Tool, 1, 3, 0, 0, 0),
+            new ItemDefinition(ItemShovelStone, "minecraft:stone_shovel", "石锹", ItemCategory.Tool, 1, 4, 1, 0, 0),
+            new ItemDefinition(ItemShovelIron, "minecraft:iron_shovel", "铁锹", ItemCategory.Tool, 1, 5, 2, 0, 0),
+            new ItemDefinition(ItemGuide, "minecraft:written_book", "WorldBox 冒险指南", ItemCategory.Tool, 1, 0, -1, 0, 0),
             new ItemDefinition(ItemCompass, "minecraft:compass", "冒险指南针", ItemCategory.Tool, 1, 0, -1, 0, 0)
         };
 
@@ -461,6 +496,75 @@ namespace WbMcBridge.Rpg
             new ShopOffer("sell_ore", ItemOre, false, 2, 64),
             new ShopOffer("sell_meat", ItemMeat, false, 1, 64)
         };
+
+        public sealed class BarterOffer
+        {
+            public readonly string InputAKey;
+            public readonly int InputACount;
+            public readonly string InputBKey;
+            public readonly int InputBCount;
+            public readonly string OutputKey;
+            public readonly int OutputCount;
+
+            internal BarterOffer(string inputAKey, int inputACount, string inputBKey, int inputBCount,
+                string outputKey, int outputCount)
+            {
+                InputAKey = inputAKey;
+                InputACount = inputACount;
+                InputBKey = inputBKey ?? "";
+                InputBCount = inputBCount;
+                OutputKey = outputKey;
+                OutputCount = outputCount;
+            }
+        }
+
+        private static readonly BarterOffer[] BarterTable = new BarterOffer[]
+        {
+            new BarterOffer(ItemWheat, 6, "", 0, ItemBread, 1),
+            new BarterOffer(ItemWood, 2, "", 0, ItemAxeWood, 1),
+            new BarterOffer(ItemWood, 2, "", 0, ItemShovelWood, 1),
+            new BarterOffer(ItemWood, 3, "", 0, ItemPickWood, 1),
+            new BarterOffer(ItemWood, 3, ItemStone, 2, ItemAxeStone, 1),
+            new BarterOffer(ItemWood, 3, ItemStone, 2, ItemShovelStone, 1),
+            new BarterOffer(ItemWood, 3, ItemStone, 2, ItemPickStone, 1),
+            new BarterOffer(ItemWood, 3, ItemOre, 2, ItemAxeIron, 1),
+            new BarterOffer(ItemWood, 3, ItemOre, 2, ItemShovelIron, 1),
+            new BarterOffer(ItemWood, 3, ItemOre, 2, ItemPickIron, 1)
+        };
+
+        public static IReadOnlyList<BarterOffer> BarterOffers
+        {
+            get { return BarterTable; }
+        }
+
+        public static bool TryGetBarter(int index, out BarterOffer offer)
+        {
+            if (index >= 0 && index < BarterTable.Length) { offer = BarterTable[index]; return true; }
+            offer = null;
+            return false;
+        }
+
+        public static bool TryApplyBarter(int index, IReadOnlyDictionary<string, int> counts,
+            out ItemPlan plan, out string error)
+        {
+            plan = null;
+            error = "";
+            BarterOffer offer;
+            if (!TryGetBarter(index, out offer)) { error = "unknown_barter"; return false; }
+            if (GetCount(counts, offer.InputAKey) < offer.InputACount ||
+                (!string.IsNullOrEmpty(offer.InputBKey) && GetCount(counts, offer.InputBKey) < offer.InputBCount))
+            {
+                error = "not_enough_items";
+                return false;
+            }
+            List<ItemDelta> deltas = new List<ItemDelta>();
+            AddDelta(deltas, offer.InputAKey, -offer.InputACount);
+            if (!string.IsNullOrEmpty(offer.InputBKey))
+                AddDelta(deltas, offer.InputBKey, -offer.InputBCount);
+            AddDelta(deltas, offer.OutputKey, offer.OutputCount);
+            plan = new ItemPlan(deltas.ToArray(), 0, 0);
+            return true;
+        }
 
         public static IReadOnlyList<QuestDefinition> QuestTemplates
         {
@@ -817,7 +921,7 @@ namespace WbMcBridge.Rpg
                 return false;
             }
 
-            if (template.Kind != QuestKind.TownWalk && !targetReady)
+            if (template.Kind != QuestKind.TownWalk && template.Kind != QuestKind.Gather && !targetReady)
             {
                 error = "target_unavailable";
                 return false;
@@ -914,9 +1018,11 @@ namespace WbMcBridge.Rpg
         /// 草药补给进度完全由“当前背包草药数量”重算，不累计历史拾取；数量掉回 3 以下会从可交付退回 Active。
         /// 仅对仍开放的该任务生效；已领取/失效/已放弃的任务不因库存变化复活。
         /// </summary>
-        public static bool RefreshSupplyProgress(RpgQuestProgress quest, int herbCount)
+        public static bool RefreshSupplyProgress(RpgQuestProgress quest, int itemCount)
         {
-            if (quest == null || !string.Equals(quest.Key, QuestHerbSupply, StringComparison.Ordinal))
+            QuestDefinition template;
+            if (quest == null || !TryGetQuestTemplate(quest.Key, out template) ||
+                template.Kind != QuestKind.Gather)
             {
                 return false;
             }
@@ -926,7 +1032,7 @@ namespace WbMcBridge.Rpg
                 return false;
             }
 
-            int progress = herbCount <= 0 ? 0 : (herbCount >= quest.Required ? quest.Required : herbCount);
+            int progress = itemCount <= 0 ? 0 : (itemCount >= quest.Required ? quest.Required : itemCount);
             int state = progress >= quest.Required ? StateReadyToReport : StateActive;
             bool changed = quest.Progress != progress || quest.State != state;
             quest.Progress = progress;
@@ -976,7 +1082,8 @@ namespace WbMcBridge.Rpg
                 return false;
             }
 
-            if (string.Equals(quest.Key, QuestHerbSupply, StringComparison.Ordinal))
+            QuestDefinition template;
+            if (TryGetQuestTemplate(quest.Key, out template) && template.Kind == QuestKind.Gather)
             {
                 return IsOpenState(quest.State) && herbCount >= quest.Required;
             }
@@ -1036,7 +1143,8 @@ namespace WbMcBridge.Rpg
                 return false;
             }
 
-            bool supply = string.Equals(quest.Key, QuestHerbSupply, StringComparison.Ordinal);
+            QuestDefinition template;
+            bool supply = TryGetQuestTemplate(quest.Key, out template) && template.Kind == QuestKind.Gather;
             bool patrol = string.Equals(quest.Key, QuestBanditPatrol, StringComparison.Ordinal);
             bool tower = string.Equals(quest.Key, QuestTowerErrand, StringComparison.Ordinal);
             bool walk = string.Equals(quest.Key, QuestTownWalk, StringComparison.Ordinal);

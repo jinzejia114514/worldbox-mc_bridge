@@ -84,12 +84,15 @@ namespace WbMcBridge.Rpg
 
         private sealed class TownRequest
         {
-            internal int Kind;                 // 0 NPC, 1 block, 2 command
+            internal int Kind;                 // 0 NPC, 1 block, 2 command, 3 砍采/挖矿, 4 开关门
             internal RpgLease Lease;
             internal long ActorId;
             internal int BlockX;
             internal int BlockY;
             internal int BlockZ;
+            internal int WorldAction;
+            internal int BlockId;
+            internal int BarterIndex;
             internal string CommandText;
             internal readonly ManualResetEvent Done = new ManualResetEvent(false);
             internal bool Processed;
@@ -165,9 +168,10 @@ namespace WbMcBridge.Rpg
                     valid = false;
                     return;
                 }
-                if (string.Equals(q.Key, RpgTownRules.QuestHerbSupply, StringComparison.Ordinal) &&
-                    !string.IsNullOrEmpty(q.TurnInItemKey) &&
-                    !string.Equals(q.TurnInItemKey, RpgTownRules.ItemHerb, StringComparison.Ordinal))
+                RpgTownRules.QuestDefinition questTemplate;
+                if (RpgTownRules.TryGetQuestTemplate(q.Key, out questTemplate) &&
+                    questTemplate.Kind == RpgTownRules.QuestKind.Gather &&
+                    !string.Equals(q.TurnInItemKey, questTemplate.TurnInItemKey, StringComparison.Ordinal))
                 {
                     valid = false;
                     return;
@@ -190,6 +194,35 @@ namespace WbMcBridge.Rpg
         {
             TownRequest request = new TownRequest { Kind = 1, Lease = lease, BlockX = bx, BlockY = by, BlockZ = bz };
             return WaitTownRequest(request, timeoutMs);
+        }
+
+        internal static List<RpgTownMessage> RequestWorldAction(RpgLease lease, int action, int bx, int by, int bz,
+            int blockId, int timeoutMs)
+        {
+            TownRequest request = new TownRequest
+            {
+                Kind = 3, Lease = lease, WorldAction = action,
+                BlockX = bx, BlockY = by, BlockZ = bz, BlockId = blockId
+            };
+            return WaitTownRequest(request, timeoutMs);
+        }
+
+        internal static List<RpgTownMessage> RequestBarter(RpgLease lease, int offerIndex, long actorId, int timeoutMs)
+        {
+            return WaitTownRequest(new TownRequest
+            {
+                Kind = 4, Lease = lease, BarterIndex = offerIndex, ActorId = actorId
+            }, timeoutMs);
+        }
+
+        internal static void RequestNpcPause(RpgLease lease, long actorId)
+        {
+            if (lease == null || actorId <= 0L) return;
+            lock (Gate)
+            {
+                if (!IsCurrentLeaseLocked(lease)) return;
+                TownRequests.Add(new TownRequest { Kind = 5, Lease = lease, ActorId = actorId });
+            }
         }
 
         internal static List<RpgTownMessage> RequestTownCommand(RpgLease lease, string command, int timeoutMs)
@@ -523,6 +556,16 @@ namespace WbMcBridge.Rpg
                 List<RpgTownMessage> response = null;
                 bool deferred = false;
                 RpgLease lease = request.Lease;
+                if (request.Kind == 5)
+                {
+                    if (IsCurrentLeaseLocked(lease) && lease.Started && lease.LifeState == RpgLifeState.Alive &&
+                        MapBox.instance != null && MapBox.instance.units != null)
+                    {
+                        Actor keep = MapBox.instance.units.get(request.ActorId);
+                        if (keep != null && keep.isAlive()) keep.makeWait(30f);
+                    }
+                    continue;
+                }
                 if (!IsCurrentLeaseLocked(lease) || !lease.Started || lease.LifeState != RpgLifeState.Alive)
                 {
                     response = TownFail("当前会话不能进行城镇交互");
@@ -543,6 +586,10 @@ namespace WbMcBridge.Rpg
                             request.BlockZ, request);
                     else if (request.Kind == 2)
                         response = HandleTownCommandLocked(lease, request.CommandText, request, out deferred);
+                    else if (request.Kind == 3)
+                        response = HandleWorldHarvestLocked(lease, request, out deferred);
+                    else if (request.Kind == 4)
+                        response = HandleBarterLocked(lease, request, out deferred);
                     else response = TownFail("未知城镇请求");
                     if (request.DeferredBySave) deferred = true;
                 }
@@ -1021,7 +1068,6 @@ namespace WbMcBridge.Rpg
         private static bool RefreshQuestProgressLocked(RpgLease lease)
         {
             if (lease == null || lease.Quests == null) return false;
-            int herbCount = lease.Inventory != null ? lease.Inventory.Count(RpgTownRules.ItemHerb) : 0;
             bool dirty = false;
             // 每条委托只跟自己的 q.CityId。玩家跨城、当前城临时读不到都不会影响别的城里的委托；
             // 只有该城明确 city_not_found / city_dead 时才确认失效。
@@ -1044,9 +1090,13 @@ namespace WbMcBridge.Rpg
                     if (confirmedLost && RpgTownRules.ExpireQuest(q, "city_lost", out _)) dirty = true;
                     continue;
                 }
-                if (q.Key == RpgTownRules.QuestHerbSupply)
+                RpgTownRules.QuestDefinition questTemplate;
+                if (RpgTownRules.TryGetQuestTemplate(q.Key, out questTemplate) &&
+                    questTemplate.Kind == RpgTownRules.QuestKind.Gather)
                 {
-                    if (RpgTownRules.RefreshSupplyProgress(q, herbCount)) dirty = true;
+                    int count = lease.Inventory != null
+                        ? lease.Inventory.Count(q.TurnInItemKey ?? questTemplate.TurnInItemKey) : 0;
+                    if (RpgTownRules.RefreshSupplyProgress(q, count)) dirty = true;
                 }
                 else if (q.Key == RpgTownRules.QuestTowerErrand && q.State == RpgTownRules.StateActive)
                 {
@@ -1097,13 +1147,10 @@ namespace WbMcBridge.Rpg
                 }
                 return true;
             }
-            if (templateId == RpgTownRules.QuestHerbSupply)
+            RpgTownRules.QuestDefinition template;
+            if (RpgTownRules.TryGetQuestTemplate(templateId, out template) &&
+                template.Kind == RpgTownRules.QuestKind.Gather)
             {
-                if (!HasValidNodeForLocked(RpgTownRules.ItemHerb))
-                {
-                    error = "尚未配置可用的草药采集点";
-                    return false;
-                }
                 return true;
             }
             if (templateId == RpgTownRules.QuestTowerErrand)
@@ -1207,6 +1254,15 @@ namespace WbMcBridge.Rpg
             return string.Equals(q.CityId, city.data.id.ToString(), StringComparison.Ordinal);
         }
 
+        private static int QuestTurnInCountLocked(RpgLease lease, RpgQuestProgress q)
+        {
+            if (lease == null || lease.Inventory == null || q == null) return 0;
+            RpgTownRules.QuestDefinition template;
+            if (!RpgTownRules.TryGetQuestTemplate(q.Key, out template) ||
+                template.Kind != RpgTownRules.QuestKind.Gather) return 0;
+            return lease.Inventory.Count(q.TurnInItemKey ?? template.TurnInItemKey);
+        }
+
         private static List<RpgTownMessage> OpenGiverMenuLocked(RpgLease lease, City city, Actor giver)
         {
             List<RpgTownMessage> messages = new List<RpgTownMessage>();
@@ -1218,7 +1274,6 @@ namespace WbMcBridge.Rpg
             bool atLimit = RpgTownRules.CountOpenQuests(lease.Quests) >= RpgTownRules.MaxOpenQuests;
             if (atLimit)
                 messages.Add(new RpgTownMessage("同时最多三条未领取委托；请先交付或放弃。", null, "yellow"));
-            int herbCount = lease.Inventory != null ? lease.Inventory.Count(RpgTownRules.ItemHerb) : 0;
             int shown = 0;
             for (int i = 0; i < RpgTownRules.QuestTemplates.Count; i++)
             {
@@ -1242,7 +1297,7 @@ namespace WbMcBridge.Rpg
                         shown++;
                         continue;
                     }
-                    if (RpgTownRules.IsDeliverable(existing, herbCount))
+                    if (RpgTownRules.IsDeliverable(existing, QuestTurnInCountLocked(lease, existing)))
                     {
                         string cmd = AddTokenLocked(lease, RpgTownTokenKind.DeliverQuest, template.TemplateId,
                             existing.InstanceId, role, city, giver);
@@ -1263,7 +1318,10 @@ namespace WbMcBridge.Rpg
                 string acceptCmd = AddTokenLocked(lease, RpgTownTokenKind.AcceptQuest, template.TemplateId, null,
                     role, city, giver);
                 string objective = template.TemplateId == RpgTownRules.QuestTownWalk
-                    ? " · 走满 " + template.RequiredCount + " 格再回来" : "";
+                    ? " · 走满 " + template.RequiredCount + " 格再回来"
+                    : (template.Kind == RpgTownRules.QuestKind.Gather
+                        ? " · 收集 " + template.TurnInItemKey + " ×" + template.RequiredCount
+                        : "");
                 messages.Add(Action("【接取】" + template.DisplayName + objective + "（" +
                     template.RewardMoney + " 金 / " + template.RewardXp + " XP）", acceptCmd, "aqua", "点击接取，回本城找任意居民交付"));
                 shown++;
@@ -1284,10 +1342,10 @@ namespace WbMcBridge.Rpg
             messages.Add(Title("【" + cityName + "】居民交谈"));
             string questCmd = AddTokenLocked(lease, RpgTownTokenKind.OpenQuestMenu, "", null, "talk", city, citizen);
             messages.Add(Action("【委托】接取与查看", questCmd, "aqua", "查看可接委托、当前进度与交付"));
-            string shopCmd = AddTokenLocked(lease, RpgTownTokenKind.OpenShopMenu, "", null, "talk", city, citizen);
-            messages.Add(Action("【买卖】购买与出售", shopCmd, "yellow", "和同一名居民买卖物品"));
+            messages.Add(Action("【买卖】打开原版交易框（以物易物）", "/wbrpg trade", "yellow",
+                "小麦换面包；木头和石头/矿石换木、石、铁质工具"));
+            messages.Add(Action("【委托】重新打开委托菜单", "/wbrpg quests", "aqua", "接取、查看和交付委托"));
 
-            int herbCount = lease.Inventory != null ? lease.Inventory.Count(RpgTownRules.ItemHerb) : 0;
             bool hasOpenHere = false;
             int deliverable = 0;
             for (int i = 0; i < lease.Quests.Count; i++)
@@ -1295,7 +1353,7 @@ namespace WbMcBridge.Rpg
                 RpgQuestProgress q = lease.Quests[i];
                 if (q == null || !RpgTownRules.IsOpenState(q.State) || !QuestBelongsToCity(q, city)) continue;
                 hasOpenHere = true;
-                if (!RpgTownRules.IsDeliverable(q, herbCount)) continue;
+                if (!RpgTownRules.IsDeliverable(q, QuestTurnInCountLocked(lease, q))) continue;
                 string cmd = AddTokenLocked(lease, RpgTownTokenKind.DeliverQuest, q.Key,
                     q.InstanceId, "giver", city, citizen);
                 messages.Add(Action("【交付】" + QuestName(q.Key) + "（" + q.Progress + "/" + q.Required + "）",
@@ -1380,7 +1438,8 @@ namespace WbMcBridge.Rpg
                 !RpgTownWorld.TryGetCity(targetCity.data.id, out city, out error) ||
                 !ReferenceEquals(targetCity, city) || !IsInteractableResidentLocked(target, city))
                 return TownFail("对方不是可交谈的成年城镇文明居民。");
-            // 饭菜/药物不再拦截交谈；原版 use_entity 的交互包对仍由服务端按键位/时间去重。
+            // 玩家交谈/交易期间让该居民原地等待 30 秒，避免窗口还开着人已经走掉。
+            target.makeWait(30f);
             ClearTokensLocked(lease);
             return OpenDialogueRootLocked(lease, city, target);
         }
@@ -1739,10 +1798,24 @@ namespace WbMcBridge.Rpg
             // 一个模板只保留最新实例。只替换候选副本里的终态，旧按钮仍绑定旧实例。
             candidate.Quests.RemoveAll(q => q.Key == templateId && RpgTownRules.IsTerminalState(q.State));
             candidate.Quests.Add(accepted);
-            string goal = templateId == RpgTownRules.QuestTownWalk
-                ? "累计走满 " + accepted.Required + " 格，可原路折返。" : "";
-            List<RpgTownMessage> success = Single(Good("已接取「" + QuestName(accepted.Key) + "」。" + goal +
-                "找「" + city.data.name + "」任意成年居民或到营地交付。"));
+            RpgTownRules.QuestDefinition acceptedTemplate;
+            RpgTownRules.TryGetQuestTemplate(accepted.Key, out acceptedTemplate);
+            string goal;
+            if (acceptedTemplate.Kind == RpgTownRules.QuestKind.Gather)
+            {
+                RpgTownRules.ItemDefinition item;
+                RpgTownRules.TryGetItem(acceptedTemplate.TurnInItemKey, out item);
+                string itemName = item != null ? item.DisplayName : acceptedTemplate.TurnInItemKey;
+                goal = "左键砍树、采小麦或挖石头/矿石，收集 " + itemName + " ×" + accepted.Required +
+                    " 会自动进背包；凑齐后回「" + city.data.name + "」右键任意居民交付。";
+            }
+            else if (acceptedTemplate.Kind == RpgTownRules.QuestKind.TownWalk)
+                goal = "累计走满 " + accepted.Required + " 格，再回「" + city.data.name + "」右键任意居民交付。";
+            else if (acceptedTemplate.Kind == RpgTownRules.QuestKind.TowerErrand)
+                goal = "前往本城哨塔（可按 /wbrpg compass tower 切换指南针），到达后回城交付。";
+            else
+                goal = "在「" + city.data.name + "」附近击杀盗匪，再回城找任意居民交付。";
+            List<RpgTownMessage> success = Single(Good("已接取「" + QuestName(accepted.Key) + "」。" + goal));
             if (!TryDeferTownSaveLocked(lease, request, candidate, lease.Inventory, success, out error))
                 return TownFail("保存准备失败：" + error);
             deferred = true;
@@ -1758,7 +1831,6 @@ namespace WbMcBridge.Rpg
                 return TownFail("这名居民已经不适合接收交付。");
             RpgQuestProgress quest = null;
             int questIndex = -1;
-            int herbCount = lease.Inventory != null ? lease.Inventory.Count(RpgTownRules.ItemHerb) : 0;
             for (int i = 0; i < lease.Quests.Count; i++)
             {
                 RpgQuestProgress q = lease.Quests[i];
@@ -1773,8 +1845,9 @@ namespace WbMcBridge.Rpg
             string cityKey = city != null && city.data != null ? city.data.id.ToString() : "0";
             if (!string.Equals(quest.CityId, cityKey, StringComparison.Ordinal))
                 return TownFail("任务不属于当前城镇。");
-            if (!RpgTownRules.IsDeliverable(quest, herbCount))
-                return TownFail("还不能交付：物品或进度尚未满足。");
+            int turnInCount = QuestTurnInCountLocked(lease, quest);
+            if (!RpgTownRules.IsDeliverable(quest, turnInCount))
+                return TownFail("还不能交付：所需物品或任务进度尚未满足。");
 
             RpgProfile candidateProfile;
             try { candidateProfile = RpgProfileStore.Clone(lease.Profile); }
@@ -1796,7 +1869,7 @@ namespace WbMcBridge.Rpg
             RpgQuestProgress candidate = candidateProfile.Quests[candidateIndex];
             RpgTownRules.ItemPlan plan;
             string error = null;
-            if (!RpgTownRules.TryClaim(candidate, herbCount, out plan, out error) || plan == null)
+            if (!RpgTownRules.TryClaim(candidate, turnInCount, out plan, out error) || plan == null)
                 return TownFail("还不能交付：" + error);
 
             RpgInventory trial;
@@ -1906,12 +1979,16 @@ namespace WbMcBridge.Rpg
                 candidate.SelectedHotbar = lease.SelectedHotbar;
                 if (candidate.Quests != null)
                 {
-                    int herbCount = trial.Count(RpgTownRules.ItemHerb);
                     for (int i = 0; i < candidate.Quests.Count; i++)
                     {
                         RpgQuestProgress q = candidate.Quests[i];
-                        if (q != null && q.Key == RpgTownRules.QuestHerbSupply)
-                            RpgTownRules.RefreshSupplyProgress(q, herbCount);
+                        RpgTownRules.QuestDefinition template;
+                        if (q != null && RpgTownRules.TryGetQuestTemplate(q.Key, out template) &&
+                            template.Kind == RpgTownRules.QuestKind.Gather)
+                        {
+                            RpgTownRules.RefreshSupplyProgress(q,
+                                trial.Count(q.TurnInItemKey ?? template.TurnInItemKey));
+                        }
                     }
                 }
                 return true;

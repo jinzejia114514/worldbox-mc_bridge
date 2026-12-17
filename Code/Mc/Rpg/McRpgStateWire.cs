@@ -145,7 +145,7 @@ namespace WbMcBridge.Rpg
                 0,
                 OverworldDimension,
                 hashedSeed,
-                GameModeAdventure,
+                GameModeSurvival,
                 GameModeNone,
                 false,
                 false,

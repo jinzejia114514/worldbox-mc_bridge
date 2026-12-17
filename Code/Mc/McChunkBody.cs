@@ -1345,6 +1345,36 @@ public static class McChunkBody
         return b.ToArray();
     }
 
+    private static readonly Dictionary<long, int> DoorOverrides = new Dictionary<long, int>();
+    private static long DoorKey(int x, int y, int z)
+    {
+        return ((long)(x & 0x3FFFFFF) << 38) | ((long)(z & 0x3FFFFFF) << 12) | (uint)(y & 0xFFF);
+    }
+
+    internal static void SetDoorState(int x, int y, int z, int state)
+    {
+        lock (DoorOverrides) DoorOverrides[DoorKey(x, y, z)] = state;
+    }
+
+    private static void ApplyDoorOverrides(Section[] sections, int cx, int cz)
+    {
+        if (DoorOverrides.Count == 0) return;
+        int minX = cx * 16, maxX = minX + 15, minZ = cz * 16, maxZ = minZ + 15;
+        lock (DoorOverrides)
+        {
+            foreach (KeyValuePair<long, int> pair in DoorOverrides)
+            {
+                long key = pair.Key;
+                int x = (int)((key >> 38) & 0x3FFFFFF);
+                int z = (int)((key >> 12) & 0x3FFFFFF);
+                if ((x & 0x2000000) != 0) x |= ~0x3FFFFFF;
+                if ((z & 0x2000000) != 0) z |= ~0x3FFFFFF;
+                if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
+                SetWorld(sections, cx, cz, x, (int)(key & 0xFFF), z, pair.Value);
+            }
+        }
+    }
+
     internal sealed class Section
     {
         public ushort[] Blocks = new ushort[4096];
@@ -1514,6 +1544,7 @@ public static class McChunkBody
 
         // 地形铺完之后，一次性砌出本区块范围内的地物（树/火山…）
         PropRegistry.StampChunk(sections, cx, cz, mapW, mapH, props, tileBiomeIdx, biomeNames, yGrid, scale);
+        ApplyDoorOverrides(sections, cx, cz);
 
         return sections;
     }
