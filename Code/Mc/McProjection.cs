@@ -15,7 +15,6 @@ internal sealed class McProjection
     internal readonly int Scale;
     internal readonly string CacheKey;
     private readonly int[] _levels;
-    private readonly int[] _minY = new int[MaxLand + 1], _maxY = new int[MaxLand + 1];
     internal int DeepBed { get { return _levels[0]; } }
     internal int[] CopyLevels() { return (int[])_levels.Clone(); }
     internal readonly float[] Anchors, Slopes;
@@ -46,34 +45,6 @@ internal sealed class McProjection
             levels[5], levels[6], levels[7], levels[8], Math.Min(MaxLand, levels[8] + 13) };
         Slopes = McChunkBody.BuildTangents(Anchors);
         CacheKey = "s" + scale + "_y" + string.Join("_", levels);
-        // 平滑后和方块列插值后都钳回当前段。相同起点只共用一个高度，避免低档反超高档。
-        for (int i = 0; i < levels.Length; i++)
-        {
-            int lo = levels[i], hi = Upper(i);
-            if (i > 0 && lo == levels[i - 1]) hi = lo;
-            for (int y = lo; y <= hi; y++) { _minY[y] = lo; _maxY[y] = hi; }
-        }
-    }
-
-    private int Upper(int i)
-    {
-        if (i == 2) return WaterLine - 1;
-        if (i == 8) return (int)Anchors[10];
-        return Math.Max(_levels[i], _levels[i + 1] - 1);
-    }
-
-    internal float ClampTile(int band, float y)
-    {
-        int lo = _levels[band];
-        if (band > 0 && _levels[band - 1] == lo) return lo;
-        return Math.Max(lo, Math.Min(Upper(band), y));
-    }
-
-    internal int ClampColumn(float tileHeight, int y)
-    {
-        int i = (int)tileHeight;
-        if (i < MinBed || i > MaxLand || _minY[i] == 0) return y;
-        return Math.Max(_minY[i], Math.Min(_maxY[i], y));
     }
 }
 

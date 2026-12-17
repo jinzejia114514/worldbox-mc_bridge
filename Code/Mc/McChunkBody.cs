@@ -156,8 +156,7 @@ public static class McChunkBody
     ///
     /// <paramref name="reuse"/> 是调用方给的表（服务端每个会话一张，避免每秒重分配几 MB），可为 null。
     /// </summary>
-    public static float[] BuildYGrid(byte[] heights, byte[] bases, int mapW, int mapH, float[] reuse,
-        byte[] tiles = null, string[] kinds = null)
+    public static float[] BuildYGrid(byte[] heights, byte[] bases, int mapW, int mapH, float[] reuse)
     {
         int n = mapW * mapH;
         var grid = (reuse != null && reuse.Length >= n) ? reuse : new float[n];
@@ -171,9 +170,6 @@ public static class McChunkBody
         }
 
         bool hasBases = bases != null && bases.Length >= n;
-        bool hasMaterials = tiles != null && tiles.Length >= n && kinds != null;
-        if (_bands == null || _bands.Length < n) _bands = new byte[n];
-        McProjection projection = McProjection.Current;
         for (int i = 0; i < n; i++)
         {
             int raw = heights[i];
@@ -185,18 +181,7 @@ public static class McChunkBody
                     raw = BandRelativeHeight(raw, b);
                 }
             }
-            // 719 的道路、耕地等可能没有单独的 height_min。原始噪声属于海底时，
-            // 用当前材质判定海陆，避免在手工填海之后仍然得到海底地表。干坑保留原段位。
-            int band = 0;
-            while (band < 8 && raw >= BandEdge[band + 1]) band++;
-            if (hasMaterials && tiles[i] < kinds.Length)
-            {
-                string kind = kinds[tiles[i]];
-                if (IsWaterKind(kind)) band = Math.Min(2, band);
-                else if (band < 3 && kind != "pit" && kind != "lava" && !string.IsNullOrEmpty(kind)) band = 3;
-            }
-            _bands[i] = (byte)band;
-            grid[i] = projection.ClampTile(band, HeightToY(raw));
+            grid[i] = HeightToY(raw);
         }
 
         // 平滑与坡度限制在复用的缓冲区里做，避免每次重算都分配几 MB
@@ -222,12 +207,13 @@ public static class McChunkBody
             cur = dst;
             dst = t;
         }
-        // 平滑只改变段内形状，不能把岛抹进水下，或把海沟抬成陆地。
-        for (int i = 0; i < n; i++) grid[i] = projection.ClampTile(_bands[i], cur[i]);
+        if (!ReferenceEquals(cur, grid))
+        {
+            Array.Copy(cur, grid, n);
+        }
         return grid;
     }
 
-    [ThreadStatic] private static byte[] _bands;
     [ThreadStatic] private static float[] _bufTmp;
     [ThreadStatic] private static float[] _bufAlt;
 
@@ -551,8 +537,7 @@ public static class McChunkBody
         scale = Math.Max(1, scale);
         if (wx < 0 || wz < 0 || wx >= mapW * scale || wz >= mapH * scale) return McProjection.Current.DeepBed;
         if (yGrid == null) return McProjection.WaterLine + 1;
-        int y = QuantizeY(SurfaceFSample(yGrid, mapW, mapH, wx, wz, scale), wx, wz);
-        return McProjection.Current.ClampColumn(yGrid[(wz / scale) * mapW + wx / scale], y);
+        return QuantizeY(SurfaceFSample(yGrid, mapW, mapH, wx, wz, scale), wx, wz);
     }
 
     /// <summary>

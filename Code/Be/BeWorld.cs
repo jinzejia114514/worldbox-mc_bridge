@@ -43,7 +43,7 @@ namespace WbMcBridge.Be
                 _kinds = frame.kinds == null ? Array.Empty<string>() : frame.kinds.ToArray();
                 _biomeNames = frame.biomes == null ? Array.Empty<string>() : frame.biomes.ToArray();
                 Bounds = new McWorldBounds(Width, Depth, Scale);
-                _heights = McChunkBody.BuildYGrid(heights, bases, Width, Depth, null, _tiles, _kinds);
+                _heights = McChunkBody.BuildYGrid(heights, bases, Width, Depth, null);
                 _waterTop = McChunkBody.BuildWaterTop(_tiles, _kinds, _heights, Width, Depth, null, Scale);
             }
 

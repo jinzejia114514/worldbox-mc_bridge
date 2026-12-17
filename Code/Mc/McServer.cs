@@ -1363,7 +1363,7 @@ public sealed class McServer
         sess.Bases = frame.basesBytes;
         sess.Props = frame.propsBytes;
         sess.Kinds = frame.kinds.ToArray();
-        sess.YGrid = McChunkBody.BuildYGrid(sess.Heights, sess.Bases, sess.MapW, sess.MapH, sess.YGrid, sess.Tiles, sess.Kinds);
+        sess.YGrid = McChunkBody.BuildYGrid(sess.Heights, sess.Bases, sess.MapW, sess.MapH, sess.YGrid);
         sess.WaterTop = McChunkBody.BuildWaterTop(
             sess.Tiles, sess.Kinds, sess.YGrid, sess.MapW, sess.MapH, sess.WaterTop, BlocksPerTile);
         sess.Biomes = frame.biomesBytes;
@@ -1384,7 +1384,7 @@ public sealed class McServer
         {
             sess.Kinds = frame.kinds.ToArray();
         }
-        sess.YGrid = McChunkBody.BuildYGrid(sess.Heights, sess.Bases, sess.MapW, sess.MapH, sess.YGrid, sess.Tiles, sess.Kinds);
+        sess.YGrid = McChunkBody.BuildYGrid(sess.Heights, sess.Bases, sess.MapW, sess.MapH, sess.YGrid);
         sess.WaterTop = McChunkBody.BuildWaterTop(
             sess.Tiles, sess.Kinds, sess.YGrid, sess.MapW, sess.MapH, sess.WaterTop, BlocksPerTile);
         if (frame.biomes != null && frame.biomes.Count > 0)
