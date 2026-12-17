@@ -90,10 +90,38 @@ public static class EntityMap
 
     private const int NoVillager = -1;
 
+    // ------------------------------------------------------------------
+    // 村民职业（1.21.1 / 协议 767，VILLAGER_PROFESSION 注册顺序）
+    // 与 ../_projects/ferrumc/assets/data/registries.json 的 protocol_id 一致。
+    // 职业只影响外观，不参与 WorldBox RPG 的委托/交易资格判断。
+    // ------------------------------------------------------------------
+
     /// <summary>村民职业：无业（绿袍）</summary>
-    private const int ProfessionNone = 0;
+    public const int ProfessionNone = 0;
+    public const int ProfessionArmorer = 1;
+    public const int ProfessionButcher = 2;
+    public const int ProfessionCartographer = 3;
+    public const int ProfessionCleric = 4;
+    public const int ProfessionFarmer = 5;
+    public const int ProfessionFisherman = 6;
+    public const int ProfessionFletcher = 7;
+    public const int ProfessionLeatherworker = 8;
+    public const int ProfessionLibrarian = 9;
+    public const int ProfessionMason = 10;
+    public const int ProfessionShepherd = 12;
+    public const int ProfessionToolsmith = 13;
+    public const int ProfessionWeaponsmith = 14;
 
     private const int VillagerLevel = 1;
+
+    /// <summary>没有可用 WorldBox 职业时按单位 id 稳定挑选的可见职业（不含无业/傻子）。</summary>
+    private static readonly int[] StableProfessions =
+    {
+        ProfessionArmorer, ProfessionButcher, ProfessionCartographer, ProfessionCleric,
+        ProfessionFarmer, ProfessionFisherman, ProfessionFletcher, ProfessionLeatherworker,
+        ProfessionLibrarian, ProfessionMason, ProfessionShepherd, ProfessionToolsmith,
+        ProfessionWeaponsmith,
+    };
 
     // ------------------------------------------------------------------
 
@@ -226,6 +254,63 @@ public static class EntityMap
         }
 
         return Fallback();
+    }
+
+    /// <summary>
+    /// 是否严格对应人类：<c>human</c> 或明确带文明前缀的 <c>civ_human</c>。
+    /// 不把其他种族或未知 <c>civ_*</c> 混入人类村民外观。
+    /// </summary>
+    public static bool IsHuman(string assetId)
+    {
+        if (string.IsNullOrEmpty(assetId))
+        {
+            return false;
+        }
+        string id = assetId.Trim().ToLowerInvariant();
+        if (id.StartsWith("civ_", StringComparison.Ordinal))
+        {
+            id = id.Substring(4);
+        }
+        return id == "human";
+    }
+
+    /// <summary>
+    /// WorldBox 实际公民职业（<c>Actor.citizen_job.id</c>）→ MC 1.21.1 村民职业。
+    /// 未登记或空职业用单位 id 的稳定混合结果，同一单位重连/跨帧都保持同一外观。
+    /// </summary>
+    public static int VillagerProfessionFor(long unitId, string jobId)
+    {
+        string job = string.IsNullOrEmpty(jobId) ? "" : jobId.Trim().ToLowerInvariant();
+        switch (job)
+        {
+            case "builder": return ProfessionMason;
+            case "gatherer_bushes": return ProfessionShepherd;
+            case "gatherer_herbs": return ProfessionCleric;
+            case "gatherer_honey":
+            case "farmer": return ProfessionFarmer;
+            case "hunter": return ProfessionButcher;
+            case "woodcutter": return ProfessionToolsmith;
+            case "miner": return ProfessionArmorer;
+            case "miner_deposit":
+            case "attacker": return ProfessionWeaponsmith;
+            case "road_builder": return ProfessionCartographer;
+            case "cleaner": return ProfessionFisherman;
+            case "manure_cleaner": return ProfessionLeatherworker;
+            default: return StableProfession(unitId);
+        }
+    }
+
+    private static int StableProfession(long unitId)
+    {
+        // SplitMix64 只用于把稳定单位 id 均匀散到可见职业；不涉及随机数状态。
+        unchecked
+        {
+            ulong z = (ulong)unitId + 0x9E3779B97F4A7C15UL;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+            z ^= z >> 31;
+            return StableProfessions[(int)(z % (ulong)StableProfessions.Length)];
+        }
     }
 
     /// <summary>认不出来的：按平原村民处理（WorldBox 里绝大多数单位是人形）</summary>

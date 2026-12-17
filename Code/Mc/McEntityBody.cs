@@ -225,16 +225,25 @@ public static class McEntityBody
         return b.ToArray();
     }
 
-    /// <summary>set_entity_data：幼年标记（AgeableMob.DATA_BABY_ID）</summary>
-    public static byte[] SetBaby(int entityId)
+    /// <summary>
+    /// set_entity_data：幼年标记（AgeableMob.DATA_BABY_ID，元数据索引 16 / BOOLEAN 序列化器 8）。
+    /// 可双向更新：人类婴儿长大后用 false 发包即可让客户端切回成年模型，无需重生成实体。
+    /// </summary>
+    public static byte[] SetBaby(int entityId, bool baby)
     {
         var b = new MemoryStream(8);
         McWire.WriteVarInt(b, entityId);
         b.WriteByte(MetaBaby);
         McWire.WriteVarInt(b, SerializerBoolean);
-        b.WriteByte(1);
+        b.WriteByte(baby ? (byte)1 : (byte)0);
         b.WriteByte(MetadataTerminator);
         return b.ToArray();
+    }
+
+    /// <summary>保留旧调用：只设置幼年标记为 true。</summary>
+    public static byte[] SetBaby(int entityId)
+    {
+        return SetBaby(entityId, true);
     }
 
     /// <summary>朝向角（度）→ 1/256 圈的那个字节，给外面比较"朝向变没变"用</summary>
