@@ -51,6 +51,7 @@ namespace WbMcBridge.Rpg
             internal long AttackerLifeId;
             internal int HpAfter;
             internal string TargetAssetId;
+            internal string TargetName;
             internal float TargetX;
             internal float TargetY;
         }
@@ -472,6 +473,7 @@ namespace WbMcBridge.Rpg
         private static void TickPlayLocked()
         {
             if (!_active) return;
+            FlushAttackRejectsLocked();
             foreach (RpgLease lease in Leases.Values)
             {
                 if (!lease.Started) continue;
@@ -501,6 +503,7 @@ namespace WbMcBridge.Rpg
                     }
                 }
 
+                SyncCombatPoseLocked(lease);
                 TickInventoryUseLocked(lease);
                 ApplyPendingAttacksLocked(lease);
 
@@ -527,9 +530,10 @@ namespace WbMcBridge.Rpg
         {
             if (lease.AttackTargets.Count == 0 || lease.Avatar == null) return;
             long now = WbClock.Ms;
-            if (now - lease.LastAttackMs < AttackCooldownMs)
+            if (lease.LastAttackMs > 0L && now - lease.LastAttackMs < AttackCooldownMs)
             {
                 lease.AttackTargets.Clear();
+                PublishCombatFeedbackLocked(lease, DescribeAttackReject("cooldown"));
                 return;
             }
             MapBox world = MapBox.instance;
@@ -544,23 +548,58 @@ namespace WbMcBridge.Rpg
                 long targetId = lease.AttackTargets[0];
                 lease.AttackTargets.RemoveAt(0);
                 Actor target = world.units.get(targetId);
-                if (target == null || !target.isAlive()) continue;
-                if (RpgAvatar.TryGetAlive(target, out _)) continue;      // 首版关闭 PvP
-                if (target.city != null) continue;                       // 保护城镇居民
+                if (target == null || !target.isAlive())
+                {
+                    PublishCombatFeedbackLocked(lease, DescribeAttackReject("target_gone"));
+                    continue;
+                }
+
+                ActorData targetData = WbAccess.Data(target);
+                if (targetData == null || targetData.health <= 0)
+                {
+                    PublishCombatFeedbackLocked(lease, DescribeAttackReject("target_gone"));
+                    continue;
+                }
+
+                // PvP 与自身保护都在本体引用层判定，不按名字/阵营猜测。
+                if (ReferenceEquals(target, lease.Avatar.Actor) || RpgAvatar.TryGetAlive(target, out _))
+                {
+                    PublishCombatFeedbackLocked(lease, DescribeAttackReject("protected_player"));
+                    continue;
+                }
+                if (!IsTargetInLeaseVisibilityLocked(lease, targetId))
+                {
+                    PublishCombatFeedbackLocked(lease, DescribeAttackReject("target_not_in_player_view"));
+                    continue;
+                }
 
                 Vector2 own, theirs;
-                if (!UnitPosition(lease.Avatar.Actor, out own) || !UnitPosition(target, out theirs)) continue;
+                if (!UnitPosition(lease.Avatar.Actor, out own) || !UnitPosition(target, out theirs))
+                    continue;
                 float dx = own.x - theirs.x;
                 float dy = own.y - theirs.y;
-                if (dx * dx + dy * dy > MeleeReachTiles * MeleeReachTiles) continue;
+                if (dx * dx + dy * dy > MeleeReachTiles * MeleeReachTiles)
+                {
+                    PublishCombatFeedbackLocked(lease, DescribeAttackReject("out_of_reach"));
+                    continue;
+                }
 
                 float hpBefore;
                 bool confirmedKilled;
                 float damage = HeldWeaponDamageLocked(lease);
                 if (!lease.Avatar.ApplyHit(lease.Avatar, target, damage, out hpBefore, out confirmedKilled))
+                {
+                    PublishCombatFeedbackLocked(lease, DescribeAttackReject("hit_rejected"));
                     continue;
+                }
 
                 lease.LastAttackMs = now;
+                string targetName = ActorDisplayName(target, targetData);
+                int hpAfter = Math.Max(0, target.getHealth());
+                int dealt = Math.Max(0, (int)Math.Round(hpBefore) - hpAfter);
+                PublishCombatFeedbackLocked(lease,
+                    "命中 " + targetName + " -" + dealt + " HP（" + hpAfter + "/" + target.getMaxHealth() + "）");
+
                 Vector2 killedAt;
                 UnitPosition(target, out killedAt);
                 KillCandidates[targetId] = new AttackCandidate
@@ -568,11 +607,12 @@ namespace WbMcBridge.Rpg
                     WorldEpoch = _epoch,
                     TargetId = targetId,
                     Target = target,
-                    Data = WbAccess.Data(target),
+                    Data = targetData,
                     Attacker = lease,
                     AttackerLifeId = lease.LifeId,
                     HpAfter = target.getHealth(),
                     TargetAssetId = target.asset != null ? target.asset.id : null,
+                    TargetName = targetName,
                     TargetX = killedAt.x,
                     TargetY = killedAt.y
                 };
@@ -580,6 +620,31 @@ namespace WbMcBridge.Rpg
                     + " damage=" + damage + " hp=" + hpBefore + "->" + target.getHealth());
                 break;
             }
+        }
+
+        private static bool IsTargetInLeaseVisibilityLocked(RpgLease lease, long targetId)
+        {
+            if (lease == null || targetId <= 0L) return false;
+            RpgPlayerView view = lease.VisibilityView;
+            if (view == null || !view.IsValid || view.WorldEpoch != _epoch) return false;
+            IReadOnlyList<WbActor> actors = view.Actors;
+            if (actors == null) return false;
+            for (int i = 0; i < actors.Count; i++)
+            {
+                WbActor actor = actors[i];
+                if (actor != null && actor.id == targetId && actor.alive && actor.hp > 0)
+                    return true;
+            }
+            return false;
+        }
+
+        private static string ActorDisplayName(Actor actor, ActorData data)
+        {
+            string name = data != null ? data.name : null;
+            if (string.IsNullOrEmpty(name) && actor != null && actor.asset != null)
+                name = actor.asset.id;
+            if (string.IsNullOrEmpty(name)) name = "单位";
+            return name.Length > 36 ? name.Substring(0, 36) : name;
         }
 
         private static void UpdateKillCandidatesLocked()
@@ -613,6 +678,8 @@ namespace WbMcBridge.Rpg
                             c.Attacker.KillCount++;
                             c.Attacker.LastKilledActorId = c.TargetId;
                             OnRpgKillCreditedLocked(c.Attacker, c.TargetAssetId, c.TargetX, c.TargetY);
+                            PublishCombatFeedbackLocked(c.Attacker,
+                                "击杀 " + (string.IsNullOrEmpty(c.TargetName) ? "目标" : c.TargetName));
                             Main.Log("[rpg] confirmed kill by player=" + c.Attacker.PlayerKey
                                 + " target=" + c.TargetId + " life=" + c.Attacker.LifeId);
                         }
@@ -708,6 +775,7 @@ namespace WbMcBridge.Rpg
             lease.HasPose = false;
             lease.VisibilityView = null;
             lease.AttackTargets.Clear();
+            ClearCombatStateLocked(lease);
             if (!lease.TownBusy) ReturnCursorOnLifecycleLocked(lease);
             lease.Profile.Dead = true;
             lease.Profile.HealthRatio = 0;
@@ -725,6 +793,7 @@ namespace WbMcBridge.Rpg
         private static void OnLeaseReleaseLocked(RpgLease lease)
         {
             if (lease == null) return;
+            ClearCombatStateLocked(lease);
             if (!lease.TownBusy) ReturnCursorOnLifecycleLocked(lease);
             if (lease.Started && lease.LifeState == RpgLifeState.Alive && lease.Avatar != null &&
                 Config.game_loaded && !SmoothLoader.isLoading() && MapBox.instance != null && MapBox.width > 0)
@@ -771,6 +840,7 @@ namespace WbMcBridge.Rpg
                 foreach (RpgLease lease in Leases.Values) OnLeaseReleaseLocked(lease);
             }
             KillCandidates.Clear();
+            ClearAllCombatStateLocked();
             RpgVisibility.ResetForWorldChange();
             ResetTownRuntimeLocked();
         }

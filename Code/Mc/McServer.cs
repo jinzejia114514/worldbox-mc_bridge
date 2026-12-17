@@ -41,7 +41,10 @@ public sealed class McServer
 
     /// <summary>两次攻击请求的最短间隔（毫秒），客户端刷攻击包也不会超过这个频率。</summary>
     public const long PlayerAttackIntervalMs = 200;
-    private const long RpgAttackIntervalMs = 650;
+    // RPG 的攻击冷却由主线程 RpgRuntime 统一裁定；连接线程这里只做收包去抖。
+    private const long RpgAttackPacketGateMs = 50;
+    private const long RpgCombatFeedbackMinGapMs = 250;
+    private const long RpgNpcInteractPairWindowMs = 150;
     private const float RpgMeleeReachBlocks = 3.5f;
     private const float RpgBlockReachBlocks = 4.75f;
 
@@ -360,6 +363,10 @@ public sealed class McServer
         public WbMcBridge.Rpg.RpgRuntime.PlayRequest PendingRespawn;
         public long LastRpgNpcInteractMs;
         public long LastRpgNpcInteractUnit;
+        public int LastRpgNpcInteractAction;
+        public long LastRpgAttackPacketMs;
+        public long LastRpgCombatFeedbackMs;
+        public bool RpgWelcomeHintSent;
         public string Name = "player";
         public long EntMs;             // 上一次生物同步的时间（WbClock.Ms 毫秒）
         public long LastAttackMs;      // 上一次接受攻击请求的时间（WbClock.Ms 毫秒）
@@ -592,6 +599,7 @@ public sealed class McServer
                 }
 
                 PollPendingRpgRespawn(sess);
+                PollRpgCombatFeedback(sess);
 
                 // 收包（不阻塞）
                 try
@@ -848,7 +856,15 @@ public sealed class McServer
                     sess.AwaitingTeleportId = 0;
                     sess.TeleportAccepted = true;
                     if (sess.Lease != null)
+                    {
                         WbMcBridge.Main.Log("[mc] " + sess.Who + ": teleport " + teleportId + " accepted");
+                        if (!sess.RpgWelcomeHintSent &&
+                            WbMcBridge.Rpg.RpgRuntime.IsLeaseAlive(sess.Lease))
+                        {
+                            sess.RpgWelcomeHintSent = true;
+                            SendRpgWelcomeHint(sess);
+                        }
+                    }
                 }
                 return true;
             }
@@ -883,9 +899,13 @@ public sealed class McServer
             case SbSetCarriedItem:
             {
                 if (sess.Lease == null) return true;
+                // 1.21.1 ServerboundSetCarriedItemPacket：slot 是大端 short，不是 VarInt。
+                if (body.Length - body.Position < 2) return true;
                 try
                 {
-                    int slot = McWire.ReadVarInt(body);
+                    int hi = body.ReadByte();
+                    int lo = body.ReadByte();
+                    int slot = (short)((hi << 8) | lo);
                     WbMcBridge.Rpg.RpgRuntime.SetSelectedHotbar(sess.Lease, slot);
                 }
                 catch { }
@@ -1032,33 +1052,42 @@ public sealed class McServer
                 return true;
             case SbPlayUseEntity:
             {
-                // 左键攻击：entityId(varint) + action(varint，0 交互 / 1 攻击 / 2 对着方块交互)
-                // 攻击动作后面没有附加字段，所以只要读前两个数就够，尾巴不管。
+                // ServerboundInteractPacket：entityId(varint) + action(varint：0 interact / 1 attack / 2 interact_at)。
+                // action=2 的载荷顺序是 xyz(3 float) → hand(varint)，最后才是 secondary(bool)；
+                // action=0 没有 xyz，直接 hand(varint) → secondary(bool)；action=1 之后只有 secondary(bool)。
                 if (body.Length - body.Position < 2)
                 {
                     return true;
                 }
-                int targetEntity = McWire.ReadVarInt(body);
-                int action = McWire.ReadVarInt(body);
+                int targetEntity;
+                int action;
+                try
+                {
+                    targetEntity = McWire.ReadVarInt(body);
+                    action = McWire.ReadVarInt(body);
+                }
+                catch
+                {
+                    return true;
+                }
                 if (sess.Lease != null)
                 {
-                    // RPG 只把目标会话实体映射成 WB 单位 ID；真正的触及/阵营/冷却和
-                    // 带攻击者的 getHit 在主线程 RpgRuntime 中再次校验并结算。
+                    // RPG 的玩法冷却、触及、PvP/自身保护与 getHit 结算全部在主线程 RpgRuntime。
+                    // 连接线程这里只做实体映射、前置几何/视野校验和收包去抖。
                     if (action == 1 && sess.TeleportAccepted && sess.AwaitingTeleportId == 0)
                     {
                         long nowAtk = WbMcBridge.WbClock.Ms;
-                        if (nowAtk - sess.LastAttackMs >= RpgAttackIntervalMs)
+                        if (nowAtk - sess.LastRpgAttackPacketMs >= RpgAttackPacketGateMs)
                         {
+                            sess.LastRpgAttackPacketMs = nowAtk;
                             long targetUnit = sess.Entities.UnitOf(targetEntity);
-                            string attackError = null;
-                            if (targetUnit > 0L && TryValidateRpgMelee(sess, targetUnit, out attackError))
+                            if (targetUnit > 0L)
                             {
-                                sess.LastAttackMs = nowAtk;
-                                WbMcBridge.Rpg.RpgRuntime.RequestAttack(sess.Lease, targetUnit);
-                            }
-                            else if (targetUnit > 0L)
-                            {
-                                WbMcBridge.Main.Log("[mc] " + sess.Who + ": RPG attack rejected: " + attackError);
+                                string attackError = null;
+                                if (TryValidateRpgMelee(sess, targetUnit, out attackError))
+                                    WbMcBridge.Rpg.RpgRuntime.RequestAttack(sess.Lease, targetUnit);
+                                else
+                                    WbMcBridge.Rpg.RpgRuntime.RequestAttackRejected(sess.Lease, attackError);
                             }
                         }
                     }
@@ -1067,27 +1096,36 @@ public sealed class McServer
                     {
                         try
                         {
-                            int hand = McWire.ReadVarInt(body);
                             if (action == 2)
                             {
                                 if (body.Length - body.Position < 12) return true;
-                                body.Position += 12;     // target hit-point xyz floats
+                                body.Position += 12;     // interact_at 的命中点 xyz（3 个 float）在 hand 之前
                             }
+                            int hand = McWire.ReadVarInt(body);
                             if (body.Length - body.Position < 1) return true;
                             bool secondary = body.ReadByte() != 0;
                             if (hand != 0 || secondary) return true;
                             long targetUnit = sess.Entities.UnitOf(targetEntity);
                             if (targetUnit <= 0L) return true;
                             long nowClick = WbMcBridge.WbClock.Ms;
-                            // interact_at(2)+interact(0) 是同一次主手右键的成对包；短窗口内合并，
-                            // 不吞掉之后真实的新点击。
-                            if (nowClick - sess.LastRpgNpcInteractMs < 120L &&
-                                sess.LastRpgNpcInteractUnit == targetUnit)
+                            // 新客户端一次右键常先发 interact_at(2)，interactAt 未消费时再补 interact(0)。
+                            // 只消费紧邻的同一个 interact_at→interact 配对，不吞后续独立交互。
+                            if (sess.LastRpgNpcInteractAction == 2 && action == 0 &&
+                                sess.LastRpgNpcInteractUnit == targetUnit &&
+                                nowClick - sess.LastRpgNpcInteractMs >= 0L &&
+                                nowClick - sess.LastRpgNpcInteractMs <= RpgNpcInteractPairWindowMs)
+                            {
+                                sess.LastRpgNpcInteractAction = 0;
+                                sess.LastRpgNpcInteractMs = 0L;
+                                sess.LastRpgNpcInteractUnit = 0L;
                                 return true;
-                            sess.LastRpgNpcInteractMs = nowClick;
+                            }
+                            sess.LastRpgNpcInteractAction = action;
                             sess.LastRpgNpcInteractUnit = targetUnit;
                             SendTownMessages(sess,
                                 WbMcBridge.Rpg.RpgRuntime.RequestTownNpcInteract(sess.Lease, targetUnit, 3000));
+                            // 主线程交互可能短暂等待；完成后重新记时间，确保紧随其后的配对 interact(0) 被合并。
+                            sess.LastRpgNpcInteractMs = WbMcBridge.WbClock.Ms;
                         }
                         catch { }
                     }
@@ -1471,9 +1509,9 @@ public sealed class McServer
     }
 
     /// <summary>
-    /// P1 近战前置核验：当前帧有目标、眼位到目标包围体（脚上 1.8 高）距离在 3.5 方块内，
-    /// 并用与发块相同的区块投影做小范围射线遮挡。主线程的 RpgRuntime 仍会再次核对
-    /// 化身存活、目标身份/城镇居民和冷却。
+    /// RPG 近战前置核验：只用该玩家自己的同步视野快照找目标，并以主线程写入的本体化身
+    /// 实际 WorldBox 位置（而非客户端 MC 坐标）判断 3.5 方块触及和区块投影视线。
+    /// 真正的 Player/PvP/自身保护、冷却和带攻击者的本体 getHit 仍由主线程 RpgRuntime 裁定。
     /// </summary>
     private static bool TryValidateRpgMelee(Session sess, long targetUnitId, out string error)
     {
@@ -1484,8 +1522,17 @@ public sealed class McServer
             error = "world_frame_not_current";
             return false;
         }
+
+        WbMcBridge.Rpg.RpgLeaseView leaseView;
+        if (!WbMcBridge.Rpg.RpgRuntime.TryGetLeaseView(sess.Lease, out leaseView) ||
+            !leaseView.Valid || leaseView.Dead || leaseView.Visibility == null ||
+            !leaseView.Visibility.IsValid || leaseView.Visibility.WorldEpoch != cur.worldEpoch)
+        {
+            error = "target_not_in_player_view";
+            return false;
+        }
         WbActor target = null;
-        List<WbActor> list = cur.actors;
+        IReadOnlyList<WbActor> list = leaseView.Visibility.Actors;
         if (list != null)
         {
             for (int i = 0; i < list.Count; i++)
@@ -1496,9 +1543,32 @@ public sealed class McServer
         }
         if (target == null || !target.alive || target.hp <= 0)
         {
-            error = "target_not_in_current_frame";
+            error = "target_not_in_player_view";
             return false;
         }
+
+        double avatarBx, avatarBz;
+        long poseLifeId;
+        if (!WbMcBridge.Rpg.RpgRuntime.TryGetRpgMeleeOrigin(sess.Lease, cur.worldEpoch,
+                out avatarBx, out avatarBz, out poseLifeId))
+        {
+            error = "avatar_pose_unavailable";
+            return false;
+        }
+        if (poseLifeId != leaseView.LifeId)
+        {
+            error = "avatar_pose_stale";
+            return false;
+        }
+
+        int agx = (int)Math.Floor(avatarBx);
+        int agz = (int)Math.Floor(avatarBz);
+        if (agx < 0 || agz < 0 || agx >= sess.MapW * BlocksPerTile || agz >= sess.MapH * BlocksPerTile)
+        {
+            error = "avatar_pose_stale";
+            return false;
+        }
+        int avatarGround = McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, agx, agz, BlocksPerTile);
 
         double tx = target.x * BlocksPerTile;
         double tz = (sess.MapH - target.y) * BlocksPerTile;
@@ -1507,9 +1577,9 @@ public sealed class McServer
         int ground = McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, gx, gz, BlocksPerTile);
         double minY = ground + 1.0;
         double maxY = minY + 1.8;
-        double eyeX = sess.PX;
-        double eyeY = sess.PY + 1.62;
-        double eyeZ = sess.PZ;
+        double eyeX = avatarBx;
+        double eyeY = avatarGround + 1.0 + 1.62;
+        double eyeZ = avatarBz;
         double dx = tx - eyeX;
         double dz = tz - eyeZ;
         double dy = eyeY < minY ? minY - eyeY : (eyeY > maxY ? eyeY - maxY : 0.0);
@@ -1744,6 +1814,12 @@ public sealed class McServer
             return;
         }
 
+        // 城镇系统按玩家会话单次存入；读取状态快照本身绝不消费提示。
+        WbMcBridge.Rpg.RpgTownMessage notice =
+            WbMcBridge.Rpg.RpgRuntime.TakeTownNotice(sess.Lease);
+        if (notice != null)
+            SendTownMessages(sess, new List<WbMcBridge.Rpg.RpgTownMessage> { notice });
+
         if (view.LifeId != sess.RpgLastSentLifeId)
         {
             sess.RpgDeathSent = false;
@@ -1890,6 +1966,40 @@ public sealed class McServer
     private static void SendRpgRespawnFeedback(Session sess, string error)
     {
         SendRpgSystemText(sess, WbMcBridge.Rpg.RpgRuntime.RespawnFailureFeedback(error));
+    }
+
+    /// <summary>首次传送回执后的可点击引导提示；只由该连接发送一次。</summary>
+    private static void SendRpgWelcomeHint(Session sess)
+    {
+        if (sess == null || sess.S == null) return;
+        var hint = new WbMcBridge.Rpg.RpgTownMessage(
+            "右键附近的成年居民接委托或买卖；点击这里或输入 /wbrpg 打开菜单。",
+            "/wbrpg", "yellow", false, false, "点击打开 WorldBox RPG 菜单");
+        SendTownMessages(sess, new List<WbMcBridge.Rpg.RpgTownMessage> { hint });
+    }
+
+    /// <summary>通过连接线程把主线程已保存的最近一条战斗反馈发成动作栏。</summary>
+    private static void PollRpgCombatFeedback(Session sess)
+    {
+        if (sess == null || sess.S == null || sess.Lease == null) return;
+        if (!sess.TeleportAccepted || sess.AwaitingTeleportId != 0) return;
+        long now = WbMcBridge.WbClock.Ms;
+        if (now - sess.LastRpgCombatFeedbackMs < RpgCombatFeedbackMinGapMs) return;
+        string message;
+        if (!WbMcBridge.Rpg.RpgRuntime.TryTakeRpgCombatFeedback(sess.Lease, out message)) return;
+        sess.LastRpgCombatFeedbackMs = now;
+        SendRpgActionBar(sess, message);
+    }
+
+    private static void SendRpgActionBar(Session sess, string message)
+    {
+        if (sess == null || sess.S == null || string.IsNullOrEmpty(message)) return;
+        McWire.Send(sess.S, McWire.Frame(PlaySystemChat, b =>
+        {
+            WbMcBridge.Rpg.McRpgTextWire.WriteRichComponent(b,
+                new[] { new WbMcBridge.Rpg.RpgChatPart(message, "yellow") });
+            b.WriteByte(1); // ClientboundSystemChatPacket.overlay = true（动作栏）
+        }));
     }
 
     private static void PollPendingRpgRespawn(Session sess)
