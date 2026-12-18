@@ -46,6 +46,7 @@ public static class McEntityBody
     const int MetaCustomNameVisible = 3;
     /// <summary>set_entity_data 的 serializer 编号（EntityDataSerializers 注册顺序，从 0 数起）</summary>
     const int SerializerOptionalComponent = 6;
+    const int SerializerFloat = 3;
     const int SerializerBoolean = 8;
     /// <summary>
     /// VILLAGER_DATA：写三个 varint（biome 类型 / 职业 / 等级）。
@@ -244,6 +245,28 @@ public static class McEntityBody
     public static byte[] SetBaby(int entityId)
     {
         return SetBaby(entityId, true);
+    }
+
+    /// <summary>
+    /// Interaction 实体的碰撞箱尺寸/响应元数据。Interaction 默认宽高为 0，客户端射线拾取
+    /// 依赖这里同步的真实宽高（索引 8/9 的 FLOAT），索引 10 的 BOOLEAN 打开交互响应。
+    /// LiveView 的公告板绘制也按同一组宽度/高度反推贴图大小。
+    /// </summary>
+    public static byte[] SetInteractionDimensions(int entityId, float width, float height)
+    {
+        var b = new MemoryStream(24);
+        McWire.WriteVarInt(b, entityId);
+        b.WriteByte(8);
+        McWire.WriteVarInt(b, SerializerFloat);
+        McWire.WriteFloat(b, width);
+        b.WriteByte(9);
+        McWire.WriteVarInt(b, SerializerFloat);
+        McWire.WriteFloat(b, height);
+        b.WriteByte(10);
+        McWire.WriteVarInt(b, SerializerBoolean);
+        b.WriteByte(1);
+        b.WriteByte(MetadataTerminator);
+        return b.ToArray();
     }
 
     /// <summary>朝向角（度）→ 1/256 圈的那个字节，给外面比较"朝向变没变"用</summary>

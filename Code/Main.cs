@@ -72,6 +72,8 @@ namespace WbMcBridge
             {
                 BridgeSettings.Load();
                 DirtyTiles.Install();
+                WbProjectileEvents.Install();
+                LiveView.Install();
                 RpgRuntime.Install(_modFolder);
 
                 // 临时手段：把 WorldBox 的单位速度压下来（一格 = MC 四格，原速在 MC 里就是闪现）。
@@ -142,6 +144,22 @@ namespace WbMcBridge
             {
                 Log("[main] rollback dirty hook: " + e.Message);
             }
+            try
+            {
+                WbProjectileEvents.Uninstall();
+            }
+            catch (Exception e)
+            {
+                Log("[main] rollback projectile observer: " + e.Message);
+            }
+            try
+            {
+                LiveView.Uninstall();
+            }
+            catch (Exception e)
+            {
+                Log("[main] rollback live view: " + e.Message);
+            }
             _mc = null;
             _latest = null;
         }
@@ -157,6 +175,8 @@ namespace WbMcBridge
 
             try
             {
+                // Unity 主线程：消费客户端回传的玩家 32×32 贴图，再构建本帧的可见单位。
+                LiveView.Tick();
                 if (RpgRuntime.Installed)
                 {
                     RpgRuntime.TickMainThread();
@@ -224,6 +244,8 @@ namespace WbMcBridge
                 frame.actors = WbSnapshot.LastActors;
                 frame.kingdoms = WbSnapshot.LastKingdoms;
                 frame.events = WbSnapshot.LastEvents;
+                frame.shots = WbSnapshot.LastShots;
+                frame.blasts = WbSnapshot.LastBlasts;
                 frame.worldEpoch = RpgRuntime.CurrentWorldEpoch;
                 _latest = frame;
                 RpgRuntime.OnFramePublished(frame.worldEpoch);

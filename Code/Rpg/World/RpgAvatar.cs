@@ -345,6 +345,7 @@ namespace WbMcBridge.Rpg
 
             RpgActor actor = Actor;
             ActorData data = _data;
+            WbMcBridge.LiveView.UnbindPlayerActor(actor);
             Unregister(this);
 
             if (actor == null || data == null) return;

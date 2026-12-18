@@ -64,6 +64,24 @@ public class WbFrame
     /// 同一批事件会被连续读到好几轮，去重靠 <see cref="WbEvent.gen"/>，见 <see cref="WbSnapshot"/>。
     /// </summary>
     public List<WbEvent> events = new List<WbEvent>();
+
+    /// <summary>当前投射物位置（WorldBox 格坐标），连接线程按自身位置过滤后发粒子。</summary>
+    public List<WbShot> shots = new List<WbShot>();
+
+    /// <summary>最近一次采集到的爆炸视觉事件（WorldBox 格坐标，最多保留短时窗口）。</summary>
+    public List<WbBlast> blasts = new List<WbBlast>();
+}
+
+public struct WbShot
+{
+    public double x, y, h;
+    public int particle;
+}
+
+public struct WbBlast
+{
+    public double x, y, h;
+    public float radius;
 }
 
 public class WbActor
@@ -78,11 +96,19 @@ public class WbActor
     public string name;
     public string job;
     public bool alive;
+    /// <summary>WorldBox 的离地高度（格），用于飞行/跳跃单位的碰撞箱定位。</summary>
+    public float altitude;
 
     /// <summary>
     /// 仅 RPG 独立视野在 Unity 主线程按 <c>Actor.isBaby()</c> 填入；普通模式采集保持默认值，
     /// 不改变原有创造/全局同步的外观。</summary>
     public bool baby;
+
+    /// <summary>LiveView 采到的 WorldBox 单位 32×32 主贴图；null 表示该连接回退到原版实体映射。</summary>
+    public byte[] view;
+    public bool flip;
+    public float displayHeight = 1.8f;
+    public float aspect = 1f;
 }
 
 /// <summary>单位事件（受击 / 死亡），见 <see cref="WbFrame.events"/></summary>
@@ -157,6 +183,10 @@ public static class WbSnapshot
     private static float _nextActorAt;
     private static List<WbActor> _lastActors = _noActors;
     private static List<WbKingdom> _lastKingdoms = _noKingdoms;
+    private static readonly List<WbShot> _noShots = new List<WbShot>();
+    private static readonly List<WbBlast> _noBlasts = new List<WbBlast>();
+    private static List<WbShot> _lastShots = _noShots;
+    private static List<WbBlast> _lastBlasts = _noBlasts;
 
     // 事件窗口：单位事件按轮次发布，保留最近几轮给还没读到的连接（只在主线程读写）
     private static readonly List<WbEvent> _eventWindow = new List<WbEvent>();
@@ -173,6 +203,8 @@ public static class WbSnapshot
     public static List<WbActor> LastActors { get { return _lastActors; } }
     public static List<WbKingdom> LastKingdoms { get { return _lastKingdoms; } }
     public static List<WbEvent> LastEvents { get { return _lastEvents; } }
+    public static List<WbShot> LastShots { get { return _lastShots; } }
+    public static List<WbBlast> LastBlasts { get { return _lastBlasts; } }
 
     /// <summary>服务端告诉我们要采哪一带的单位（WorldBox 格子坐标）</summary>
     public static int FocusTileX = -1;
@@ -239,9 +271,12 @@ public static class WbSnapshot
         var actors = new List<WbActor>(ActorLimit);
         var kingdoms = new List<WbKingdom>(16);
         var events = new List<WbEvent>();
+        var shots = new List<WbShot>(64);
+        var blasts = new List<WbBlast>(8);
 
         float t0 = Time.realtimeSinceStartup;
         CollectActors(world, actors, kingdoms, events);
+        CollectProjectiles(world, shots, blasts);
         float ms = (Time.realtimeSinceStartup - t0) * 1000f;
 
         LastActorMs = ms;
@@ -253,7 +288,62 @@ public static class WbSnapshot
 
         _lastActors = actors;
         _lastKingdoms = kingdoms;
+        _lastShots = shots;
+        _lastBlasts = blasts;
         PublishEvents(events);
+    }
+
+    private static void CollectProjectiles(MapBox world, List<WbShot> shots, List<WbBlast> blasts)
+    {
+        int w = MapBox.width;
+        int h = MapBox.height;
+        if (w <= 0 || h <= 0)
+        {
+            return;
+        }
+
+        if (world.projectiles != null && !Config.paused)
+        {
+            List<Projectile> list = world.projectiles.list;
+            if (list != null)
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    Projectile shot = list[i];
+                    if (shot == null || shot.asset == null || shot.asset.id == null)
+                    {
+                        continue;
+                    }
+                    Vector2 p = shot.getCurrentPosition();
+                    if (p.x < 0f || p.y < 0f || p.x >= w || p.y >= h)
+                    {
+                        continue;
+                    }
+                    string id = shot.asset.id;
+                    int particle = id.IndexOf("fire", StringComparison.OrdinalIgnoreCase) >= 0 ? 31
+                        : id.IndexOf("necro", StringComparison.OrdinalIgnoreCase) >= 0 ? 54
+                        : id.IndexOf("acid", StringComparison.OrdinalIgnoreCase) >= 0 ? 7
+                        : id.IndexOf("freeze", StringComparison.OrdinalIgnoreCase) >= 0
+                            || id.IndexOf("snow", StringComparison.OrdinalIgnoreCase) >= 0 ? 37
+                        : id.IndexOf("plasma", StringComparison.OrdinalIgnoreCase) >= 0
+                            || id.IndexOf("lightning", StringComparison.OrdinalIgnoreCase) >= 0 ? 97
+                        : id.IndexOf("arrow", StringComparison.OrdinalIgnoreCase) >= 0 ? 5 : 19;
+                    shots.Add(new WbShot
+                    {
+                        x = p.x,
+                        y = p.y,
+                        h = shot.getCurrentHeight(),
+                        particle = particle,
+                    });
+                    if (shots.Count >= 512)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        WbProjectileEvents.Drain(blasts);
     }
 
     /// <summary>
@@ -886,12 +976,12 @@ public static class WbSnapshot
                     kingdom = kingdomId,
                     name = actor.getName(),
                     alive = actor.isAlive(),
+                    altitude = actor.position_height,
                 };
                 if (actor.citizen_job != null)
                 {
                     dto.job = actor.citizen_job.id;
                 }
-
                 // 掉血 → 受击；血量掉到 0（或者已经 isAlive=false）→ 死亡。
                 // WorldBox 单位死了之后尸体可能还在 units 列表里待一会儿，
                 // 只靠「从列表里消失」判死会漏掉整段死亡动画。
@@ -911,6 +1001,8 @@ public static class WbSnapshot
                 }
 
                 _seen.Add(ad.id);
+                // 只在有 LiveView 客户端在线时读取可访问贴图；否则这一调用很快返回。
+                LiveView.FillActor(dto, actor);
                 if (hadPrev && dto.hp < prevHp)
                 {
                     events.Add(new WbEvent { id = ad.id, kind = 1 });
@@ -1008,6 +1100,10 @@ public static class WbSnapshot
         _lastActors = _noActors;
         _lastKingdoms = _noKingdoms;
         _lastEvents = new List<WbEvent>();
+        _lastShots = _noShots;
+        _lastBlasts = _noBlasts;
+        WbProjectileEvents.Clear();
+        LiveView.ResetForWorldChange();
         _nextActorAt = 0f;
         _nextVerifyAt = 0f;
         DirtyTiles.MarkAll();

@@ -558,6 +558,8 @@ namespace WbMcBridge.Rpg
                 // 这里仍在 Unity 主线程：只把本体真实生长状态拷进纯数据快照，连接线程不碰 Actor。
                 dto.baby = a.isBaby();
                 dto.alive = true;
+                dto.altitude = a.position_height;
+                LiveView.FillActor(dto, a);
                 actors[i] = dto;
             }
 

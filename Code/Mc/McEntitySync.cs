@@ -43,6 +43,13 @@ public sealed class McEntitySync
 
         /// <summary>客户端当前收到的幼年标记（出生默认 false），用于长大后只补发一次 true→false</summary>
         public bool Baby;
+
+        /// <summary>当前实体是否是 LiveView 的 interaction 公告板（无插件连接保持 false）。</summary>
+        public bool IsLiveView;
+        public byte[] View;
+        public bool Flip;
+        public float Height, Width;
+        public int Hp, MaxHp;
     }
 
     /// <summary>
@@ -50,6 +57,8 @@ public sealed class McEntitySync
     /// 多留半秒，免得刚好卡在最后一帧被删掉。
     /// </summary>
     private const int DyingMs = 1500;
+    private const int LiveCustomPayloadPacket = 25;
+    private const int InteractionEntityType = 56;
 
     /// <summary>
     /// 位置平滑系数：每 tick 朝采样点走掉差距的百分之多少。
@@ -85,6 +94,18 @@ public sealed class McEntitySync
     /// </summary>
     private long _lastEventRound;
 
+    private List<WbShot> _lastShots;
+    private List<WbBlast> _lastBlasts;
+
+    /// <summary>客户端是否通过 wbmc:view 通道完成了 LiveView 握手。</summary>
+    private bool _liveViewActive;
+    private int _playerUpdates;
+
+    /// <summary>连接线程写入：该会话的 MC 实体号，作为玩家皮肤帧的 viewer key。</summary>
+    public int Viewer;
+
+    public bool LiveViewActive { get { return _liveViewActive; } }
+
     private int _nextId = 1_000_000;
 
     /// <summary>
@@ -99,6 +120,38 @@ public sealed class McEntitySync
 
     public int Count { get { return _byUnit.Count; } }
 
+    /// <summary>
+    /// 处理 wbmc:view 的回包：1 字节 0 表示客户端插件完成握手；op 2 的 4099 字节
+    /// 只接受本会话的玩家皮肤帧（item = 0），最多三帧。
+    /// </summary>
+    public void Accept(byte[] data)
+    {
+        if (data == null)
+        {
+            return;
+        }
+        if (data.Length == 1 && data[0] == 0)
+        {
+            if (!_liveViewActive)
+            {
+                _liveViewActive = true;
+                WbMcBridge.Main.Log("[view] client handshake active, interaction sprites enabled");
+            }
+            WbMcBridge.LiveView.Ping();
+            return;
+        }
+        if (!_liveViewActive || data.Length != WbMcBridge.LiveView.Bytes + 3 || data[0] != 2)
+        {
+            return;
+        }
+        int item = ((data[1] & 0xFF) << 8) | (data[2] & 0xFF);
+        if (item == 0 && Viewer > 0 && _playerUpdates < 3)
+        {
+            _playerUpdates++;
+            WbMcBridge.LiveView.Receive(data, Viewer);
+        }
+    }
+
     /// <summary>清空（换图/退出时把已生成的生物都去掉）</summary>
     public void Clear(NetworkStream s)
     {
@@ -110,6 +163,8 @@ public sealed class McEntitySync
         }
         _byUnit.Clear();
         _byEntity.Clear();
+        _lastShots = null;
+        _lastBlasts = null;
     }
 
     /// <summary>
@@ -122,14 +177,14 @@ public sealed class McEntitySync
         NetworkStream s, WbFrame frame,
         double px, double py, double pz,
         float[] yGrid, int mapW, int mapH, int blocksPerTile,
-        double radiusBlocks, int maxEntities, long selfUnitId)
+        double radiusBlocks, int maxEntities, long selfUnitId, short[] waterTop = null)
     {
         // 列表引用先抓成局部变量：主线程每 50 ms 就换一份新的单位表，
         // 边遍历边读 frame.actors 会拿到两份不同的表，越界或者漏读。
         // 换表本身是整份替换、发布后不再改，抓到这个引用就是稳定快照。
         IReadOnlyList<WbActor> list = frame != null ? frame.actors : null;
         UpdateCore(s, frame, list, px, py, pz, yGrid, mapW, mapH, blocksPerTile,
-            radiusBlocks, maxEntities, selfUnitId, true, false);
+            radiusBlocks, maxEntities, selfUnitId, true, false, waterTop);
     }
 
     /// <summary>
@@ -147,10 +202,10 @@ public sealed class McEntitySync
         NetworkStream s, WbFrame frame, IReadOnlyList<WbActor> actors,
         double px, double py, double pz,
         float[] yGrid, int mapW, int mapH, int blocksPerTile,
-        double radiusBlocks, int maxEntities, long selfUnitId)
+        double radiusBlocks, int maxEntities, long selfUnitId, short[] waterTop = null)
     {
         UpdateCore(s, frame, actors, px, py, pz, yGrid, mapW, mapH, blocksPerTile,
-            radiusBlocks, maxEntities, selfUnitId, false, true);
+            radiusBlocks, maxEntities, selfUnitId, false, true, waterTop);
     }
 
     /// <summary>
@@ -164,15 +219,20 @@ public sealed class McEntitySync
         double px, double py, double pz,
         float[] yGrid, int mapW, int mapH, int blocksPerTile,
         double radiusBlocks, int maxEntities, long selfUnitId,
-        bool consumeGlobalEvents, bool rpgHumanAppearance)
+        bool consumeGlobalEvents, bool rpgHumanAppearance, short[] waterTop)
     {
         if (actors == null || yGrid == null)
         {
             return;
         }
         int count = actors.Count;
+        if (_liveViewActive)
+        {
+            WbMcBridge.LiveView.Ping();
+        }
 
         double r2 = radiusBlocks * radiusBlocks;
+        ProcessEffects(s, frame, px, py, pz, yGrid, mapW, mapH, blocksPerTile, radiusBlocks, r2);
         var alive = new HashSet<long>();
         var toSpawn = new List<WbActor>();
         var toMove = new List<WbActor>();
@@ -198,8 +258,23 @@ public sealed class McEntitySync
                 continue;
             }
 
+            Spawned existing;
+            bool exists = _byUnit.TryGetValue(a.id, out existing);
+            bool wantLive = _liveViewActive && a.view != null;
+            if (exists && existing.IsLiveView)
+            {
+                // 已切成公告板的实体在偶发采集失败时保持当前模式，避免来回重建闪烁。
+                wantLive = _liveViewActive;
+            }
+            if (exists && existing.IsLiveView != wantLive)
+            {
+                // 握手前后/首帧贴图到达时需要切换实体类型：旧实体走删除分支，再按新类型生成。
+                toSpawn.Add(a);
+                continue;
+            }
+
             alive.Add(a.id);
-            if (!_byUnit.ContainsKey(a.id))
+            if (!exists)
             {
                 toSpawn.Add(a);
             }
@@ -258,11 +333,18 @@ public sealed class McEntitySync
             int eid = _nextId++;
             double bx = a.x * blocksPerTile + 0.0;
             double bz = BlockZFromTileY(a.y, mapH, blocksPerTile);
-            double by = GroundY(yGrid, mapW, mapH, bx, bz, blocksPerTile);
+            double by = GroundY(yGrid, mapW, mapH, bx, bz, blocksPerTile, waterTop, a);
 
-            // 什么单位变什么生物：全在 EntityMap 里（种族判断、村民 biome、幼年体都在那）
+            // LiveView 客户端使用 interaction(56) + 同帧尺寸/贴图；未装插件则继续走原版实体映射。
             EntityLook look = EntityMap.For(a.race);
-            bool rpgHumanVillager = rpgHumanAppearance && EntityMap.IsHuman(a.race);
+            bool live = _liveViewActive && a.view != null;
+            if (live)
+            {
+                look.TypeId = InteractionEntityType;
+                look.VillagerType = -1;
+                look.Baby = false;
+            }
+            bool rpgHumanVillager = !live && rpgHumanAppearance && EntityMap.IsHuman(a.race);
             int profession = rpgHumanVillager
                 ? EntityMap.VillagerProfessionFor(a.id, a.job)
                 : EntityMap.VillagerProfessionNone;
@@ -270,6 +352,11 @@ public sealed class McEntitySync
             {
                 // RPG 快照的 baby 已在 Unity 主线程从 Actor.isBaby() 采集，连接线程只读纯数据。
                 look.Baby = a.baby;
+            }
+            float liveHeight = 0f, liveWidth = 0f;
+            if (live)
+            {
+                LiveDimensions(a, out liveHeight, out liveWidth);
             }
 
             byte[] add = McEntityBody.AddEntity(eid, GuidFor(a.id), look.TypeId,
@@ -279,16 +366,25 @@ public sealed class McEntitySync
             byte[] name = McEntityBody.SetName(eid, DisplayName(a));
             McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(name, 0, name.Length)));
 
-            if (look.VillagerType >= 0)
+            if (live)
             {
-                byte[] vd = McEntityBody.SetVillagerData(eid, look.VillagerType,
-                    profession, EntityMap.DefaultVillagerLevel);
-                McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(vd, 0, vd.Length)));
+                byte[] dims = McEntityBody.SetInteractionDimensions(eid, liveWidth, liveHeight);
+                McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(dims, 0, dims.Length)));
+                SendViewFrame(s, eid, a);
             }
-            if (look.Baby)
+            else
             {
-                byte[] baby = McEntityBody.SetBaby(eid, true);
-                McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(baby, 0, baby.Length)));
+                if (look.VillagerType >= 0)
+                {
+                    byte[] vd = McEntityBody.SetVillagerData(eid, look.VillagerType,
+                        profession, EntityMap.DefaultVillagerLevel);
+                    McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(vd, 0, vd.Length)));
+                }
+                if (look.Baby)
+                {
+                    byte[] baby = McEntityBody.SetBaby(eid, true);
+                    McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(baby, 0, baby.Length)));
+                }
             }
 
             // 生成后再补一发 teleport：客户端的位置编解码器基准是从 (0,0,0) 起算的，
@@ -305,6 +401,13 @@ public sealed class McEntitySync
                 VillagerType = look.VillagerType,
                 VillagerProfession = profession,
                 Baby = look.Baby,
+                IsLiveView = live,
+                View = live ? a.view : null,
+                Flip = live && a.flip,
+                Height = liveHeight,
+                Width = liveWidth,
+                Hp = a.hp,
+                MaxHp = a.max_hp,
             };
             _byEntity[eid] = a.id;
         }
@@ -318,14 +421,18 @@ public sealed class McEntitySync
             {
                 continue;
             }
-            if (rpgHumanAppearance)
+            if (sp.IsLiveView)
+            {
+                UpdateLiveView(s, a, sp);
+            }
+            else if (rpgHumanAppearance)
             {
                 // 必须在移动分支的 continue 前做：站着不动的单位也可能长大或换职业。
                 UpdateRpgHumanVillager(s, a, sp);
             }
             double bx = a.x * blocksPerTile;
             double bz = BlockZFromTileY(a.y, mapH, blocksPerTile);
-            double by = GroundY(yGrid, mapW, mapH, bx, bz, blocksPerTile);
+            double by = GroundY(yGrid, mapW, mapH, bx, bz, blocksPerTile, waterTop, a);
 
             // 平滑：位置朝采样点指数逼近。
             // WorldBox 那边是 20 Hz 采一帧，我们这边 tick ≈ 21 Hz，两边节奏对不齐时
@@ -424,6 +531,11 @@ public sealed class McEntitySync
             sp.Yaw = yaw;
 
             // 头朝着身体的方向转：不发 rotate_head 的话头会一直朝着出生时的方向
+            if (sp.IsLiveView)
+            {
+                sp.Yaw = yaw;
+                continue;
+            }
             byte head = McEntityBody.AngleByte(yaw);
             if (head != sp.HeadByte)
             {
@@ -435,6 +547,107 @@ public sealed class McEntitySync
 
         // 受击 / 死亡：不是只为玩家攻击准备的 —— WorldBox 里单位互相打、被雷劈、
         // 饿死都会让血量掉或者人消失，这些都从帧里的 events 来。
+    }
+
+    /// <summary>
+    /// 同步 WorldBox 投射物和爆炸的视觉表现：每个采样快照只发一次附近粒子，
+    /// 不把这些效果变成可交互实体，也不改变 WorldBox 的伤害结算。
+    /// </summary>
+    private void ProcessEffects(NetworkStream s, WbFrame frame,
+        double px, double py, double pz,
+        float[] yGrid, int mapW, int mapH, int blocksPerTile,
+        double radiusBlocks, double radiusSq)
+    {
+        if (frame == null)
+        {
+            return;
+        }
+        List<WbShot> shots = frame.shots;
+        if (shots != null && !ReferenceEquals(shots, _lastShots))
+        {
+            _lastShots = shots;
+            int sent = 0;
+            for (int i = 0; i < shots.Count; i++)
+            {
+                WbShot shot = shots[i];
+                double x = shot.x * blocksPerTile;
+                double z = BlockZFromTileY(shot.y, mapH, blocksPerTile);
+                if ((x - px) * (x - px) + (z - pz) * (z - pz) > radiusSq)
+                {
+                    continue;
+                }
+                double y = McChunkBody.SurfaceAt(yGrid, mapW, mapH, (int)x, (int)z, blocksPerTile)
+                    + 1.4 + Math.Max(0.0, shot.h) * blocksPerTile;
+                Particle(s, x, y, z, shot.particle, 3);
+                if (++sent >= 64)
+                {
+                    break;
+                }
+            }
+        }
+
+        List<WbBlast> blasts = frame.blasts;
+        if (blasts != null && !ReferenceEquals(blasts, _lastBlasts))
+        {
+            _lastBlasts = blasts;
+            int sent = 0;
+            for (int i = 0; i < blasts.Count; i++)
+            {
+                WbBlast blast = blasts[i];
+                double x = blast.x * blocksPerTile;
+                double z = BlockZFromTileY(blast.y, mapH, blocksPerTile);
+                double limit = radiusBlocks + Math.Max(1f, blast.radius);
+                if ((x - px) * (x - px) + (z - pz) * (z - pz) > limit * limit)
+                {
+                    continue;
+                }
+                double y = McChunkBody.SurfaceAt(yGrid, mapW, mapH, (int)x, (int)z, blocksPerTile)
+                    + 1.0 + Math.Max(0.0, blast.h) * blocksPerTile;
+                Explosion(s, x, y, z, Math.Max(1f, Math.Min(8f, blast.radius)));
+                if (++sent >= 16)
+                {
+                    break;
+                }
+            }
+        }
+    }
+
+    private static void Particle(NetworkStream s, double x, double y, double z, int type, int count)
+    {
+        McWire.Send(s, McWire.Frame(41, b =>
+        {
+            b.WriteByte(0);
+            McWire.WriteDouble(b, x);
+            McWire.WriteDouble(b, y);
+            McWire.WriteDouble(b, z);
+            McWire.WriteFloat(b, 0.10f);
+            McWire.WriteFloat(b, 0.10f);
+            McWire.WriteFloat(b, 0.10f);
+            McWire.WriteFloat(b, 0.02f);
+            McWire.WriteInt(b, count);
+            McWire.WriteVarInt(b, type);
+        }));
+    }
+
+    private static void Explosion(NetworkStream s, double x, double y, double z, float radius)
+    {
+        McWire.Send(s, McWire.Frame(32, b =>
+        {
+            McWire.WriteDouble(b, x);
+            McWire.WriteDouble(b, y);
+            McWire.WriteDouble(b, z);
+            McWire.WriteFloat(b, radius);
+            b.WriteByte(0);                 // 不附带任何方块破坏位置
+            McWire.WriteFloat(b, 0f);
+            McWire.WriteFloat(b, 0f);
+            McWire.WriteFloat(b, 0f);
+            b.WriteByte(1);                 // blockInteraction 枚举
+            b.WriteByte(22);                // small explosion particle
+            b.WriteByte(21);                // large explosion particle
+            b.WriteByte(0);                 // direct sound holder
+            McWire.WriteString(b, "minecraft:entity.generic.explode");
+            b.WriteByte(0);                 // 固定音效距离（省略 range）
+        }));
     }
 
     /// <summary>
@@ -470,6 +683,15 @@ public sealed class McEntitySync
             {
                 continue;       // 没同步过这只（太远 / 已删）
             }
+            if (sp.IsLiveView)
+            {
+                // interaction 没有 LivingEntity 的死亡动画；死亡用一次粒子提示，随后直接移除。
+                if (ev.kind == 2)
+                {
+                    Particle(s, sp.X, sp.Y + 0.9, sp.Z, 56, 12);
+                }
+                continue;
+            }
             if (ev.kind == 2)
             {
                 // 死亡：客户端收到 entity_status(3) 会播死亡音效并进入倒地姿态。
@@ -503,13 +725,78 @@ public sealed class McEntitySync
         return _byEntity.TryGetValue(entityId, out unit) ? unit : -1L;
     }
 
-    /// <summary>单位脚下的地面 y（兔子脚底 = 地表方块顶面）</summary>
-    private static double GroundY(float[] yGrid, int mapW, int mapH, double bx, double bz, int scale)
+    /// <summary>
+    /// 单位脚底位置：地表方块顶面；在水面上按游泳/漂浮区分高度，再叠加 WorldBox 的
+    /// position_height。公告板/Interaction 碰撞箱和普通实体共用这一套脚底基准。
+    /// </summary>
+    private static double GroundY(float[] yGrid, int mapW, int mapH, double bx, double bz, int scale,
+        short[] waterTop, WbActor actor)
     {
         int wx = (int)Math.Floor(bx);
         int wz = (int)Math.Floor(bz);
-        int y = McChunkBody.SurfaceAt(yGrid, mapW, mapH, wx, wz, scale);
-        return y + 1.0;
+        double y = McChunkBody.SurfaceAt(yGrid, mapW, mapH, wx, wz, scale) + 1.0;
+        int top = McChunkBody.WaterTopAt(waterTop, mapW, mapH, wx / scale, wz / scale);
+        if (top != McChunkBody.NoWater)
+        {
+            bool swimming = actor != null &&
+                (actor.race == "piranha" || actor.race == "seal" || actor.race == "turtle");
+            y = Math.Max(y, top + (swimming ? -0.5 : 0.75));
+        }
+        return y + Math.Max(0f, actor != null ? actor.altitude : 0f) * scale;
+    }
+
+    private static void LiveDimensions(WbActor a, out float height, out float width)
+    {
+        height = a.displayHeight > 0f ? a.displayHeight : 1.8f;
+        float aspect = a.aspect > 0f ? a.aspect : 1f;
+        // 与服务端在 interaction 元数据里同步的宽度一致：公告板按 height×aspect 画，
+        // 碰撞箱取其中的 0.68 比例（客户端插件里同样用 0.68 反推绘制尺寸）。
+        width = Math.Max(0.4f, height * aspect * 0.68f);
+    }
+
+    private static void SendViewFrame(NetworkStream s, int entityId, WbActor a)
+    {
+        if (a == null || a.view == null || a.view.Length != WbMcBridge.LiveView.Bytes)
+        {
+            return;
+        }
+        McWire.Send(s, McWire.Frame(LiveCustomPayloadPacket, b =>
+        {
+            McWire.WriteString(b, WbMcBridge.LiveView.Channel);
+            b.WriteByte(3);
+            McWire.WriteInt(b, entityId);
+            b.WriteByte((byte)(a.flip ? 1 : 0));
+            b.Write(a.view, 0, a.view.Length);
+        }));
+    }
+
+    private static void UpdateLiveView(NetworkStream s, WbActor a, Spawned sp)
+    {
+        if (a.view != null)
+        {
+            float height, width;
+            LiveDimensions(a, out height, out width);
+            if (Math.Abs(height - sp.Height) > 0.001f || Math.Abs(width - sp.Width) > 0.02f)
+            {
+                byte[] dims = McEntityBody.SetInteractionDimensions(sp.EntityId, width, height);
+                McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(dims, 0, dims.Length)));
+                sp.Height = height;
+                sp.Width = width;
+            }
+            if (!ReferenceEquals(a.view, sp.View) || a.flip != sp.Flip)
+            {
+                SendViewFrame(s, sp.EntityId, a);
+                sp.View = a.view;
+                sp.Flip = a.flip;
+            }
+        }
+        if (a.hp != sp.Hp)
+        {
+            // type 56 无生命值动画，用粒子提示掉血/回血（不依赖 LivingEntity 元数据）。
+            Particle(s, sp.X, sp.Y + 1.1, sp.Z, sp.Hp > a.hp ? 5 : 42, 4);
+            sp.Hp = a.hp;
+        }
+        sp.MaxHp = a.max_hp;
     }
 
     /// <summary>

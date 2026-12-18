@@ -12,15 +12,16 @@ status: sb request(0) → cb response(0)，另有 ping/pong(1)
 login:  sb hello(0) → cb game_profile(2) → sb login_acknowledged(3)
 configuration:
   cb select_known_packs(14) → registry_data(7) × 9 → update_tags(13)
-  → custom_payload(1)：minecraft:register，登记 DH 通道
+  → custom_payload(1)：minecraft:register，登记 DH + wbmc:view 通道
   → cb finish_configuration(3)；等 sb finish_configuration(3)
 play:
-  cb login(43)
+  cb login(43) → abilities/commands（RPG）
   → game_event(34，事件 13：等待区块)
   → set_chunk_cache_center(84) → set_chunk_cache_radius(85)
   → initialize_border(37) → player_position(64)
   → chunk_batch_start(13) → level_chunk_with_light(39) × N → chunk_batch_finished(12)
   → 再发 player_position(64)，再补发出生点周围 3×3 区块（地图内）
+  → custom_payload(25)：minecraft:register(wbmc:view) + wbmc:view 握手 [4,6]
 ```
 
 - [registry_blob.bin](Resources/registry_blob.bin) 当前为 **73,384 字节、12 帧**，包号为 `14, 7×9, 13, 3`。运行时 [McServer.cs](Code/Mc/McServer.cs) 原样回放这些帧，只在最后一帧前插入 DH 登记。`update_tags` 缺失会让原版依赖标签的流体渲染或攀爬失效。刷新标签用 [add_vanilla_tags.py](tools/add_vanilla_tags.py)；它只保留内置注册表或条目顺序一致的动态注册表标签，运行会改写资源，检查 blob 时只读即可。
@@ -37,7 +38,9 @@ play:
 | `chunk_batch_start` | 13 | `custom_payload` | 18 |
 | `custom_payload` | 25 | `debug_sample_subscription`（不是插件载荷） | 19 |
 | `entity_event`（`entity_status`） | 31 | `interact`（`use_entity`） | 22 |
-| `game_event` | 34 | `keep_alive` | 24 |
+| `explode` | 32 | `keep_alive` | 24 |
+| `game_event` | 34 | | |
+| `level_particles` | 41 | | |
 | `hurt_animation` | 36 | `move_player_pos` | 26 |
 | `initialize_border`（`initialize_world_border`） | 37 | `move_player_pos_rot` | 27 |
 | `keep_alive` | 38 | `move_player_rot` | 28 |
@@ -81,6 +84,37 @@ play:
 | 村民外观 | 18 | **19** `VILLAGER_DATA` | 三个 `VarInt`：村民变体、职业、等级 |
 
 村民变体 id 是 `desert=0, jungle=1, plains=2, savanna=3, snow=4, swamp=5, taiga=6`，**不是**区块群系注册表 id。序列化器写成 `20` 会按其他类型解码并导致断线。样例（实体 7）：沼泽村民、职业 0、等级 1 为 `07 12 13 05 00 01 FF`；幼年为 `07 10 08 01 FF`。
+
+LiveView 客户端确认后，[McEntitySync.cs](Code/Mc/McEntitySync.cs) 会把对应单位改成 `interaction`（实体类型 56）。这些实体使用 Interaction 自己的元数据索引，不用村民表：
+
+| Interaction 元数据 | 索引 | 序列化器 | 值 |
+|---|---:|---:|---|
+| width | 8 | 3 `FLOAT` | 公告板碰撞箱宽度（贴图比例换算后 ×0.68，最小 0.4） |
+| height | 9 | 3 `FLOAT` | 碰撞箱高度（来自 WorldBox `actor_size`/幼年状态） |
+| response | 10 | 8 `BOOLEAN` | 固定 `true`，让客户端响应攻击/交互 |
+
+宽度/高度未同步时客户端仍按 Interaction 默认的 1×1 计算，公告板会缩成错误尺寸，射线也可能点不到；所以 `add_entity` 后必须在同一轮先发元数据再发贴图与传送。
+
+## 可选客户端视图通道（`wbmc:view`）
+
+只有客户端安装 [Fabric/BridgeView.java](Fabric/BridgeView.java)（Fabric 1.21.1，Fabric API，仅接受本机回环连接）时启用；通道名是 `wbmc:view`，载荷首字节就是操作码。未安装插件的会话不应答握手，服务端保持 `EntityMap` 原版映射。
+
+| 方向 | 首字节 | 余下字段 |
+|---|---|---|
+| cb | 4 | byte 版本 6，服务端握手；客户端回 `[0]` 后才进入 LiveView |
+| sb | 0 | 无，客户端确认；服务端置 `_liveViewActive` 并开始采集贴图 |
+| cb | 3 | `i32 entityId`、`bool flip`、4096 字节（32×32 RGBA）WorldBox 主贴图 |
+| sb | 2 | `u16 item=0`、4096 字节（32×32 RGBA）MC 玩家皮肤帧；每会话最多接收三帧 |
+| cb | 1 | 仅保留给请求 MC 单位外观（当前版本没有 MC 独立物种，不发送） |
+
+- 服务端在 configuration 的 `minecraft:register` 中登记 `distant_horizons:msg\0wbmc:view`，在 play 中再发一次 `minecraft:register(wbmc:view)` 和 `wbmc:view` 的 `[4,6]` 握手。
+- 客户端只有收到 `[4,6]` 后才回 `[0]`；播放器皮肤帧的 `item=0` 由客户端渲染本地玩家得到，服务器将其绑定到该连接的 WorldBox 化身。
+- 过渡期、首帧贴图未到或任何一方不回应时，实体仍按原版实体类型同步；已经切成 Interaction 的单位在偶发抖动采集返回空帧时保持 Interaction，不来回重建。
+
+## 投射物与爆炸表现
+
+- [WbFrame.cs](Code/WbFrame.cs) 的 `WbSnapshot.TickActors` 在单位采样轮次读取 `MapBox.projectiles.list`，最多发布 512 个 `WbShot { x, y, h, particle }`；[WbProjectileEvents.cs](Code/WbProjectileEvents.cs) 只在火球、等离子球、炮弹等投射物 `targetReached` 后排队记录 `WbBlast`，不修改伤害/地形。
+- [McEntitySync.cs](Code/Mc/McEntitySync.cs) 按连接玩家位置过滤，投射物发 `level_particles`（cb 41，最多 64 个/快照），爆炸发 `explode`（cb 32，最多 16 个/快照，power 上限 8，不附带方块破坏列表）。每个连接只比较列表引用，不重复发送同一采样。
 
 ## 区块包体
 

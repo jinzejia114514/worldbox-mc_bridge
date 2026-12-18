@@ -192,6 +192,10 @@ namespace WbMcBridge
 
                 if (e.Unit == null || e.Unit.isRekt())
                 {
+                    if (e.Unit != null)
+                    {
+                        LiveView.UnbindPlayerActor(e.Unit);
+                    }
                     e.Unit = null;
                     e.Realm = null;
                     if (e.SpawnFailed)
@@ -222,6 +226,8 @@ namespace WbMcBridge
                     {
                         Main.Log("[player] 记录化身单位 id 失败: " + ex.Message);
                     }
+                    // LiveView 客户端回传的皮肤按会话号绑定到这个单位；未装插件时没有图标，自动保留人类外观。
+                    LiveView.BindPlayerActor(e.ConnId, made);
                     try
                     {
                         WbAccess.Data(made).name = e.Name;
@@ -306,6 +312,10 @@ namespace WbMcBridge
             {
                 Actor actor = gone[i].Unit;
                 Kingdom realm = gone[i].Realm;
+                if (actor != null)
+                {
+                    LiveView.UnbindPlayerActor(actor);
+                }
                 try
                 {
                     if (actor != null && !actor.isRekt())

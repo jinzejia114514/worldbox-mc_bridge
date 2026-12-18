@@ -598,6 +598,13 @@ public sealed class McServer
         Interlocked.Increment(ref _active);
         try
         {
+            // LiveView 是可选客户端插件：无插件的原版客户端对这一通道不应答，
+            // 服务端保持 _liveViewActive=false，实体继续走 EntityMap 的原版生物回退。
+            sess.Entities.Viewer = sess.SelfId;
+            SendCustomPayload(s, PlayCustomPayload, "minecraft:register",
+                WbMcBridge.DhWire.RegisterPayload(WbMcBridge.LiveView.Channel));
+            SendCustomPayload(s, PlayCustomPayload, WbMcBridge.LiveView.Channel, new byte[] { 4, 6 });
+
             // ---- 主循环：收客户端包；地形一变（seq 变）立刻推更新的区块 ----
             // 10 ms 一轮：帧序号一变就处理，WorldBox 里一改 MC 里约 0.1~0.3 秒跟上。
             int tick = 0;
@@ -705,14 +712,15 @@ public sealed class McServer
                             {
                                 sess.Entities.Update(s, cur, leaseView.Visibility.Actors,
                                     sess.PX, sess.PY, sess.PZ, sess.YGrid, sess.MapW, sess.MapH,
-                                    BlocksPerTile, EntityRadiusBlocks, EntityMaxCount, excludeAvatar);
+                                    BlocksPerTile, EntityRadiusBlocks, EntityMaxCount, excludeAvatar,
+                                    sess.WaterTop);
                             }
                         }
                         else
                         {
                             sess.Entities.Update(s, cur, sess.PX, sess.PY, sess.PZ,
                                 sess.YGrid, sess.MapW, sess.MapH, BlocksPerTile,
-                                EntityRadiusBlocks, EntityMaxCount, excludeAvatar);
+                                EntityRadiusBlocks, EntityMaxCount, excludeAvatar, sess.WaterTop);
                         }
                     }
 
@@ -742,6 +750,7 @@ public sealed class McServer
                 sess.PendingRespawn = null;
             }
             Interlocked.Decrement(ref _active);
+            WbMcBridge.LiveView.RemoveViewer(sess.SelfId);
             WbMcBridge.McPlayerActor.Remove(sess.SelfId);
         }
         }
@@ -1249,7 +1258,7 @@ public sealed class McServer
             }
             case SbPlayCustomPayload:
             case SbDebugSampleSubscription:
-                HandleCustomPayload(sess.Dh, body);
+                HandleCustomPayload(sess.Dh, body, sess.Entities);
                 return true;
             default:
                 return true;
@@ -1260,7 +1269,8 @@ public sealed class McServer
     /// 处理一条 `custom_payload`：通道是 `distant_horizons:msg` 就交给 DH 会话，
     /// 其它通道（brand / register / 其它模组）一律忽略。
     /// </summary>
-    private static void HandleCustomPayload(WbMcBridge.DhSession dh, MemoryStream body)
+    private static void HandleCustomPayload(WbMcBridge.DhSession dh, MemoryStream body,
+        McEntitySync entities = null)
     {
         string channel;
         byte[] payload;
@@ -1272,6 +1282,10 @@ public sealed class McServer
         if (channel == WbMcBridge.DhWire.Channel)
         {
             dh?.TryHandle(payload);
+        }
+        else if (channel == WbMcBridge.LiveView.Channel && entities != null)
+        {
+            entities.Accept(payload);
         }
     }
 
@@ -1356,7 +1370,7 @@ public sealed class McServer
 
     /// <summary>
     /// 回放配置阶段的 blob，但**在 finish_configuration 那一帧之前**插一帧
-    /// `minecraft:register`，把 `distanthorizons:msg` 登记进客户端的 ad-hoc 通道表。
+    /// `minecraft:register`，把 `distant_horizons:msg` 与可选的 `wbmc:view` 登记进客户端的 ad-hoc 通道表。
     ///
     /// 时机是这整件事的关键：DH 客户端一进 play 就在 `DhClientWorld` 构造函数里发
     /// 自己的第一条 `SessionConfigMessage`，那一刻 NeoForge 还没被登记过就会直接拒发
@@ -1371,7 +1385,8 @@ public sealed class McServer
         byte[] register = McWire.Frame(ConfigCustomPayload, b =>
         {
             McWire.WriteString(b, "minecraft:register");
-            byte[] payload = WbMcBridge.DhWire.RegisterPayload(WbMcBridge.DhWire.Channel);
+            byte[] payload = WbMcBridge.DhWire.RegisterPayload(
+                WbMcBridge.DhWire.Channel + "\0" + WbMcBridge.LiveView.Channel);
             b.Write(payload, 0, payload.Length);
         });
 

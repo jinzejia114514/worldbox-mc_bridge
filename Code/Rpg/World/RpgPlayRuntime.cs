@@ -437,6 +437,8 @@ namespace WbMcBridge.Rpg
                 error = spawnError ?? "创建 RPG 化身失败";
                 return false;
             }
+            // 把会话号绑定给 WorldBox 化身，LiveView 客户端回传皮肤后即可按人显示。
+            WbMcBridge.LiveView.BindPlayerActor((int)(lease.ConnId & 0x7FFFFFFF), avatar.Actor);
 
             if (restoreSavedHealth && lease.Profile.HealthRatio > 0.0 && lease.Profile.HealthRatio < 1.0 &&
                 avatar.MaxHp > 0)

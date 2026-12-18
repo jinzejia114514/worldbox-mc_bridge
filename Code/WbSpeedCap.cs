@@ -6,40 +6,34 @@ using UnityEngine;
 namespace WbMcBridge
 {
     /// <summary>
-    /// 【临时手段，随时可删】给 WorldBox 的单位**直接限速**。
+    /// 给 WorldBox 单位施加与 Minecraft 1 倍速一致的移动上限。
     ///
     /// <para>
-    /// 为什么需要它：WorldBox 一格 = Minecraft 四格，而单位在盒子里本来就有 2~4 格/秒，
-    /// 换算到 MC 就是 8~16 格/秒。我们每 50 ms 采一次位置，全速时一次就是 3~4 个方块的位移，
-    /// 客户端再插值也只能看到"每 tick 跳三格"，怎么发包都盖不住。
-    /// 与其在发端做外推/钳速（会和盒子里的真实位置脱节），不如直接从源头把盒子里的速度压下来。
+    /// 挂点：<c>Actor.getMovementDelta(float pElapsed, float pWalkedDistance)</c>，它返回
+    /// 这一帧往前走多少格，随后喂给 <c>Vector2.MoveTowards</c>。上限按
+    /// <c>4.317 / BlocksPerTile</c> 格/秒换算，1 倍速时始终约为 MC 每秒 4.317 方块；
+    /// 同时尊重更慢的天然速度、已经走过的 <c>pWalkedDistance</c> 以及动画帧时间倍率。
     /// </para>
-    ///
-    /// <para>
-    /// 挂点：<c>Actor.getMovementDelta(float pElapsed, float pWalkedDistance)</c>，
-    /// 它返回"这一帧往前走多少格"，喂给 <c>Vector2.MoveTowards(current_position, next_step_position, delta)</c>。
-    /// 把它钳到 <see cref="MaxTilesPerSecond"/> × 帧时长，单位在游戏里就是匀速慢动作。
-    /// </para>
-    ///
-    /// <para>
-    /// **要撤掉**：删掉这个文件 + <c>Main.cs</c> 里那一行 <c>WbSpeedCap.Install()</c>，
-    /// 其余代码没有一处依赖它。
-    /// </para>
+    /// <para>仅在 Java 或基岩版有玩家在线时由 <see cref="Main"/> 置 Enabled，下线后恢复原速。</para>
     /// </summary>
     public static class WbSpeedCap
     {
-        /// <summary>
-        /// 单位速度上限（WorldBox 格 / 秒）。1.5 格/秒 = MC 里 6 方块/秒，
-        /// 比 MC 走路（4.3）快一点，按 20 Hz 采样每 tick 只有 0.3 个方块，看着是连续的。
-        /// </summary>
-        public static float MaxTilesPerSecond { get { return 6f / McServer.BlocksPerTile; } }
+        /// <summary>1 倍速下 MC 玩家每游戏刻的行走距离：4.317 方块/秒（20 tick）。</summary>
+        public const float MaxBlocksPerSecond = 4.317f;
+
+        /// <summary>按当前投影倍率换算后的 WorldBox 格/秒上限。</summary>
+        public static float MaxTilesPerSecond { get { return MaxBlocksPerSecond / Math.Max(1, McServer.BlocksPerTile); } }
 
         private const string HarmonyId = "yg.worldbox.mcbridge.speedcap";
 
-        /// <summary>只在有 Java 客户端在线时生效，没人连的时候 WorldBox 单位保持原速。</summary>
+        /// <summary>只在有客户端在线时生效，没人连的时候 WorldBox 单位保持原速。</summary>
         public static volatile bool Enabled;
 
         public static bool Ready { get; private set; }
+
+        // WorldBox 每个渲染帧跑固定的模拟 tick；实际耗时与 fixedDeltaTime 的比值
+        // 用于把“每帧位移”换回与真实时间一致的速度上限。
+        private static volatile float _frameRatio = 1f;
 
         public static bool Install()
         {
@@ -52,12 +46,19 @@ namespace WbMcBridge
                     Main.Log("[speed] Actor.getMovementDelta not found, speed cap off");
                     return false;
                 }
-                MethodInfo postfix = AccessTools.Method(typeof(WbSpeedCap), "Postfix",
-                    new[] { typeof(float).MakeByRefType(), typeof(float) });
+                MethodInfo update = AccessTools.Method(typeof(MapBox), "Update");
+                MethodInfo postfix = AccessTools.Method(typeof(WbSpeedCap), nameof(Postfix),
+                    new[] { typeof(float).MakeByRefType(), typeof(float), typeof(float) });
                 var harmony = new Harmony(HarmonyId);
+                if (update != null)
+                {
+                    MethodInfo frame = AccessTools.Method(typeof(WbSpeedCap), nameof(Frame));
+                    harmony.Patch(update, prefix: new HarmonyMethod(frame));
+                }
                 harmony.Patch(target, postfix: new HarmonyMethod(postfix));
                 Ready = true;
-                Main.Log("[speed] unit speed cap hook installed (" + MaxTilesPerSecond + " tiles/s while a client is online)");
+                Main.Log("[speed] unit speed cap installed (" + MaxTilesPerSecond
+                    + " tiles/s at " + McServer.BlocksPerTile + " blocks/tile, 1x MC speed)");
                 return true;
             }
             catch (Exception e)
@@ -79,24 +80,38 @@ namespace WbMcBridge
             }
             Ready = false;
             Enabled = false;
+            _frameRatio = 1f;
+        }
+
+        /// <summary>MapBox.Update 前缀：记录每帧固定步长相对于真实帧耗时的比例。</summary>
+        public static void Frame()
+        {
+            float fixedStep = Time.fixedDeltaTime;
+            _frameRatio = fixedStep > 0f
+                ? Math.Min(0.125f, Time.unscaledDeltaTime) / fixedStep
+                : 1f;
         }
 
         /// <summary>
-        /// Harmony postfix：<c>__result</c> 是这一帧的位移（格），<c>pElapsed</c> 是帧时长（秒）。
-        /// 超过 上限×帧时长 就压回去。
+        /// 本帧剩余可走距离：先扣除同一步里已消费的 <paramref name="walked"/>，
+        /// 再与 1 倍速上限的剩余额度取小；较慢的天然速度不会被抬高。
         /// </summary>
-        public static void Postfix(ref float __result, float pElapsed)
+        public static float Limit(float delta, float elapsed, float walked)
+        {
+            return Math.Min(delta, Math.Max(0f, MaxTilesPerSecond * elapsed - walked));
+        }
+
+        /// <summary>
+        /// Harmony postfix：<c>__result</c> 是这一帧的位移（格），<c>__0</c> 是模拟帧时长，
+        /// <c>__1</c> 是同一步里已经消耗的位移额度。
+        /// </summary>
+        public static void Postfix(ref float __result, float __0, float __1)
         {
             if (!Enabled)
             {
                 return;
             }
-            float elapsed = pElapsed > 0f ? pElapsed : Time.deltaTime;
-            float cap = MaxTilesPerSecond * elapsed;
-            if (__result > cap)
-            {
-                __result = cap;
-            }
+            __result = Limit(__result, __0 * _frameRatio, __1);
         }
     }
 }

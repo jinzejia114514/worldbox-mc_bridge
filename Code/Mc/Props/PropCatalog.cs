@@ -254,6 +254,10 @@ public static class PropCatalog
     /// </summary>
     static PropCatalog()
     {
+        for (int i = 0; i < SpecialProp.All.Length; i++)
+        {
+            _byCode[(byte)(SpecialProp.Base + i)] = new Entry(SpecialProp.All[i]);
+        }
         for (int race = 0; race < StructCatalog.Races.Length; race++)
         {
             for (int cls = 0; cls <= StructCatalog.ClassHall; cls++)
@@ -276,6 +280,9 @@ public static class PropCatalog
         _byCode[PropIds.Docks] = new Entry(new PlacePropBuilder("prop_docks_norm", true));
         _byCode[PropIds.Penned] = new Entry(new PlacePropBuilder("prop_pen_norm"));
         _byCode[PropIds.Temple] = new Entry(new PlacePropBuilder("prop_temple_norm"));
+        _byCode[PropIds.Market] = new Entry(new PlacePropBuilder("prop_market_norm"));
+        _byCode[PropIds.Mine] = new Entry(new PlacePropBuilder("prop_mine_norm"));
+        _byCode[PropIds.Statue] = new Entry(new PlacePropBuilder("prop_statue_norm"));
         _byCode[PropIds.Tower] = new Entry(new PlacePropBuilder("prop_tower_norm"));
         _byCode[PropIds.GoldenBrain] = new Entry(new PlacePropBuilder("prop_golden_brain_norm"));
         _byCode[PropIds.IceTower] = new Entry(new PlacePropBuilder("prop_ice_tower_norm"));
@@ -423,6 +430,11 @@ public static class PropCatalog
     public static byte CodeOf(string buildingAssetId, WbMcBridge.WbBuildingKind kind, int level, bool ruin,
         int wheatLevel = 1)
     {
+        byte special = SpecialProp.CodeOf(buildingAssetId);
+        if (special != 0)
+        {
+            return special;
+        }
         switch (kind)
         {
             case WbMcBridge.WbBuildingKind.Tree:
@@ -506,6 +518,18 @@ public static class PropCatalog
         {
             return PropIds.Temple;
         }
+        if (id.IndexOf("market", StringComparison.Ordinal) >= 0)
+        {
+            return PropIds.Market;
+        }
+        if (id == "mine" || id.StartsWith("mine_", StringComparison.Ordinal))
+        {
+            return PropIds.Mine;
+        }
+        if (id.IndexOf("statue", StringComparison.Ordinal) >= 0)
+        {
+            return PropIds.Statue;
+        }
         // watch_tower_human / _orc / _elf / _dwarf 都是同一座塔，不分种族
         if (id.IndexOf("watch_tower", StringComparison.Ordinal) >= 0)
         {
@@ -517,7 +541,8 @@ public static class PropCatalog
     /// <summary>老签名：没有类型信息时按树处理（只给工具/测试用）</summary>
     public static byte CodeOf(string buildingAssetId)
     {
-        return CodeOfTree(buildingAssetId);
+        byte special = SpecialProp.CodeOf(buildingAssetId);
+        return special != 0 ? special : CodeOfTree(buildingAssetId);
     }
 
     /// <summary>树：精确表 → 子串兜底 → 认不出来按橡树</summary>
