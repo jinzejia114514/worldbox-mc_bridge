@@ -10,6 +10,7 @@ using WbMcBridge;
 /// </summary>
 public class WbFrame
 {
+    internal TerrainCache terrain;
     public int v = 2;
 
     /// <summary>WorldBox 的年份，给 UI 用</summary>
@@ -134,20 +135,12 @@ public static class WbSnapshot
 
     private static int _w;
     private static int _h;
-    private static byte[] _tiles;
-    private static byte[] _heights;
-    private static byte[] _bases;
-    private static byte[] _props;
-    private static byte[] _biomes;
+    private static TerrainLayer _tiles;
+    private static TerrainLayer _heights;
+    private static TerrainLayer _bases;
+    private static TerrainLayer _props;
+    private static TerrainLayer _biomes;
 
-    // 发布用的轮转缓冲：服务端线程读第 N 个槽，主线程写第 N+1 个，不会互相踩。
-    private const int Slots = 3;
-    private static readonly byte[][] _slotTiles = new byte[Slots][];
-    private static readonly byte[][] _slotHeights = new byte[Slots][];
-    private static readonly byte[][] _slotBases = new byte[Slots][];
-    private static readonly byte[][] _slotProps = new byte[Slots][];
-    private static readonly byte[][] _slotBiomes = new byte[Slots][];
-    private static int _slot;
 
     private static readonly List<int> _dirtyScratch = new List<int>(4096);
     private static readonly List<WbActor> _noActors = new List<WbActor>();
@@ -300,7 +293,7 @@ public static class WbSnapshot
     /// 构建一帧。返回 null 表示地形没有任何变化（调用方什么都不用做）。
     /// 单位部分不受影响：返回 null 时调用方照样可以从 <see cref="LastActors"/> 拿到最新列表。
     /// </summary>
-    public static WbFrame Build()
+    public static WbFrame Build(WbFrame previous = null)
     {
         MapBox world = MapBox.instance;
         if (world == null)
@@ -324,19 +317,11 @@ public static class WbSnapshot
             _w = w;
             _h = h;
             int n = w * h;
-            _tiles = new byte[n];
-            _heights = new byte[n];
-            _bases = new byte[n];
-            _props = new byte[n];
-            _biomes = new byte[n];
-            for (int s = 0; s < Slots; s++)
-            {
-                _slotTiles[s] = new byte[n];
-                _slotHeights[s] = new byte[n];
-                _slotBases[s] = new byte[n];
-                _slotProps[s] = new byte[n];
-                _slotBiomes[s] = new byte[n];
-            }
+            _tiles = new TerrainLayer(n);
+            _heights = new TerrainLayer(n);
+            _bases = new TerrainLayer(n);
+            _props = new TerrainLayer(n);
+            _biomes = new TerrainLayer(n);
             _dirtyScratch.Clear();
             DirtyTiles.Take(_dirtyScratch, out _);      // 丢掉旧世界的脏记录
             _dirtyScratch.Clear();
@@ -402,19 +387,18 @@ public static class WbSnapshot
         frame.paused = WbAccess.IsPaused(world);
         frame.tick = WbAccess.Year(world);
 
-        // 发布一份稳定快照
-        int slot = _slot;
-        _slot = (_slot + 1) % Slots;
-        Buffer.BlockCopy(_tiles, 0, _slotTiles[slot], 0, _tiles.Length);
-        Buffer.BlockCopy(_heights, 0, _slotHeights[slot], 0, _heights.Length);
-        Buffer.BlockCopy(_bases, 0, _slotBases[slot], 0, _bases.Length);
-        Buffer.BlockCopy(_props, 0, _slotProps[slot], 0, _props.Length);
-        Buffer.BlockCopy(_biomes, 0, _slotBiomes[slot], 0, _biomes.Length);
-        frame.propsBytes = _slotProps[slot];
-        frame.tilesBytes = _slotTiles[slot];
-        frame.heightsBytes = _slotHeights[slot];
-        frame.basesBytes = _slotBases[slot];
-        frame.biomesBytes = _slotBiomes[slot];
+        // 慢连接可能持有任意多个版本，已发布数组不得再写入。
+        frame.tilesBytes = _tiles.Publish();
+        frame.heightsBytes = _heights.Publish();
+        frame.basesBytes = _bases.Publish();
+        frame.propsBytes = _props.Publish();
+        frame.biomesBytes = _biomes.Publish();
+
+        // 树木、建筑和群系不参与高度和水面计算。材质索引表只追加。
+        bool sameGround = previous != null && frame.tilesBytes == previous.tilesBytes
+            && frame.heightsBytes == previous.heightsBytes && frame.basesBytes == previous.basesBytes
+            && previous.kinds.Count == _kindList.Count;
+        frame.terrain = sameGround ? previous.terrain : new TerrainCache();
 
         frame.kinds.Clear();
         frame.kinds.AddRange(_kindList);
@@ -545,6 +529,7 @@ public static class WbSnapshot
         if (t == null)
         {
             _tiles[i] = 0;
+            _props[i] = 0;
             _heights[i] = 0;
             _bases[i] = 255;
             _biomes[i] = 0;

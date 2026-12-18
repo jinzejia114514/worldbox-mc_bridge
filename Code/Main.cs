@@ -188,7 +188,7 @@ namespace WbMcBridge
                 // 单位走路不写 tile、不会产生脏格子，所以独立于 Build() 单独采集。
                 WbSnapshot.TickActors();
 
-                WbFrame frame = WbSnapshot.Build();
+                WbFrame frame = WbSnapshot.Build(_latest);
                 if (frame != null)
                 {
                     frame.seq = ++_seq;
@@ -205,6 +205,7 @@ namespace WbMcBridge
                     frame = new WbFrame
                     {
                         v = prev.v,
+                        terrain = prev.terrain,
                         tick = prev.tick,
                         seq = prev.seq,
                         w = prev.w,

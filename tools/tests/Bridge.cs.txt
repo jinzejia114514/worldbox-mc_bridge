@@ -1,0 +1,79 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
+
+// Stand-in for Unity's published frame. Use production projection and grid builders.
+class WbFrame
+{
+    public int w = 16, h = 16;
+    public byte[] tilesBytes = new byte[256], heightsBytes = new byte[256], basesBytes = new byte[256];
+    public List<string> kinds = new List<string> { "water", "soil" };
+}
+
+class BridgeTests
+{
+    static void Main()
+    {
+        var layer = new TerrainLayer(256);
+        var oldest = layer.Publish();
+        for (byte n = 1; n <= 12; n++)
+        {
+            var before = layer.Publish();
+            layer[0] = before[0];
+            if (layer.Publish() != before) throw new Exception("copied unchanged layer");
+            layer[0] = n;
+            if (before[0] != n - 1 || layer.Publish()[0] != n || oldest[0] != 0)
+                throw new Exception("snapshot overwritten");
+        }
+        var frame = new WbFrame();
+        for (int i = 0; i < 256; i++)
+        {
+            frame.heightsBytes[i] = (byte)i;
+            frame.tilesBytes[i] = (byte)(i < 98 ? 0 : 1);
+        }
+        var cache = new TerrainCache();
+        var results = new TerrainCache.Grids[32];
+        Parallel.For(0, results.Length, i => results[i] = cache.Get(frame));
+        foreach (var grid in results)
+            if (grid != results[0]) throw new Exception("duplicate grid");
+        var expected = McChunkBody.BuildYGrid(frame.heightsBytes, frame.basesBytes, 16, 16, null);
+        var water = McChunkBody.BuildWaterTop(frame.tilesBytes, frame.kinds.ToArray(), expected, 16, 16, null, 4);
+        McProjection.Publish(new McProjection(8, new[] {30,40,55,64,66,72,92,101,115}));
+        if (cache.Get(frame) == results[0]) throw new Exception("stale projection");
+        for (int i = 0; i < 256; i++)
+            if (results[0].Heights[i] != expected[i] || results[0].Water[i] != water[i])
+                throw new Exception("grid mismatch");
+
+        var server = new McListener();
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        for (int n = 0; n < 20; n++)
+        {
+            using (var ready = new ManualResetEvent(false))
+            using (var done = new ManualResetEvent(false))
+            {
+                server.Start(port, c => {
+                    var stream = c.GetStream();
+                    ready.Set();
+                    try { stream.ReadByte(); }
+                    finally { done.Set(); }
+                }, e => { throw e; });
+                using (var peer = new TcpClient(AddressFamily.InterNetwork))
+                {
+                    peer.Connect(IPAddress.Loopback, port);
+                    if (!ready.WaitOne(3000)) throw new Exception("accept timeout " + n);
+                    server.Stop();
+                    server.Stop();
+                    if (!done.WaitOne(3000)) throw new Exception("blocked reader");
+                }
+            }
+        }
+        Console.WriteLine("PASS: 32 grid readers, projection change, grid parity, 20 TCP restarts");
+    }
+}
+static class StructBlocks { public const int Farmland = 0; }
