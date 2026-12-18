@@ -137,9 +137,7 @@ public sealed class McServer
     const int DimensionTypeOverworld = 0;
 
     private readonly byte[] _configBlob;
-    private TcpListener _listener;
-    private Thread _acceptThread;
-    private volatile bool _running;
+    private readonly McListener _listener = new McListener();
     private long _connections;
     private long _active;
 
@@ -159,14 +157,10 @@ public sealed class McServer
 
     public bool Start()
     {
-        if (_running)
-        {
-            return true;
-        }
         try
         {
-            _listener = new TcpListener(IPAddress.Any, Port);
-            _listener.Start();
+            _listener.Start(Port, client => Handle(client, Interlocked.Increment(ref _connections)),
+                e => WbMcBridge.Main.Log("[mc] listener failed: " + e.Message));
         }
         catch (Exception e)
         {
@@ -175,9 +169,6 @@ public sealed class McServer
             return false;
         }
 
-        _running = true;
-        _acceptThread = new Thread(AcceptLoop) { IsBackground = true, Name = "McAccept" };
-        _acceptThread.Start();
         WbMcBridge.Main.Log("[mc] listening on :" + Port + " (protocol " + ProtocolVersion
             + ", " + BlocksPerTile + " blocks/tile, view " + ViewChunks + " chunks)");
         return true;
@@ -185,45 +176,8 @@ public sealed class McServer
 
     public void Stop()
     {
-        _running = false;
-        try
-        {
-            if (_listener != null)
-            {
-                _listener.Stop();
-            }
-        }
-        catch (Exception e)
-        {
-            WbMcBridge.Main.Log("[mc] stop listener failed: " + e.Message);
-        }
-        _listener = null;
+        _listener.Stop();
         WbMcBridge.Main.Log("[mc] stopped");
-    }
-
-    private void AcceptLoop()
-    {
-        while (_running)
-        {
-            TcpClient client;
-            try
-            {
-                client = _listener.AcceptTcpClient();
-            }
-            catch
-            {
-                if (!_running)
-                {
-                    return;
-                }
-                Thread.Sleep(200);
-                continue;
-            }
-
-            long connId = Interlocked.Increment(ref _connections);
-            var t = new Thread(() => Handle(client, connId)) { IsBackground = true, Name = "McConn" };
-            t.Start();
-        }
     }
 
     private void Handle(TcpClient client, long connId)
@@ -277,17 +231,6 @@ public sealed class McServer
         {
             LastError = e.Message;
             WbMcBridge.Main.Log("[mc] " + who + " failed: " + e.Message);
-        }
-        finally
-        {
-            try
-            {
-                client.Close();
-            }
-            catch (Exception e)
-            {
-                WbMcBridge.Main.Log("[mc] " + who + " close failed: " + e.Message);
-            }
         }
     }
 
@@ -1442,46 +1385,29 @@ public sealed class McServer
         sess.MapW = frame.w;
         sess.MapH = frame.h;
         sess.Bounds = new McWorldBounds(frame.w, frame.h, BlocksPerTile);
-        sess.Tiles = frame.tilesBytes;
-        sess.Heights = frame.heightsBytes;
-        sess.Bases = frame.basesBytes;
-        sess.Props = frame.propsBytes;
-        sess.Kinds = frame.kinds.ToArray();
-        sess.YGrid = McChunkBody.BuildYGrid(sess.Heights, sess.Bases, sess.MapW, sess.MapH, sess.YGrid);
-        sess.WaterTop = McChunkBody.BuildWaterTop(
-            sess.Tiles, sess.Kinds, sess.YGrid, sess.MapW, sess.MapH, sess.WaterTop, BlocksPerTile);
-        sess.Biomes = frame.biomesBytes;
-        sess.BiomeNames = frame.biomes != null ? frame.biomes.ToArray() : BiomeNamesEmpty;
-        sess.FrameSeq = frame.seq;
-        RefreshDh(sess);
+        RefreshFrame(sess, frame);
         return true;
     }
 
     private static void RefreshFrame(Session sess, WbFrame frame)
     {
-        if (frame.tilesBytes != null) sess.Tiles = frame.tilesBytes;
-        if (frame.heightsBytes != null) sess.Heights = frame.heightsBytes;
-        if (frame.basesBytes != null) sess.Bases = frame.basesBytes;
-        if (frame.propsBytes != null) sess.Props = frame.propsBytes;
-        if (frame.biomesBytes != null) sess.Biomes = frame.biomesBytes;
-        if (frame.kinds != null)
-        {
-            sess.Kinds = frame.kinds.ToArray();
-        }
-        sess.YGrid = McChunkBody.BuildYGrid(sess.Heights, sess.Bases, sess.MapW, sess.MapH, sess.YGrid);
-        sess.WaterTop = McChunkBody.BuildWaterTop(
-            sess.Tiles, sess.Kinds, sess.YGrid, sess.MapW, sess.MapH, sess.WaterTop, BlocksPerTile);
-        if (frame.biomes != null && frame.biomes.Count > 0)
-        {
-            sess.BiomeNames = frame.biomes.ToArray();
-        }
+        var grids = frame.terrain.Get(frame);
+        sess.Tiles = frame.tilesBytes;
+        sess.Heights = frame.heightsBytes;
+        sess.Bases = frame.basesBytes;
+        sess.Props = frame.propsBytes;
+        sess.Kinds = frame.kinds.ToArray();
+        sess.YGrid = grids.Heights;
+        sess.WaterTop = grids.Water;
+        sess.Biomes = frame.biomesBytes;
+        sess.BiomeNames = frame.biomes != null ? frame.biomes.ToArray() : BiomeNamesEmpty;
         sess.FrameSeq = frame.seq;
         RefreshDh(sess);
     }
 
     /// <summary>
     /// 把这一帧的只读数组交给 DH 会话（不拷贝）。
-    /// 只传 `WbFrame` 里的 `byte[]` 和本会话自己那份平滑后的 yGrid —— 采样时不碰 Unity。
+    /// 只传 `WbFrame` 里的 `byte[]` 和同版本共享的 yGrid —— 采样时不碰 Unity。
     /// </summary>
     private static void RefreshDh(Session sess)
     {

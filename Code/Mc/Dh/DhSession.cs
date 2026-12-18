@@ -79,11 +79,16 @@ namespace WbMcBridge
         // 帧数据
         // ------------------------------------------------------------------
 
-        /// <summary>地形变了就换视图；帧序号一变就把 section 缓存整批作废</summary>
+        /// <summary>仅地物变化时远景采样输入未变，可保留缓存</summary>
         public void Refresh(DhLodView view)
         {
             bool resized = _handshakeSent && _view != null && view != null &&
                 (_view.W != view.W || _view.H != view.H);
+            bool sameInput = _view != null && view != null &&
+                _view.YGrid == view.YGrid && _view.WaterTop == view.WaterTop &&
+                _view.Tiles == view.Tiles && _view.Biomes == view.Biomes &&
+                _view.BiomeNames != null && view.BiomeNames != null &&
+                _view.BiomeNames.Length == view.BiomeNames.Length;
             _view = view;
             if (resized) _handshakeSent = false;
             if (view == null)
@@ -93,9 +98,9 @@ namespace WbMcBridge
 
             if (view.Seq != _cacheSeq)
             {
-                _cache.Clear();
+                if (!sameInput) _cache.Clear();
                 _cacheSeq = view.Seq;
-                _seqUnixMs = NowUnixMs();
+                if (!sameInput) _seqUnixMs = NowUnixMs();
             }
         }
 

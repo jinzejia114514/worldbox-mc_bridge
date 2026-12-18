@@ -35,25 +35,24 @@ namespace WbMcBridge.Be
                 Width = frame.w;
                 Depth = frame.h;
                 int cells = checked(Width * Depth);
-                _tiles = Copy(frame.tilesBytes, cells);
-                byte[] heights = Copy(frame.heightsBytes, cells);
-                byte[] bases = Copy(frame.basesBytes, cells);
-                _props = Copy(frame.propsBytes, cells);
-                _biomes = Copy(frame.biomesBytes, cells);
+                _tiles = Layer(frame.tilesBytes, cells);
+                Layer(frame.heightsBytes, cells);
+                Layer(frame.basesBytes, cells);
+                _props = Layer(frame.propsBytes, cells);
+                _biomes = Layer(frame.biomesBytes, cells);
                 _kinds = frame.kinds == null ? Array.Empty<string>() : frame.kinds.ToArray();
                 _biomeNames = frame.biomes == null ? Array.Empty<string>() : frame.biomes.ToArray();
                 Bounds = new McWorldBounds(Width, Depth, Scale);
-                _heights = McChunkBody.BuildYGrid(heights, bases, Width, Depth, null);
-                _waterTop = McChunkBody.BuildWaterTop(_tiles, _kinds, _heights, Width, Depth, null, Scale);
+                var grids = frame.terrain.Get(frame);
+                _heights = grids.Heights;
+                _waterTop = grids.Water;
             }
 
-            private static byte[] Copy(byte[] data, int length)
+            private static byte[] Layer(byte[] data, int length)
             {
-                if (data == null) return null;
-                if (data.Length < length) throw new InvalidDataException("world frame array is incomplete");
-                var copy = new byte[length];
-                Buffer.BlockCopy(data, 0, copy, 0, length);
-                return copy;
+                if (data == null || data.Length < length)
+                    throw new InvalidDataException("world frame array is incomplete");
+                return data;
             }
 
             internal void FindSpawn(out int x, out int feetY, out int z)
