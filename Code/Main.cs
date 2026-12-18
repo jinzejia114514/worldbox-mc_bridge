@@ -74,6 +74,7 @@ namespace WbMcBridge
                 DirtyTiles.Install();
                 WbProjectileEvents.Install();
                 LiveView.Install();
+                CreativePlayerProtection.Install();
                 RpgRuntime.Install(_modFolder);
 
                 // 临时手段：把 WorldBox 的单位速度压下来（一格 = MC 四格，原速在 MC 里就是闪现）。
@@ -159,6 +160,14 @@ namespace WbMcBridge
             catch (Exception e)
             {
                 Log("[main] rollback live view: " + e.Message);
+            }
+            try
+            {
+                CreativePlayerProtection.Uninstall();
+            }
+            catch (Exception e)
+            {
+                Log("[main] rollback creative avatar filter: " + e.Message);
             }
             _mc = null;
             _latest = null;

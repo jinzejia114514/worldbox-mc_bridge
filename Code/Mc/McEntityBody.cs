@@ -20,6 +20,10 @@ public static class McEntityBody
 {
     // ---- clientbound play 包 id ----
     public const int PlayAddEntity = 1;
+    /// <summary>clientbound damage_event（0x1a）；客户端的 Entity.handleDamageEvent 会闪红并播放受伤音效。</summary>
+    public const int PlayDamageEvent = 26;
+    /// <summary>clientbound sound_entity_effect（0x67）；给 interaction 实体补原版受伤音效。</summary>
+    public const int PlaySoundEntity = 103;
     public const int PlaySetEntityData = 88;
     public const int PlayRemoveEntities = 66;
     public const int PlayTeleportEntity = 112;
@@ -182,6 +186,40 @@ public static class McEntityBody
         var b = new MemoryStream(8);
         McWire.WriteVarInt(b, entityId);
         b.WriteByte((byte)Angle(headYaw));
+        return b.ToArray();
+    }
+
+    /// <summary>
+    /// damage_event 包体：客户端收到后调用 entity.handleDamageEvent，对 LivingEntity（包括本地玩家）
+    /// 设置受击时间并播放对应音效。sourceTypeId 来自配置阶段下发的 damage_type 动态注册表；
+    /// 资源表里的 minecraft:generic 是 17。
+    /// </summary>
+    public static byte[] DamageEvent(int entityId, int damageTypeId = 17)
+    {
+        var b = new MemoryStream(16);
+        McWire.WriteVarInt(b, entityId);
+        McWire.WriteVarInt(b, damageTypeId);
+        McWire.WriteVarInt(b, 0);          // sourceCauseId：-1 可选值编码为 id+1 = 0
+        McWire.WriteVarInt(b, 0);          // sourceDirectId：同上
+        b.WriteByte(0);                    // sourcePosition Optional<Vec3>：缺席
+        return b.ToArray();
+    }
+
+    /// <summary>
+    /// sound_entity_effect 包体：在指定实体位置播放受伤音效。LivingEntity 的 damage_event
+    /// 已经自带音效；interaction 公告板不是 LivingEntity，需要单独发这条。
+    /// </summary>
+    public static byte[] HurtSoundEntity(int entityId)
+    {
+        var b = new MemoryStream(64);
+        McWire.WriteVarInt(b, 0);          // Holder.direct：0 后跟 SoundEvent 本体
+        McWire.WriteString(b, "minecraft:entity.generic.hurt");
+        b.WriteByte(0);                    // SoundEvent.fixedRange 缺席
+        McWire.WriteVarInt(b, 7);          // SoundSource.PLAYERS
+        McWire.WriteVarInt(b, entityId);
+        McWire.WriteFloat(b, 1.0f);        // volume
+        McWire.WriteFloat(b, 1.0f);        // pitch
+        McWire.WriteLong(b, 0L);           // seed
         return b.ToArray();
     }
 

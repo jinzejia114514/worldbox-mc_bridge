@@ -430,6 +430,7 @@ public sealed class McEntitySync
                 // 必须在移动分支的 continue 前做：站着不动的单位也可能长大或换职业。
                 UpdateRpgHumanVillager(s, a, sp);
             }
+            UpdateHurtFeedback(s, a, sp);
             double bx = a.x * blocksPerTile;
             double bz = BlockZFromTileY(a.y, mapH, blocksPerTile);
             double by = GroundY(yGrid, mapW, mapH, bx, bz, blocksPerTile, waterTop, a);
@@ -790,13 +791,52 @@ public sealed class McEntitySync
                 sp.Flip = a.flip;
             }
         }
-        if (a.hp != sp.Hp)
+    }
+
+    /// <summary>
+    /// 掉血反馈：普通实体发 damage_event（客户端 LivingEntity 会闪红并播放受伤音效）；
+    /// interaction 不是 LivingEntity，因此单独发 LiveView 闪红 op 5 和受伤音效实体包。
+    /// 回血只发轻微粒子，不发受击包。
+    /// </summary>
+    private static void UpdateHurtFeedback(NetworkStream s, WbActor a, Spawned sp)
+    {
+        if (sp == null || a == null)
         {
-            // type 56 无生命值动画，用粒子提示掉血/回血（不依赖 LivingEntity 元数据）。
-            Particle(s, sp.X, sp.Y + 1.1, sp.Z, sp.Hp > a.hp ? 5 : 42, 4);
-            sp.Hp = a.hp;
+            return;
         }
+        if (a.hp < sp.Hp)
+        {
+            if (sp.IsLiveView)
+            {
+                SendLiveHurtFlash(s, sp.EntityId);
+                byte[] sound = McEntityBody.HurtSoundEntity(sp.EntityId);
+                McWire.Send(s, McWire.Frame(McEntityBody.PlaySoundEntity,
+                    b => b.Write(sound, 0, sound.Length)));
+                Particle(s, sp.X, sp.Y + 1.1, sp.Z, 5, 4);
+            }
+            else
+            {
+                byte[] damage = McEntityBody.DamageEvent(sp.EntityId);
+                McWire.Send(s, McWire.Frame(McEntityBody.PlayDamageEvent,
+                    b => b.Write(damage, 0, damage.Length)));
+            }
+        }
+        else if (sp.IsLiveView && a.hp > sp.Hp)
+        {
+            Particle(s, sp.X, sp.Y + 1.1, sp.Z, 42, 4);
+        }
+        sp.Hp = a.hp;
         sp.MaxHp = a.max_hp;
+    }
+
+    private static void SendLiveHurtFlash(NetworkStream s, int entityId)
+    {
+        McWire.Send(s, McWire.Frame(LiveCustomPayloadPacket, b =>
+        {
+            McWire.WriteString(b, WbMcBridge.LiveView.Channel);
+            b.WriteByte(5);
+            McWire.WriteInt(b, entityId);
+        }));
     }
 
     /// <summary>

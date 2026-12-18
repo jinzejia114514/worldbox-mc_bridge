@@ -39,6 +39,7 @@ public final class BridgeView implements ClientModInitializer {
         final class_1011 pixels=new class_1011(SIDE,SIDE,false);
         final class_1043 texture=new class_1043(pixels);
         boolean flip;
+        long hurtUntil;
         Frame(int eid) {
             id=class_2960.method_60655("wbmc","view/"+eid);
             client().method_1531().method_4616(id,texture);
@@ -82,6 +83,10 @@ public final class BridgeView implements ClientModInitializer {
                 pending.add(new Request(eid,b.getShort()));
             if(op==3 && b.remaining()==BYTES+1 && frames.size()<1024)
                 frames.computeIfAbsent(eid,Frame::new).update(b);
+            if(op==5 && b.remaining()==4) {
+                Frame f=frames.get(b.getInt());
+                if(f!=null)f.hurtUntil=System.currentTimeMillis()+250L;
+            }
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler,mc)->{
             active=false; pending.clear(); rendered=false;
@@ -152,14 +157,15 @@ public final class BridgeView implements ClientModInitializer {
                 var mat=matrices.method_23760().method_23761();
                 var out=ctx.consumers().getBuffer(class_1921.method_23578(f.id));
                 float l=f.flip?1:0,r=1-l;
-                vertex(out,mat,-x,-y,l,0);vertex(out,mat,x,-y,r,0);
-                vertex(out,mat,x,y,r,1);vertex(out,mat,-x,y,l,1);
+                int color=System.currentTimeMillis()<f.hurtUntil?0xFFFF6060:-1;
+                vertex(out,mat,-x,-y,l,0,color);vertex(out,mat,x,-y,r,0,color);
+                vertex(out,mat,x,y,r,1,color);vertex(out,mat,-x,y,l,1,color);
                 if(!rendered){rendered=true;System.out.println("[WBMC] Drawing WorldBox entity "+pair.getKey()+" size="+(2*x)+"x"+(2*y));}
             } finally { matrices.method_22909(); }
         }
     }
-    static void vertex(class_4588 out,Matrix4f m,float x,float y,float u,float v) {
-        out.method_22918(m,x,y,0).method_39415(-1).method_22913(u,v)
+    static void vertex(class_4588 out,Matrix4f m,float x,float y,float u,float v,int color) {
+        out.method_22918(m,x,y,0).method_39415(color).method_22913(u,v)
             .method_22922(655360).method_60803(15728880).method_22914(0,0,1);
     }
 }

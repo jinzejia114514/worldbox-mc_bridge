@@ -301,6 +301,21 @@ namespace WbMcBridge.Rpg
             }
         }
 
+        /// <summary>当前主手是否拿着 RPG 指南成书；只读，不消费用物队列。</summary>
+        internal static bool IsHeldGuideBook(RpgLease lease)
+        {
+            lock (Gate)
+            {
+                if (!IsCurrentLeaseLocked(lease) || !lease.Started ||
+                    lease.LifeState != RpgLifeState.Alive || lease.Inventory == null)
+                {
+                    return false;
+                }
+                RpgStack held = lease.Inventory.GetSlot(RpgInventory.MainSlotCount + lease.SelectedHotbar);
+                return held != null && held.Key == RpgTownRules.ItemGuide;
+            }
+        }
+
         internal static void RequestUseItem(RpgLease lease, int hand)
         {
             if (hand != 0) return;       // P2 只接主手；副手 45 不参与玩法

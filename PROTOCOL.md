@@ -37,24 +37,27 @@ play:
 | `chunk_batch_finished` | 12 | `chunk_batch_received` | 8 |
 | `chunk_batch_start` | 13 | `custom_payload` | 18 |
 | `custom_payload` | 25 | `debug_sample_subscription`（不是插件载荷） | 19 |
-| `entity_event`（`entity_status`） | 31 | `interact`（`use_entity`） | 22 |
-| `explode` | 32 | `keep_alive` | 24 |
-| `game_event` | 34 | | |
+| `damage_event` | 26 | `interact`（`use_entity`） | 22 |
+| `entity_event`（`entity_status`） | 31 | `keep_alive` | 24 |
+| `explode` | 32 | `move_player_pos` | 26 |
+| `game_event` | 34 | `move_player_pos_rot` | 27 |
+| `hurt_animation` | 36 | `move_player_rot` | 28 |
+| `initialize_border`（`initialize_world_border`） | 37 | `swing` | 54 |
+| `keep_alive` | 38 | | |
+| `level_chunk_with_light` | 39 | | |
 | `level_particles` | 41 | | |
-| `hurt_animation` | 36 | `move_player_pos` | 26 |
-| `initialize_border`（`initialize_world_border`） | 37 | `move_player_pos_rot` | 27 |
-| `keep_alive` | 38 | `move_player_rot` | 28 |
-| `level_chunk_with_light` | 39 | `swing` | 54 |
 | `login` | 43 | | |
 | `move_entity_pos`（`rel_entity_move`） | 46 | | |
 | `move_entity_pos_rot`（`entity_move_look`） | 47 | | |
 | `move_entity_rot`（`entity_look`） | 48 | | |
+| `open_book` | 50 | | |
 | `player_position` | 64 | | |
 | `remove_entities` | 66 | | |
 | `rotate_head` | 72 | | |
 | `set_chunk_cache_center` | 84 | | |
 | `set_chunk_cache_radius`（`update_view_distance`） | 85 | | |
 | `set_entity_data` | 88 | | |
+| `sound_entity_effect` | 103 | | |
 | `teleport_entity` | 112 | | |
 
 ## 实体包体
@@ -106,6 +109,9 @@ LiveView 客户端确认后，[McEntitySync.cs](Code/Mc/McEntitySync.cs) 会把�
 | cb | 3 | `i32 entityId`、`bool flip`、4096 字节（32×32 RGBA）WorldBox 主贴图 |
 | sb | 2 | `u16 item=0`、4096 字节（32×32 RGBA）MC 玩家皮肤帧；每会话最多接收三帧 |
 | cb | 1 | 仅保留给请求 MC 单位外观（当前版本没有 MC 独立物种，不发送） |
+| cb | 5 | `i32 entityId`：该 interaction 单位受击，客户端公告板红色染色约 250ms |
+
+interaction 不是 LivingEntity，收到普通 `damage_event` 不会触发受击反应；`wbmc:view` op 5 负责闪红，服务端另外向同一客户端发 `sound_entity_effect`(cb 103) 播放 `minecraft:entity.generic.hurt`。普通原版实体和 RPG 自己则直接发 `damage_event`(cb 26，`sourceTypeId=minecraft:generic`，当前配置注册表 id 17)。
 
 - 服务端在 configuration 的 `minecraft:register` 中登记 `distant_horizons:msg\0wbmc:view`，在 play 中再发一次 `minecraft:register(wbmc:view)` 和 `wbmc:view` 的 `[4,6]` 握手。
 - 客户端只有收到 `[4,6]` 后才回 `[0]`；播放器皮肤帧的 `item=0` 由客户端渲染本地玩家得到，服务器将其绑定到该连接的 WorldBox 化身。
@@ -115,6 +121,12 @@ LiveView 客户端确认后，[McEntitySync.cs](Code/Mc/McEntitySync.cs) 会把�
 
 - [WbFrame.cs](Code/WbFrame.cs) 的 `WbSnapshot.TickActors` 在单位采样轮次读取 `MapBox.projectiles.list`，最多发布 512 个 `WbShot { x, y, h, particle }`；[WbProjectileEvents.cs](Code/WbProjectileEvents.cs) 只在火球、等离子球、炮弹等投射物 `targetReached` 后排队记录 `WbBlast`，不修改伤害/地形。
 - [McEntitySync.cs](Code/Mc/McEntitySync.cs) 按连接玩家位置过滤，投射物发 `level_particles`（cb 41，最多 64 个/快照），爆炸发 `explode`（cb 32，最多 16 个/快照，power 上限 8，不附带方块破坏列表）。每个连接只比较列表引用，不重复发送同一采样。
+
+## 受击反馈与成书
+
+- 实体 HP 下降：普通实体发 `damage_event`(cb 26) 包体：`VarInt entityId`、`VarInt damageTypeId=17`、`VarInt sourceCauseId+1=0`、`VarInt sourceDirectId+1=0`、`bool sourcePositionPresent=0`。客户端 LivingEntity 路径会设置 `hurtTime=10` 并播放受伤音效；interaction 走 `wbmc:view` op 5 + `sound_entity_effect`(cb 103，direct sound holder、SoundSource=7/PLAYERS、entityId、volume=1、pitch=1、seed=0)。
+- RPG 玩家自己受伤时由状态投影比较前后血量，下降时给 `sess.SelfId` 发同一 `damage_event`，客户端会显示本地受伤泛红/音效。
+- 指南成书组件 `written_book_content`(id 34) 内容为 Filterable title、author、generation=0、pages(Component NBT + 可选过滤内容)、resolved=true。客户端不会自行打开 written book，服务端必须在主手 `use_item`(sb 57) 或 `use_item_on`(sb 56) 收到后发 `open_book`(cb 50)：仅一个 `VarInt hand`。
 
 ## 区块包体
 

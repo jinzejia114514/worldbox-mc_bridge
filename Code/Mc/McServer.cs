@@ -70,6 +70,7 @@ public sealed class McServer
     const int PlayBlockChangedAck = 5;
     const int PlayBlockChange = 9;
     const int PlayCommands = 17;
+    const int PlayOpenBook = 50;                // open_book（hand VarInt）
     const int PlayKeepAlive = 38;
     const int PlaySystemChat = 108;
     const int PlayTabList = 109;               // RPG TAB 头/脚状态（正常模式不发送）
@@ -985,6 +986,13 @@ public sealed class McServer
                     McWire.Send(sess.S, McWire.Frame(PlayBlockChangedAck,
                         b => McWire.WriteVarInt(b, sequence)));
                 }
+                if (hand == 0 && WbMcBridge.Rpg.RpgRuntime.IsHeldGuideBook(sess.Lease))
+                {
+                    // 原版成书由服务端发 open_book，客户端才创建 BookViewScreen。
+                    McWire.Send(sess.S, McWire.Frame(PlayOpenBook,
+                        b => McWire.WriteVarInt(b, hand)));
+                    return true;
+                }
                 WbMcBridge.Rpg.RpgRuntime.RequestUseItem(sess.Lease, hand);
                 return true;
             }
@@ -1080,6 +1088,13 @@ public sealed class McServer
                 }
                 catch { return true; }
                 if (hand != 0) return true;
+                if (WbMcBridge.Rpg.RpgRuntime.IsHeldGuideBook(sess.Lease))
+                {
+                    // 右键瞄准方块时客户端发 use_item_on；原版成书同样应由服务端打开。
+                    McWire.Send(sess.S, McWire.Frame(PlayOpenBook,
+                        b => McWire.WriteVarInt(b, hand)));
+                    return true;
+                }
                 if (double.IsNaN(hitFx) || double.IsInfinity(hitFx) || double.IsNaN(hitFy) ||
                     double.IsInfinity(hitFy) || double.IsNaN(hitFz) || double.IsInfinity(hitFz))
                     return true;
@@ -1898,6 +1913,15 @@ public sealed class McServer
             WbMcBridge.Rpg.McRpgTextWire.WriteTabList(b, header, footer)));
     }
 
+    /// <summary>给本地玩家本人发原版 damage_event：客户端会闪红并播放受伤音效。</summary>
+    private static void SendRpgDamageFeedback(Session sess)
+    {
+        if (sess == null || sess.S == null) return;
+        byte[] damage = McEntityBody.DamageEvent(sess.SelfId);
+        McWire.Send(sess.S, McWire.Frame(McEntityBody.PlayDamageEvent,
+            b => b.Write(damage, 0, damage.Length)));
+    }
+
     /// <summary>
     /// RPG 状态投影：活着时按 WorldBox 化身 HP 比例发红心（至少保留一小格），
     /// 本体确认死亡才发 0 并只触发一次死亡界面；经验按档位重算显示。
@@ -1916,6 +1940,10 @@ public sealed class McServer
         {
             if (!sess.RpgDeathSent || sess.RpgLastSentLifeId != view.LifeId)
             {
+                if (sess.RpgLastSentLifeId == view.LifeId && sess.RpgLastSentHp > 0)
+                {
+                    SendRpgDamageFeedback(sess);
+                }
                 sbyte food = (sbyte)Math.Max(0, Math.Min(20, view.Food));
                 McWire.Send(sess.S, McWire.Frame(PlaySetHealth,
                     b => WbMcBridge.Rpg.McRpgStateWire.WriteSetHealth(b, 0f, food, 0f)));
@@ -1952,6 +1980,11 @@ public sealed class McServer
             ? Math.Max(1f, Math.Min(20f, view.Hp / (float)view.MaxHp * 20f))
             : 1f;
         int healthKey = (int)Math.Round(health * 1000f);
+        bool healthDropped = sess.RpgLastSentHp >= 0 && healthKey < sess.RpgLastSentHp;
+        if (healthDropped)
+        {
+            SendRpgDamageFeedback(sess);
+        }
         if (healthKey != sess.RpgLastSentHp || view.Food != sess.RpgLastSentFood)
         {
             sbyte food = (sbyte)Math.Max(0, Math.Min(20, view.Food));

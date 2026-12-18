@@ -66,6 +66,19 @@ namespace WbMcBridge
             }
         }
 
+        /// <summary>单位 id 是否属于当前受保护的创造/旁观玩家化身（不含 RPG 生存化身）。</summary>
+        public static bool IsAvatar(long unitId)
+        {
+            if (unitId <= 0L)
+            {
+                return false;
+            }
+            lock (_lock)
+            {
+                return _avatarIds.ContainsValue(unitId);
+            }
+        }
+
         /// <summary>
         /// 无敌状态的续期间隔（秒）。WorldBox 的状态是带计时的，
         /// 到期就没了，所以每几秒补一次。
