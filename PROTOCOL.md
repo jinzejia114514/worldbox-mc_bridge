@@ -110,12 +110,13 @@ LiveView 客户端确认后，[McEntitySync.cs](Code/Mc/McEntitySync.cs) 会把�
 | sb | 2 | `u16 item=0`、4096 字节（32×32 RGBA）MC 玩家皮肤帧；每会话最多接收三帧 |
 | cb | 1 | 仅保留给请求 MC 单位外观（当前版本没有 MC 独立物种，不发送） |
 | cb | 5 | `i32 entityId`：该 interaction 单位受击，客户端公告板红色染色约 250ms |
+| cb | 6 | `i32 entityId`：该 interaction 单位死亡，客户端公告板播放倒地旋转/淡出动画；服务端保留实体约 1.5 秒后删除 |
 
-interaction 不是 LivingEntity，收到普通 `damage_event` 不会触发受击反应；`wbmc:view` op 5 负责闪红，服务端另外向同一客户端发 `sound_entity_effect`(cb 103) 播放 `minecraft:entity.generic.hurt`。普通原版实体和 RPG 自己则直接发 `damage_event`(cb 26，`sourceTypeId=minecraft:generic`，当前配置注册表 id 17)。
+interaction 不是 LivingEntity，收到普通 `damage_event` 不会触发受击反应；`wbmc:view` op 5 负责闪红，op 6 负责死亡倒地/淡出动画，服务端另外向同一客户端发 `sound_entity_effect`(cb 103) 播放 `minecraft:entity.generic.hurt`。普通原版实体和 RPG 自己则直接发 `damage_event`(cb 26，`sourceTypeId=minecraft:generic`，当前配置注册表 id 17)。
 
 ## 生物声音通道（`wbmc:sound`）
 
-[WbCreatureSounds.cs](Code/WbCreatureSounds.cs) 钩住原版 `MusicBox.playSound(string,float,float,bool,bool)`，在其内部调用 `MusicBox.PlayOneShot(GUID, Vector3, bool)` 时接管生物事件（`event:/SFX/UNITS/...`、带有效坐标）。有 LiveView 客户端在线时，[WbAudioStreams.cs](Code/WbAudioStreams.cs) 自己创建并启动 FMOD `EventInstance`，在 `ChannelGroup` 的 `FADER` 位置挂自定义 DSP；DSP 的 read 回调读取当前播放的浮点样本、下混为单声道 s16le 写入环形缓冲，主线程 `Pump()` 再切成包。FMOD 事件结束后流停止并释放实例。这是运行时音频样本抓取，不是事件名映射。
+[WbCreatureSounds.cs](Code/WbCreatureSounds.cs) 直接在 `MusicBox.playSound(string,WorldTile,...)` 和 `MusicBox.playSound(string,float,float,...)` 两个前缀中接管生物事件（`event:/SFX/UNITS/...`、带有效坐标），不依赖内部 `PlayOneShot` 二次 Harmony 钩子，也不受 WorldBox 镜头可见性/低画质过滤影响。有 LiveView 客户端在线时，[WbAudioStreams.cs](Code/WbAudioStreams.cs) 用事件路径取得同一 GUID，自己创建并启动 FMOD `EventInstance`，在 `ChannelGroup` 的 `FADER` 位置挂自定义 DSP；DSP 的 read 回调读取当前播放的浮点样本、下混为单声道 s16le 写入环形缓冲，主线程 `Pump()` 再切成包。FMOD 事件结束后流停止并释放实例。这是运行时音频样本抓取，不是事件名映射。
 
 每个开启了 LiveView 的会话按本连接玩家位置筛选新流，收到 `custom_payload` 的 `wbmc:sound` 载荷（通道名之后直接是字节，无额外长度字段）：
 

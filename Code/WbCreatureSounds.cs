@@ -21,9 +21,22 @@ public static class WbCreatureSounds
     private static readonly object Gate = new object();
     private static readonly Queue<WbSound> Pending = new Queue<WbSound>();
     private static bool _installed;
+    private static bool _captureLogged;
+    private static bool _seenLogged;
+    private static bool _guidErrorLogged;
 
     [ThreadStatic]
-    private static bool _captureCreature;
+    private static bool _skipPostfix;
+
+    [ThreadStatic]
+    private static long _soundActorId;
+
+    [ThreadStatic]
+    private static Stack<long> _soundActorStack;
+
+    private const BindingFlags AnyInstance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+    private static readonly FieldInfo ActorDataField = typeof(Actor).GetField("data", AnyInstance);
+    private static readonly PropertyInfo ActorIdProperty = typeof(ActorData).GetProperty("id", AnyInstance);
 
     public static bool Installed { get { return _installed; } }
 
@@ -35,8 +48,8 @@ public static class WbCreatureSounds
         }
         MethodInfo target = AccessTools.Method(typeof(MusicBox), "playSound",
             new[] { typeof(string), typeof(float), typeof(float), typeof(bool), typeof(bool) });
-        MethodInfo oneShot = AccessTools.Method(typeof(MusicBox), "PlayOneShot",
-            new[] { typeof(FMOD.GUID), typeof(UnityEngine.Vector3), typeof(bool) });
+        MethodInfo tileTarget = AccessTools.Method(typeof(MusicBox), "playSound",
+            new[] { typeof(string), typeof(WorldTile), typeof(bool), typeof(bool) });
         if (target == null)
         {
             Main.Log("[sound] MusicBox.playSound(float,float) not found; creature sounds off");
@@ -47,20 +60,32 @@ public static class WbCreatureSounds
             Harmony harmony = new Harmony(HarmonyId);
             MethodInfo prefix = AccessTools.Method(typeof(WbCreatureSounds), nameof(PlaySoundPrefix));
             MethodInfo postfix = AccessTools.Method(typeof(WbCreatureSounds), nameof(Postfix));
-            MethodInfo finalizer = AccessTools.Method(typeof(WbCreatureSounds), nameof(PlaySoundFinalizer));
             harmony.Patch(target,
                 prefix: new HarmonyMethod(prefix),
-                postfix: new HarmonyMethod(postfix),
-                finalizer: new HarmonyMethod(finalizer));
-            if (oneShot == null)
+                postfix: new HarmonyMethod(postfix));
+            if (tileTarget != null)
             {
-                Main.Log("[sound] MusicBox.PlayOneShot(GUID,Vector3,bool) not found; PCM capture off");
+                MethodInfo tilePrefix = AccessTools.Method(typeof(WbCreatureSounds), nameof(PlaySoundTilePrefix));
+                harmony.Patch(tileTarget, prefix: new HarmonyMethod(tilePrefix));
             }
             else
             {
-                MethodInfo capture = AccessTools.Method(typeof(WbCreatureSounds), nameof(PlayOneShotPrefix));
-                harmony.Patch(oneShot, prefix: new HarmonyMethod(capture));
+                Main.Log("[sound] MusicBox.playSound(WorldTile) not found; tile-event capture off");
             }
+            PatchSoundSource(harmony, "playDeathSound",
+                AccessTools.Method(typeof(Actor), "playDeathSound", new[] { typeof(Actor) }));
+            PatchSoundSource(harmony, "playIdleSound",
+                AccessTools.Method(typeof(Actor), "playIdleSound", Type.EmptyTypes));
+            PatchSoundSource(harmony, "makeSpawnSound",
+                AccessTools.Method(typeof(Actor), "makeSpawnSound", new[] { typeof(bool) }));
+            PatchSoundSource(harmony, "makeSoundAttack",
+                AccessTools.Method(typeof(Actor), "makeSoundAttack", Type.EmptyTypes));
+            PatchSoundSource(harmony, "getHit",
+                AccessTools.Method(typeof(Actor), "getHit", new[]
+                {
+                    typeof(float), typeof(bool), typeof(AttackType), typeof(BaseSimObject),
+                    typeof(bool), typeof(bool), typeof(bool)
+                }));
             _installed = true;
             Main.Log("[sound] WorldBox creature sound observer installed");
         }
@@ -97,91 +122,199 @@ public static class WbCreatureSounds
         WbAudioStreams.Clear();
     }
 
-    private static void PlaySoundPrefix(string __0, float __1, float __2)
+    private static void PatchSoundSource(Harmony harmony, string name, MethodInfo target)
     {
-        _captureCreature = false;
+        if (target == null)
+        {
+            Main.Log("[sound] Actor." + name + " not found; source actor filter incomplete");
+            return;
+        }
+        MethodInfo prefix = AccessTools.Method(typeof(WbCreatureSounds), nameof(SoundSourcePrefix));
+        MethodInfo finalizer = AccessTools.Method(typeof(WbCreatureSounds), nameof(SoundSourceFinalizer));
+        harmony.Patch(target,
+            prefix: new HarmonyMethod(prefix),
+            finalizer: new HarmonyMethod(finalizer));
+    }
+
+    private static long ActorIdOf(Actor actor)
+    {
+        if (actor == null || ActorDataField == null || ActorIdProperty == null)
+        {
+            return -1L;
+        }
         try
         {
-            if (!WbSnapshot.WantActors || !McEntitySync.AnyLiveViewers)
-            {
-                return;
-            }
-            if (string.IsNullOrEmpty(__0) || !__0.StartsWith(Prefix, StringComparison.Ordinal))
-            {
-                return;
-            }
-            if (!MusicBox.sounds_on || __1 < 0f || __2 < 0f)
-            {
-                return;
-            }
-            _captureCreature = true;
+            object data = ActorDataField.GetValue(actor);
+            object id = data != null ? ActorIdProperty.GetValue(data, null) : null;
+            return id is long value ? value : -1L;
         }
         catch
         {
-            _captureCreature = false;
+            return -1L;
         }
     }
 
-    private static void PlaySoundFinalizer()
+    private static void SoundSourcePrefix(Actor __instance)
     {
-        _captureCreature = false;
-    }
-
-    /// <summary>
-    /// playSound 内部紧接着调用 PlayOneShot。只有这个线程标记为生物音效且插件在线时，
-    /// 才由 WbAudioStreams 自己创建并启动事件实例，再挂 DSP 抓 PCM；否则放行原版。
-    /// </summary>
-    private static bool PlayOneShotPrefix(FMOD.GUID __0, UnityEngine.Vector3 __1, bool __2,
-        ref FMOD.Studio.EventInstance __result)
-    {
-        if (!_captureCreature || !__2)
+        if (_soundActorStack == null)
         {
-            return true;
+            _soundActorStack = new Stack<long>();
         }
+        _soundActorStack.Push(_soundActorId);
+        _soundActorId = ActorIdOf(__instance);
+    }
+
+    private static void SoundSourceFinalizer()
+    {
+        if (_soundActorStack != null && _soundActorStack.Count > 0)
+        {
+            _soundActorId = _soundActorStack.Pop();
+        }
+    }
+
+    private static bool TryCaptureCreature(string path, float x, float y)
+    {
+        if (!WbSnapshot.WantActors || !McEntitySync.AnyLiveViewers)
+        {
+            return false;
+        }
+        if (string.IsNullOrEmpty(path) || !path.StartsWith(Prefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        if (!McEntitySync.AnyAudioViewerNearTile(x, y))
+        {
+            return false;
+        }
+        if (!_seenLogged)
+        {
+            _seenLogged = true;
+            Main.Log("[sound] creature playSound seen: " + path + " sounds_on=" + MusicBox.sounds_on);
+        }
+        if (!MusicBox.sounds_on || x < 0f || y < 0f)
+        {
+            return false;
+        }
+
+        FMOD.GUID guid;
         try
         {
-            FMOD.Studio.EventInstance instance;
-            if (WbAudioStreams.TryPlay(__0, __1, out instance))
-            {
-                __result = instance;
-                return false;
-            }
+            guid = FMODUnity.RuntimeManager.PathToGUID(path);
         }
         catch (Exception e)
         {
-            Main.Log("[sound] PCM playback hook: " + e.Message);
+            if (!_guidErrorLogged)
+            {
+                _guidErrorLogged = true;
+                Main.Log("[sound] event GUID lookup failed: " + path + ": " + e.Message);
+            }
+            return false;
+        }
+
+        FMOD.Studio.EventInstance instance;
+        long sourceActor = _soundActorId > 0L ? _soundActorId : -1L;
+        if (!WbAudioStreams.TryPlay(guid, new UnityEngine.Vector3(x, y, 0f), sourceActor, out instance))
+        {
+            return false;
+        }
+        if (!_captureLogged)
+        {
+            _captureLogged = true;
+            Main.Log("[sound] creature PCM capture active: " + path);
         }
         return true;
     }
 
+    /// <summary>
+    /// 在带 WorldTile 的 playSound 入口直接接管，绕过 WorldBox 的可见性/低画质过滤，
+    /// MC 附近单位即使不在 WorldBox 镜头里也能同步真实 PCM。
+    /// </summary>
+    private static bool PlaySoundTilePrefix(string __0, WorldTile __1)
+    {
+        try
+        {
+            if (__1 == null)
+            {
+                return true;
+            }
+            float x = __1.pos.x;
+            float y = __1.pos.y;
+            if (!TryCaptureCreature(__0, x, y))
+            {
+                return true;
+            }
+            QueueMapped(__0, x, y);
+            return false; // 跳过原方法，不再进入 5 参数重载
+        }
+        catch (Exception e)
+        {
+            Main.Log("[sound] tile PCM capture hook: " + e.Message);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 直接调用 5 参数 playSound(string,float,float,...) 的入口同样接管；
+    /// 插件在线时用同一事件 GUID 自己创建、启动并挂 DSP 抓 PCM，返回 false 跳过原版。
+    /// </summary>
+    private static bool PlaySoundPrefix(string __0, float __1, float __2)
+    {
+        _skipPostfix = false;
+        try
+        {
+            if (!TryCaptureCreature(__0, __1, __2))
+            {
+                return true;
+            }
+            // 同一服务器可能还有未装插件的客户端，旧映射回退仍要入队。
+            QueueMapped(__0, __1, __2);
+            _skipPostfix = true;
+            return false;
+        }
+        catch (Exception e)
+        {
+            Main.Log("[sound] PCM capture hook: " + e.Message);
+            return true;
+        }
+    }
+
+    private static void QueueMapped(string path, float x, float y)
+    {
+        if (!TryMap(path, out string sound, out float pitch))
+        {
+            return;
+        }
+        lock (Gate)
+        {
+            if (Pending.Count >= MaxPending)
+            {
+                return;
+            }
+            Pending.Enqueue(new WbSound
+            {
+                x = x,
+                y = y,
+                sound = sound,
+                volume = 1f,
+                pitch = pitch,
+            });
+        }
+    }
+
     private static void Postfix(string __0, float __1, float __2)
     {
-        _captureCreature = false;
+        if (_skipPostfix)
+        {
+            _skipPostfix = false;
+            return;
+        }
         try
         {
             if (!WbSnapshot.WantActors || string.IsNullOrEmpty(__0) || __1 < 0f || __2 < 0f)
             {
                 return;
             }
-            if (!TryMap(__0, out string sound, out float pitch))
-            {
-                return;
-            }
-            lock (Gate)
-            {
-                if (Pending.Count >= MaxPending)
-                {
-                    return;
-                }
-                Pending.Enqueue(new WbSound
-                {
-                    x = __1,
-                    y = __2,
-                    sound = sound,
-                    volume = 1f,
-                    pitch = pitch,
-                });
-            }
+            QueueMapped(__0, __1, __2);
         }
         catch (Exception e)
         {

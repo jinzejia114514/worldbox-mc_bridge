@@ -52,49 +52,22 @@ Java 客户端默认使用原版实体映射显示 WorldBox 单位。想让 Worl
    .\tools\build-fabric.ps1 -Profile 'Minecraft版本目录' -Jdk 'JDK21目录'
    ```
 
-3. 把生成的 `bin/wbmc-view-0.6.1-rc3.jar` 放进该配置的 `mods` 文件夹，连同 Fabric API。插件同时承载 `wbmc:sound` 通道：WorldBox 的生物叫声、攻击声、受击声和死亡声由服务端在运行时从 FMOD 事件抓取真实 PCM，经通道实时流到客户端，由客户端直接播放；不向 MC 模组写入任何 WorldBox 音频资源，也不是把事件映射成原版声音。未装插件时服务端改发原版 `sound_effect` 包兜底。
+3. 把生成的 `bin/wbmc-view-0.6.1-rc5.jar` 放进该配置的 `mods` 文件夹，连同 Fabric API。插件同时承载 `wbmc:sound` 通道：WorldBox 的生物叫声、攻击声、受击声和死亡声由服务端在运行时从 FMOD 事件抓取真实 PCM，经通道实时流到客户端，由客户端直接播放；不向 MC 模组写入任何 WorldBox 音频资源，也不是把事件映射成原版声音。未装插件时服务端改发原版 `sound_effect` 包兜底。
 4. 重新连接本地 `127.0.0.1:25565`。服务端在 play 阶段发起 `wbmc:view` 握手，只有收到客户端确认后才为 WorldBox 单位改用 `interaction` 公告板实体；`interaction` 的宽度、高度和响应元数据按采集到的 WorldBox 贴图比例同步，客户端用它绘制公告板和命中箱。
 
 客户端没有安装插件、插件被禁用，或某个单位暂时没有取到贴图时，该会话/单位继续使用现有的原版实体映射（人类→村民等），不需要切换服务端配置。插件自身校对连接必须来自本机回环地址，非本地连接保持回退。
 
-## Java RPG 实验设置
+## Java RPG
 
-> 当前为仅完成离线核对、尚未实机验证的实验设置。默认关闭；关闭时沿用现有 Java 创造模式流程。确认测试世界和存档副本后，再按下面的步骤启用。
+Java RPG 模式默认为关闭；关闭时保持原 Java 创造模式流程。
 
-1. 把模组目录里的 [rpg.example.json](rpg.example.json) 复制为同目录下的 `rpg.json`，修改后再把 `"Enabled"` 设为 `true`。默认的 `"Enabled": false` 表示不启用 RPG，仍保持原来的 Java 创造模式行为。
-2. 填好世界绑定：
-   - `WorldKey` 是这个测试存档专用的稳定 ID，必须是 32 位十六进制字符、不带连字符的 UUID（`N` 格式）。不要把示例值用到真实存档；可以用 PowerShell 的 `[guid]::NewGuid().ToString("N")` 或 Python 的 `uuid.uuid4().hex` 生成，并固定写在这个存档的配置里。
-   - `SaveDirectory` 填该存档的**绝对目录**。Windows 上通常在 `C:\Users\<用户名>\AppData\LocalLow\mkarpenko\WorldBox\saves\saveN`（自动存档在 `autosaves` 下）；目录里应有该世界的 `map.wbox`。注意 `worldbox_Data` 不是这里说的存档目录。
-   - `TemporaryWorld` 默认 `false`，用于绑定上面的保存世界。改成 `true` 时仅用于临时实验，此时必须让 `WorldKey` 和 `SaveDirectory` 留空。
-   - `AllowRemote` 默认 `false`，只在本机回环地址联机。设为 `true` 只应用于隔离、可信的测试网络，不要把端口直接暴露到公网。
-3. `CityId` 可以填 `0` 让运行库自动从当前加载世界里随机挑一座有效城市（有辖区和王国）；选中的城市也决定默认出生点，世界加载后如果暂时还没有城市，登录不会受阻，等城市出现后会自动绑定。只有想固定城市时才从存档读出 `CityId`（十进制正整数）：
-   - `map.wbox` 是 zlib 压缩的 JSON，不是 zip。解压后，在 `cities` 数组里按城市名找到目标城市，记下该元素的 `id`，填入 `CityId`（十进制正整数）。
-   - 在 `buildings` 数组里找 `"asset_id": "bonfire"` 且 `"cityID"` 等于上面城市 ID 的篝火，记下它的 `mainX`、`mainY`，分别填入 `CampX`、`CampY`。这两个值是 WorldBox 的格子坐标（`WorldTile.x/y`），必须是整数。
-   - 也可以用只读命令直接打印（不会改存档）：
+在 WorldBox 底栏打开「MC 桥接」标签页，点击模式按钮在「Java 创造」和「Java RPG 开启」之间切换，再点「保存并应用」。应用前需要先断开 MC 客户端，并等待世界加载和角色结算完成。
 
-     ```powershell
-     python -c "import sys,zlib,json; b=open(sys.argv[1],'rb').read(); d=json.loads(zlib.decompress(b)); print('cities:', [(c.get('id'), c.get('name')) for c in d.get('cities', [])]); print('bonfires:', [(x.get('cityID'), x.get('mainX'), x.get('mainY')) for x in d.get('buildings', []) if x.get('asset_id') == 'bonfire'])"
-     ```
-
-     把命令最后的参数换成实际的 `map.wbox` 路径。`cities[].id` 与 `buildings[].cityID` 相等的那条 `bonfire` 记录就是同一座城市；若有多条同名城市，请结合城市名、世界中的位置和 `cityID` 交叉确认。
-   - 也可以让 `CampX`、`CampY` 都保持 `-1`，此时运行时会用选中城市的锚格作为出生点（优先存活的篝火，否则城市建筑）；`CityId` 为 `0` 时选中的也是随机城市。若要显式指定营地锚格，两者要么都填有效坐标，要么都填 `-1`，不能只填一个。
-4. 城镇玩法锚点（可选）：
-   - `WorkbenchX/WorkbenchY` 是右键打开工作台制作菜单的 WorldBox 锚格；都留 `-1` 时退回城市锚格。和营地坐标一样，两者要么都填有效整数，要么都为 `-1`。
-   - `ResourceNodes` 是野外采集点数组（最多 64 个）。每项 `NodeId` 在本配置内唯一；`TileX/TileY` 是该资源建筑的真实 WorldBox 主格；`AssetId` 必须等于本体 `BuildingAsset.id`（例如 `herbs`）；`ItemKey` 使用 RPG 物品键（如 `herb`），`Count` 为每次采集数量（1–64）。示例里的 `herbs_1/TileX=0/TileY=0` 只是占位，必须换成测试世界里真实存在的草药建筑主格；右键该锚格附近（水平 4 方块内）才会采集，且本体资产必须仍存活可用。未配置有效节点时草药委托不会发布。
-   - 右键本城当前委托人实体打开任务菜单，右键商人实体打开买卖菜单，右键营地或工作台锚格附近打开制作菜单；城里没有合适委托人时，营地/工作台菜单会附带告示板任务选项。委托和商人由当前选中城市的真实存活居民中挑选，不固定单位身份。主手拿着面包/绷带时右键只执行进食/治疗，不会同时打开菜单或采集。
-5. 坐标换算：`CampX/CampY` 是 WorldBox 锚格，不是 Minecraft 方块坐标。换算到 Java 世界的方块起点是 `x = CampX * 4`、`z = (mapH - 1 - tileY) * 4`，其中 `tileY` 就是 `CampY`、`mapH` 是地图的 WorldBox 格子高度。**z 是 `(mapH - 1 - tileY) * 4`，不是 `(mapH - tileY) * 4`**；少减这个 1 会整体偏 4 个方块。
-6. 改完 `rpg.json` 后重新启动/重开 WorldBox 并载入这个测试世界（运行库在启动安装阶段读取一次配置）。在模组日志 `mod.log` 里依次核对：
-   - `[rpg] enabled world=... source=... city=<CityId> ...`：配置被读取并进入启用路径；
-   - `[rpg] load settled ... rpg=True source=bound:...`：当前载入世界与配置绑定；
-   - `[rpg] world ready ... rpg=True key=...`：世界首帧已就绪，允许后续 RPG 登录；
-   - 用 Java 客户端连接后，查看 `[rpg] session granted ... spawnHint=x,y`：`x,y` 等于 `CampX,CampY`；若两者留 `-1`，则等于选中城市的锚格。`CityId=0` 时日志会出现 `[rpg] auto city selected id=...`。
-   - 若看到 `[rpg] disabled (no enabled rpg.json)`、`[rpg] rpg.json rejected` 或 `rpg=False`，先检查文件位置、JSON 格式、世界绑定和存档目录，再继续联机测试。
-
-当前阶段只完成了离线日志/协议核对，以上流程尚未实机验证。
+模式开关和地形投影会自动保存到模组目录下的 `rpg.json`，不需要手工复制 `rpg.example.json`。默认的临时世界模式会自动选择当前世界的城市与营地；如需固定存档、出生点、工作台或采集点，可编辑 `rpg.json` 中的高级字段，字段结构见 [rpg.example.json](rpg.example.json)（示例里的占位值需要替换成实际存档信息），改完后重开 WorldBox 并载入对应世界。
 
 ## RPG 界面与指南针（仅 RPG 会话）
 
-以下内容只在 RPG 会话里生效；关闭 RPG 或使用老的 Java 创造模式、基岩版时，聊天、TAB 列表、背包和命令树保持原样，不会出现这些元素。
+以下内容只在 RPG 会话里生效；关闭 RPG、使用 Java 创造模式或连接基岩版时，聊天、TAB 列表、背包和命令树保持原样，不会出现这些元素。
 
 - 聊天菜单使用可点击富文本：委托、交付、购买、出售、制作和领取等待领物等选项带颜色、粗体和悬停提示，点击即执行对应命令；`/wbrpg journal`、`/wbrpg claim`、`/wbrpg compass` 等指令仍可手动输入作为兜底。
 - 按 `Tab` 打开玩家列表时，标题与页脚会显示当前城市、指南针模式与目标、生命/饥饿、金币、经验、委托数量和坐标。

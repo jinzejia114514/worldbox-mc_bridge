@@ -18,9 +18,12 @@ import org.joml.Quaternionf;
 import org.joml.Vector3f;
 import org.joml.Matrix4f;
 import com.mojang.blaze3d.systems.RenderSystem;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 // 1.21.1 intermediary symbols. No game resources in this jar.
 public final class BridgeView implements ClientModInitializer {
+    private static final Logger LOG=LoggerFactory.getLogger("wbmc_view");
     private static final int SIDE=32, BYTES=SIDE*SIDE*4;
     private record View(byte[] data) implements class_8710 {
         static final class_8710.class_9154<View> ID = new class_8710.class_9154<>(class_2960.method_60655("wbmc","view"));
@@ -53,6 +56,7 @@ public final class BridgeView implements ClientModInitializer {
         final class_1043 texture=new class_1043(pixels);
         boolean flip;
         long hurtUntil;
+        long deathStart;
         Frame(int eid) {
             id=class_2960.method_60655("wbmc","view/"+eid);
             client().method_1531().method_4616(id,texture);
@@ -81,7 +85,7 @@ public final class BridgeView implements ClientModInitializer {
         final int id, rate;
         final ArrayDeque<byte[]> queue=new ArrayDeque<>();
         final Object lock=new Object();
-        boolean ended, closed;
+        boolean ended, closed, wrote;
         SourceDataLine line;
         final Thread thread;
         PcmPlayer(int id,int rate) {
@@ -111,6 +115,7 @@ public final class BridgeView implements ClientModInitializer {
                 l.open(fmt,4096);
                 line=l;
                 l.start();
+                LOG.info("[WBMC] PCM audio line opened rate={} line={}",rate,l.getLineInfo());
                 while(true) {
                     byte[] chunk; boolean finish=false;
                     synchronized(lock) {
@@ -119,11 +124,24 @@ public final class BridgeView implements ClientModInitializer {
                         chunk=queue.pollFirst();
                         if(chunk==null)finish=ended;
                     }
-                    if(chunk!=null) { l.write(chunk,0,chunk.length); continue; }
+                    if(chunk!=null) {
+                        l.write(chunk,0,chunk.length);
+                        if(!wrote) {
+                            wrote=true;
+                            int peak=0;
+                            for(int i=0;i+1<chunk.length;i+=2) {
+                                int v=(short)((chunk[i]&0xff)|(chunk[i+1]<<8));
+                                int a=v<0?-v:v;
+                                if(a>peak)peak=a;
+                            }
+                            LOG.info("[WBMC] PCM audio first chunk {} bytes peak={}",chunk.length,peak);
+                        }
+                        continue;
+                    }
                     if(finish) { l.drain(); break; }
                 }
             } catch(Exception ex) {
-                System.err.println("[WBMC] PCM audio unavailable: "+ex);
+                LOG.error("[WBMC] PCM audio unavailable", ex);
             } finally {
                 if(l!=null) { try { l.stop(); l.flush(); l.close(); } catch(Exception ignored){} }
                 synchronized(sounds) { if(sounds.get(id)==this) sounds.remove(id); }
@@ -140,7 +158,7 @@ public final class BridgeView implements ClientModInitializer {
             sounds.put(id,new PcmPlayer(id,rate));
             if(!audioLogged) {
                 audioLogged=true;
-                System.out.println("[WBMC] PCM audio stream started rate="+rate);
+                LOG.info("[WBMC] PCM audio stream started rate={}",rate);
             }
         }
     }
@@ -193,7 +211,7 @@ public final class BridgeView implements ClientModInitializer {
         ClientPlayNetworking.registerGlobalReceiver(Snd.ID,(msg,ctx)->{
             if(!local() || !active || msg.data.length<2)return;
             try { playWorldSound(msg.data); }
-            catch(RuntimeException ex){System.err.println("[WBMC] Sound unavailable: "+ex);}
+            catch(RuntimeException ex){LOG.error("[WBMC] Sound unavailable", ex);}
         });
         ClientPlayNetworking.registerGlobalReceiver(View.ID,(msg,ctx)->{
             if(!local())return;
@@ -201,7 +219,7 @@ public final class BridgeView implements ClientModInitializer {
                 active=true;
                 playerFrame=0;
                 ClientPlayNetworking.send(new View(new byte[]{0}));
-                System.out.println("[WBMC] Local view connected");
+                LOG.info("[WBMC] Local view connected");
             }
             if(!active || msg.data.length<5) return;
             ByteBuffer b=ByteBuffer.wrap(msg.data);
@@ -213,6 +231,10 @@ public final class BridgeView implements ClientModInitializer {
             if(op==5 && b.remaining()==0) {
                 Frame f=frames.get(eid);
                 if(f!=null)f.hurtUntil=System.currentTimeMillis()+250L;
+            }
+            if(op==6 && b.remaining()==0) {
+                Frame f=frames.get(eid);
+                if(f!=null && f.deathStart==0) f.deathStart=System.currentTimeMillis();
             }
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler,mc)->{
@@ -226,14 +248,14 @@ public final class BridgeView implements ClientModInitializer {
             if(!active || client().field_1687==null || !local())return;
             if(client().field_1724!=null && (playerFrame++==0 || playerFrame==90 || playerFrame==360)){
                 try { sendView(context,new Request(0,(short)0),client().field_1724); }
-                catch(RuntimeException ex){System.err.println("[WBMC] Player view unavailable: "+ex);}
+                catch(RuntimeException ex){LOG.error("[WBMC] Player view unavailable", ex);}
                 return;
             }
             if(pending.isEmpty())return;
             Request req=pending.remove();
             if(client().field_1687.method_8469(req.eid()) instanceof class_1309 living){
                 try { sendView(context,req,living); }
-                catch(RuntimeException ex){System.err.println("[WBMC] Entity view unavailable: "+ex);}
+                catch(RuntimeException ex){LOG.error("[WBMC] Entity view unavailable", ex);}
             }
         });
     }
@@ -285,12 +307,28 @@ public final class BridgeView implements ClientModInitializer {
                 var mat=matrices.method_23760().method_23761();
                 var out=ctx.consumers().getBuffer(class_1921.method_23578(f.id));
                 float l=f.flip?1:0,r=1-l;
-                int color=System.currentTimeMillis()<f.hurtUntil?0xFFFF6060:-1;
-                vertex(out,mat,-x,-y,l,0,color);vertex(out,mat,x,-y,r,0,color);
-                vertex(out,mat,x,y,r,1,color);vertex(out,mat,-x,y,l,1,color);
-                if(!rendered){rendered=true;System.out.println("[WBMC] Drawing WorldBox entity "+pair.getKey()+" size="+(2*x)+"x"+(2*y));}
+                long now=System.currentTimeMillis();
+                int color=-1;
+                float angle=0f, sink=0f;
+                if(f.deathStart>0) {
+                    long elapsed=Math.max(0L,now-f.deathStart);
+                    float fall=Math.min(1f,elapsed/1000f);
+                    angle=(float)(Math.PI*0.5f*fall);
+                    sink=y*0.25f*Math.min(1f,elapsed/1500f);
+                    int alpha=elapsed<=900L?255:Math.max(0,255-(int)((elapsed-900L)*255L/600L));
+                    color=(alpha<<24)|0xFFFFFF;
+                } else if(now<f.hurtUntil) {
+                    color=0xFFFF6060;
+                }
+                vertexRot(out,mat,-x,-y,l,0,color,angle,sink);vertexRot(out,mat,x,-y,r,0,color,angle,sink);
+                vertexRot(out,mat,x,y,r,1,color,angle,sink);vertexRot(out,mat,-x,y,l,1,color,angle,sink);
+                if(!rendered){rendered=true;LOG.info("[WBMC] Drawing WorldBox entity {} size={}x{}",pair.getKey(),2*x,2*y);}
             } finally { matrices.method_22909(); }
         }
+    }
+    static void vertexRot(class_4588 out,Matrix4f m,float x,float y,float u,float v,int color,float angle,float sink) {
+        float c=(float)Math.cos(angle),s=(float)Math.sin(angle);
+        vertex(out,m,x*c-y*s,x*s+y*c-sink,u,v,color);
     }
     static void vertex(class_4588 out,Matrix4f m,float x,float y,float u,float v,int color) {
         out.method_22918(m,x,y,0).method_39415(color).method_22913(u,v)

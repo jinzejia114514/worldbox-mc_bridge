@@ -104,7 +104,40 @@ public sealed class McEntitySync
     private long _audioCursor = long.MinValue;
     private readonly HashSet<int> _audioStreams = new HashSet<int>();
     private readonly List<WbAudioStreams.Packet> _audioBatch = new List<WbAudioStreams.Packet>();
+    private bool _audioForwardLogged;
+    private bool _audioRejectLogged;
+    private bool _audioChunkLogged;
+    private bool _audioOwnSkipped;
     private static int _liveViewers;
+
+    private struct AudioViewer
+    {
+        public double TileX;
+        public double TileY;
+        public double RadiusTiles;
+    }
+
+    private static readonly object AudioViewerGate = new object();
+    private static readonly Dictionary<McEntitySync, AudioViewer> AudioViewers =
+        new Dictionary<McEntitySync, AudioViewer>();
+
+    /// <summary>当前是否有任一 LiveView 玩家在声音所在的世界格附近，避免拦截全图远处声音。</summary>
+    public static bool AnyAudioViewerNearTile(double tileX, double tileY)
+    {
+        lock (AudioViewerGate)
+        {
+            foreach (AudioViewer viewer in AudioViewers.Values)
+            {
+                double dx = tileX - viewer.TileX;
+                double dy = tileY - viewer.TileY;
+                if (dx * dx + dy * dy <= viewer.RadiusTiles * viewer.RadiusTiles)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
 
     /// <summary>任意一条连接完成了 wbmc:view 握手；生物音效据此启用运行时 FMOD 采集。</summary>
     public static bool AnyLiveViewers { get { return Volatile.Read(ref _liveViewers) > 0; } }
@@ -178,6 +211,10 @@ public sealed class McEntitySync
         }
         _audioStreams.Clear();
         _audioCursor = WbAudioStreams.Latest;
+        lock (AudioViewerGate)
+        {
+            AudioViewers.Remove(this);
+        }
         if (_byEntity.Count > 0)
         {
             var ids = new List<int>(_byEntity.Keys);
@@ -201,6 +238,10 @@ public sealed class McEntitySync
         }
         _audioStreams.Clear();
         _audioCursor = long.MinValue;
+        lock (AudioViewerGate)
+        {
+            AudioViewers.Remove(this);
+        }
     }
 
     /// <summary>
@@ -269,7 +310,8 @@ public sealed class McEntitySync
 
         double r2 = radiusBlocks * radiusBlocks;
         ProcessEffects(s, frame, px, py, pz, yGrid, mapW, mapH, blocksPerTile, radiusBlocks, r2);
-        ProcessAudioStreams(s, px, py, pz, yGrid, mapW, mapH, blocksPerTile, r2);
+        UpdateAudioViewer(px, pz, mapH, blocksPerTile);
+        ProcessAudioStreams(s, px, py, pz, yGrid, mapW, mapH, blocksPerTile, r2, selfUnitId);
         var alive = new HashSet<long>();
         var toSpawn = new List<WbActor>();
         var toMove = new List<WbActor>();
@@ -690,12 +732,31 @@ public sealed class McEntitySync
         }
     }
 
+    private void UpdateAudioViewer(double px, double pz, int mapH, int blocksPerTile)
+    {
+        lock (AudioViewerGate)
+        {
+            if (!_liveViewActive)
+            {
+                AudioViewers.Remove(this);
+                return;
+            }
+            AudioViewers[this] = new AudioViewer
+            {
+                TileX = px / blocksPerTile - 0.5,
+                TileY = mapH - pz / blocksPerTile - 0.5,
+                RadiusTiles = 96.0 / Math.Max(1, blocksPerTile) + 1.5,
+            };
+        }
+    }
+
     /// <summary>
     /// 插件连接：把 WbAudioStreams 新发布的 Start/Chunk/End 包转发给本连接。
-    /// 新流按起始坐标做距离筛选；已接受的流持续转发到自然结束。
+    /// 新流按起始坐标做距离筛选，并屏蔽来源单位正是该玩家自己的化身；
+    /// 已接受的流持续转发到自然结束。
     /// </summary>
     private void ProcessAudioStreams(NetworkStream s, double px, double py, double pz,
-        float[] yGrid, int mapW, int mapH, int blocksPerTile, double radiusSq)
+        float[] yGrid, int mapW, int mapH, int blocksPerTile, double radiusSq, long selfUnitId)
     {
         if (!_liveViewActive)
         {
@@ -722,20 +783,46 @@ public sealed class McEntitySync
                 {
                     continue;
                 }
+                if (selfUnitId > 0L && packet.ActorId == selfUnitId)
+                {
+                    if (!_audioOwnSkipped)
+                    {
+                        _audioOwnSkipped = true;
+                        WbMcBridge.Main.Log("[sound] own avatar sound muted actor=" + selfUnitId);
+                    }
+                    continue;
+                }
                 double x = packet.X * blocksPerTile;
                 double z = BlockZFromTileY(packet.Y, mapH, blocksPerTile);
                 if ((x - px) * (x - px) + (z - pz) * (z - pz) > radiusSq)
                 {
+                    if (!_audioRejectLogged)
+                    {
+                        _audioRejectLogged = true;
+                        WbMcBridge.Main.Log("[sound] PCM stream skipped by distance dx="
+                            + (x - px).ToString("0") + " dz=" + (z - pz).ToString("0"));
+                    }
                     continue;
                 }
                 SendAudioStart(s, packet.StreamId, packet.SampleRate);
                 _audioStreams.Add(packet.StreamId);
+                if (!_audioForwardLogged)
+                {
+                    _audioForwardLogged = true;
+                    WbMcBridge.Main.Log("[sound] PCM stream " + packet.StreamId
+                        + " forwarded at " + packet.SampleRate + " Hz");
+                }
             }
             else if (packet.Kind == WbAudioStreams.KindChunk)
             {
                 if (packet.Pcm != null && packet.Pcm.Length > 0 && _audioStreams.Contains(packet.StreamId))
                 {
                     SendAudioChunk(s, packet.StreamId, packet.Pcm);
+                    if (!_audioChunkLogged)
+                    {
+                        _audioChunkLogged = true;
+                        WbMcBridge.Main.Log("[sound] first PCM network chunk: " + packet.Pcm.Length + " bytes");
+                    }
                 }
             }
             else if (packet.Kind == WbAudioStreams.KindEnd)
@@ -854,9 +941,16 @@ public sealed class McEntitySync
             }
             if (sp.IsLiveView)
             {
-                // interaction 没有 LivingEntity 的死亡动画；死亡用一次粒子提示，随后直接移除。
+                // interaction 没有 LivingEntity 的死亡动画：通知插件按同一实体播公告板倒地动画，
+                // 服务端按 DyingUntil 延迟 remove_entities，等动画结束后再删。
                 if (ev.kind == 2)
                 {
+                    if (sp.DyingUntil > nowMs)
+                    {
+                        continue;
+                    }
+                    SendLiveDeath(s, sp.EntityId);
+                    sp.DyingUntil = nowMs + DyingMs;
                     Particle(s, sp.X, sp.Y + 0.9, sp.Z, 56, 12);
                 }
                 continue;
@@ -1003,6 +1097,16 @@ public sealed class McEntitySync
         {
             McWire.WriteString(b, WbMcBridge.LiveView.Channel);
             b.WriteByte(5);
+            McWire.WriteInt(b, entityId);
+        }));
+    }
+
+    private static void SendLiveDeath(NetworkStream s, int entityId)
+    {
+        McWire.Send(s, McWire.Frame(LiveCustomPayloadPacket, b =>
+        {
+            McWire.WriteString(b, WbMcBridge.LiveView.Channel);
+            b.WriteByte(6);
             McWire.WriteInt(b, entityId);
         }));
     }

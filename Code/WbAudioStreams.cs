@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using FMOD;
 using FMOD.Studio;
 using FMODUnity;
@@ -36,6 +37,7 @@ public static class WbAudioStreams
         public int Kind;
         public int StreamId;
         public int SampleRate;
+        public long ActorId;
         public float X;
         public float Y;
         public byte[] Pcm;
@@ -108,12 +110,17 @@ public static class WbAudioStreams
         public int SampleRate;
         public float X;
         public float Y;
+        public long ActorId;
         public PcmRing Ring = new PcmRing();
         public GCHandle Handle;
         public long FreeAt;
         public float[] Scratch = new float[8192];
         public float[] Mix = new float[2048];
+        public float[] Silence = new float[8192];
         public byte[] Mono = new byte[4096];
+        public long StartedAt;
+        public long LastSignalAt;
+        public volatile bool HasSignal;
         public long StoppedAt;
     }
 
@@ -131,6 +138,9 @@ public static class WbAudioStreams
     private static long _nextSeq;
     private static bool _loggedStart;
     private static bool _loggedError;
+    private static bool _loggedChunk;
+    private static bool _loggedMax;
+    private static int _finishedLogs;
 
     public static long Latest
     {
@@ -141,18 +151,33 @@ public static class WbAudioStreams
     /// 主线程调用：为一次单位音效自己创建并启动事件实例。返回 true 表示调用方必须跳过
     /// 原版 PlayOneShot（实例已经在播）；返回 false 表示创建失败，让原版照常播放。
     /// </summary>
-    public static bool TryPlay(GUID guid, Vector3 position, out EventInstance result)
+    public static bool TryPlay(GUID guid, Vector3 position, long actorId, out EventInstance result)
     {
         result = default(EventInstance);
         if (!McEntitySync.AnyLiveViewers)
         {
             return false;
         }
+        bool full;
         lock (Gate)
         {
-            if (Captures.Count >= MaxStreams)
+            full = Captures.Count >= MaxStreams;
+        }
+        if (full)
+        {
+            // 先把已经停止/超时的流收尾，避免旧流占满并发槽后所有新音效都进不来。
+            Pump();
+            lock (Gate)
             {
-                return false;
+                if (Captures.Count >= MaxStreams)
+                {
+                    if (!_loggedMax)
+                    {
+                        _loggedMax = true;
+                        Main.Log("[sound] PCM capture limit reached: " + Captures.Count + " active");
+                    }
+                    return false;
+                }
             }
         }
 
@@ -166,6 +191,19 @@ public static class WbAudioStreams
                 forward = new VECTOR { x = 0f, y = 0f, z = 1f },
                 up = new VECTOR { x = 0f, y = 1f, z = 0f },
             };
+            // 捕获实例放在 WorldBox 监听器位置，避开 WorldBox 相机的 3D 距离衰减/虚拟化；
+            // 否则单位不在 WorldBox 镜头附近时读回来的是静音。MC 客户端侧仍按距离筛选/播放。
+            try
+            {
+                ATTRIBUTES_3D listener;
+                if (RuntimeManager.StudioSystem.getListenerAttributes(0, out listener) == RESULT.OK)
+                {
+                    attributes = listener;
+                }
+            }
+            catch
+            {
+            }
             instance.set3DAttributes(attributes);
             RESULT started = instance.start();
             if (started != RESULT.OK)
@@ -190,7 +228,7 @@ public static class WbAudioStreams
         result = instance;
         try
         {
-            if (!Attach(instance, position.x, position.y))
+            if (!Attach(instance, position.x, position.y, actorId))
             {
                 // 事件已经在播；像原版 PlayOneShot 一样只释放我们持有的句柄。
                 try { instance.release(); } catch { }
@@ -204,7 +242,7 @@ public static class WbAudioStreams
         return true;
     }
 
-    private static bool Attach(EventInstance instance, float x, float y)
+    private static bool Attach(EventInstance instance, float x, float y, long actorId)
     {
         ChannelGroup group;
         if (instance.getChannelGroup(out group) != RESULT.OK || group.handle == IntPtr.Zero)
@@ -232,6 +270,8 @@ public static class WbAudioStreams
             Group = group,
             StreamId = streamId,
             SampleRate = CurrentSampleRate(),
+            ActorId = actorId,
+            StartedAt = WbClock.Ms,
             X = x,
             Y = y,
         };
@@ -272,6 +312,7 @@ public static class WbAudioStreams
             Kind = KindStart,
             StreamId = capture.StreamId,
             SampleRate = capture.SampleRate,
+            ActorId = capture.ActorId,
             X = capture.X,
             Y = capture.Y,
         });
@@ -324,15 +365,40 @@ public static class WbAudioStreams
         Capture capture = null;
         try
         {
-            if (state.plugindata != IntPtr.Zero)
+            // DSP_DESCRIPTION.userdata 必须通过 DSP_STATE.functions.getuserdata 取回；
+            // state.plugindata 初始为空，state.instance 也不是 DSP.handle。
+            if (state.functions != IntPtr.Zero)
             {
-                GCHandle handle = GCHandle.FromIntPtr(state.plugindata);
-                capture = handle.Target as Capture;
+                DSP_STATE_FUNCTIONS functions = (DSP_STATE_FUNCTIONS)Marshal.PtrToStructure(
+                    state.functions, typeof(DSP_STATE_FUNCTIONS));
+                if (functions.getuserdata != null)
+                {
+                    IntPtr userData;
+                    if (functions.getuserdata(ref state, out userData) == RESULT.OK && userData != IntPtr.Zero)
+                    {
+                        GCHandle handle = GCHandle.FromIntPtr(userData);
+                        capture = handle.Target as Capture;
+                    }
+                }
             }
         }
         catch
         {
-            // 句柄失效时退回 DSP 实例索引；无论哪种都只读旁路，不阻断原始音频。
+            // 回退到 plugindata / 句柄字典；无论哪种都只读旁路，不阻断原始音频。
+        }
+        if (capture == null)
+        {
+            try
+            {
+                if (state.plugindata != IntPtr.Zero)
+                {
+                    GCHandle handle = GCHandle.FromIntPtr(state.plugindata);
+                    capture = handle.Target as Capture;
+                }
+            }
+            catch
+            {
+            }
         }
         if (capture == null)
         {
@@ -383,9 +449,14 @@ public static class WbAudioStreams
             Array.Resize(ref capture.Scratch, samples);
         }
         Marshal.Copy(input, capture.Scratch, 0, samples);
-        if (output != IntPtr.Zero && output != input)
+        if (output != IntPtr.Zero)
         {
-            Marshal.Copy(capture.Scratch, 0, output, samples);
+            // 已把输入拷到 Scratch；输出清零，阻止捕获实例在 WorldBox 本地再放一遍造成回声。
+            if (capture.Silence.Length < samples)
+            {
+                Array.Resize(ref capture.Silence, samples);
+            }
+            Marshal.Copy(capture.Silence, 0, output, samples);
         }
 
         if (capture.Mix.Length < frames)
@@ -409,6 +480,7 @@ public static class WbAudioStreams
         {
             Array.Resize(ref capture.Mono, bytes);
         }
+        bool signal = false;
         for (int i = 0; i < frames; i++)
         {
             float value = capture.Mix[i];
@@ -421,8 +493,17 @@ public static class WbAudioStreams
                 value = -32768f;
             }
             int sample = (int)value;
+            if ((sample > 1 || sample < -1) && !signal)
+            {
+                signal = true;
+            }
             capture.Mono[i * 2] = (byte)sample;
             capture.Mono[i * 2 + 1] = (byte)(sample >> 8);
+        }
+        if (signal)
+        {
+            capture.HasSignal = true;
+            Interlocked.Exchange(ref capture.LastSignalAt, WbClock.Ms);
         }
         capture.Ring.Write(capture.Mono, bytes);
     }
@@ -500,6 +581,24 @@ public static class WbAudioStreams
             }
             if (!stopped)
             {
+                long lastSignal = Interlocked.Read(ref capture.LastSignalAt);
+                // FMOD 的播放状态在部分事件上会滞留；用“超过 400ms 没有新样本”或
+                // 静音流/超长流兜底收尾，避免并发槽被旧流占满后后续声音全部消失。
+                if (capture.HasSignal)
+                {
+                    stopped = now - lastSignal >= 400L;
+                }
+                else
+                {
+                    stopped = now - capture.StartedAt >= 1500L;
+                }
+                if (!stopped && now - capture.StartedAt >= 8000L)
+                {
+                    stopped = true;
+                }
+            }
+            if (!stopped)
+            {
                 continue;
             }
             if (capture.StoppedAt == 0L)
@@ -536,6 +635,21 @@ public static class WbAudioStreams
             }
             byte[] pcm = new byte[read];
             Buffer.BlockCopy(scratch, 0, pcm, 0, read);
+            if (!_loggedChunk)
+            {
+                _loggedChunk = true;
+                int peak = 0;
+                for (int k = 0; k + 1 < read; k += 2)
+                {
+                    int v = (short)(pcm[k] | (pcm[k + 1] << 8));
+                    int a = v < 0 ? -v : v;
+                    if (a > peak)
+                    {
+                        peak = a;
+                    }
+                }
+                Main.Log("[sound] first PCM chunk produced: " + read + " bytes, peak=" + peak);
+            }
             Publish(new Packet
             {
                 Kind = KindChunk,
@@ -558,6 +672,12 @@ public static class WbAudioStreams
         try { capture.Group.removeDSP(capture.Dsp); } catch { }
         try { capture.Dsp.release(); } catch { }
         try { capture.Instance.release(); } catch { }
+        if (_finishedLogs < 8)
+        {
+            _finishedLogs++;
+            Main.Log("[sound] PCM stream " + capture.StreamId + " finished after "
+                + (WbClock.Ms - capture.StartedAt) + " ms");
+        }
         DeferFree(capture);
         Publish(new Packet { Kind = KindEnd, StreamId = capture.StreamId });
     }
