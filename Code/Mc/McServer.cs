@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
@@ -603,7 +603,8 @@ public sealed class McServer
             // 服务端保持 _liveViewActive=false，实体继续走 EntityMap 的原版生物回退。
             sess.Entities.Viewer = sess.SelfId;
             SendCustomPayload(s, PlayCustomPayload, "minecraft:register",
-                WbMcBridge.DhWire.RegisterPayload(WbMcBridge.LiveView.Channel));
+                WbMcBridge.DhWire.RegisterPayload(
+                    WbMcBridge.LiveView.Channel + "\0" + WbCreatureSounds.Channel));
             SendCustomPayload(s, PlayCustomPayload, WbMcBridge.LiveView.Channel, new byte[] { 4, 6 });
 
             // ---- 主循环：收客户端包；地形一变（seq 变）立刻推更新的区块 ----
@@ -1385,7 +1386,7 @@ public sealed class McServer
 
     /// <summary>
     /// 回放配置阶段的 blob，但**在 finish_configuration 那一帧之前**插一帧
-    /// `minecraft:register`，把 `distant_horizons:msg` 与可选的 `wbmc:view` 登记进客户端的 ad-hoc 通道表。
+    /// `minecraft:register`，把 `distant_horizons:msg` 与可选的 `wbmc:view`/`wbmc:sound` 登记进客户端的 ad-hoc 通道表。
     ///
     /// 时机是这整件事的关键：DH 客户端一进 play 就在 `DhClientWorld` 构造函数里发
     /// 自己的第一条 `SessionConfigMessage`，那一刻 NeoForge 还没被登记过就会直接拒发
@@ -1401,7 +1402,8 @@ public sealed class McServer
         {
             McWire.WriteString(b, "minecraft:register");
             byte[] payload = WbMcBridge.DhWire.RegisterPayload(
-                WbMcBridge.DhWire.Channel + "\0" + WbMcBridge.LiveView.Channel);
+                WbMcBridge.DhWire.Channel + "\0" + WbMcBridge.LiveView.Channel + "\0" +
+                WbCreatureSounds.Channel);
             b.Write(payload, 0, payload.Length);
         });
 

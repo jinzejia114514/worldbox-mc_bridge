@@ -33,6 +33,18 @@ public final class BridgeView implements ClientModInitializer {
         };
         public class_8710.class_9154<View> method_56479() { return ID; }
     }
+    private record Snd(byte[] data) implements class_8710 {
+        static final class_8710.class_9154<Snd> ID = new class_8710.class_9154<>(class_2960.method_60655("wbmc","sound"));
+        static final class_9139<class_9129,Snd> CODEC = new class_9139<>() {
+            public Snd decode(class_9129 in) {
+                int size=in.readableBytes();
+                if (size>512) { in.skipBytes(size); return new Snd(new byte[0]); }
+                byte[] p=new byte[size]; in.readBytes(p); return new Snd(p);
+            }
+            public void encode(class_9129 out,Snd msg) { out.writeBytes(msg.data); }
+        };
+        public class_8710.class_9154<Snd> method_56479() { return ID; }
+    }
 
     private static final class Frame {
         final class_2960 id;
@@ -60,6 +72,24 @@ public final class BridgeView implements ClientModInitializer {
     int playerFrame;
     class_6367 target;
     private static class_310 client(){ return class_310.method_1551(); }
+    private static void playWorldSound(byte[] data) {
+        ByteBuffer b=ByteBuffer.wrap(data);
+        if(b.remaining()<4)return;
+        int n=b.getInt();
+        if(n<1||n>128||b.remaining()!=n+32)return;
+        byte[] raw=new byte[n]; b.get(raw);
+        String id=new String(raw,java.nio.charset.StandardCharsets.UTF_8);
+        double x=b.getDouble(),y=b.getDouble(),z=b.getDouble();
+        float volume=b.getFloat(),pitch=b.getFloat();
+        int split=id.indexOf(':');
+        String ns=split<0?"minecraft":id.substring(0,split);
+        String path=split<0?id:id.substring(split+1);
+        if(path.isEmpty())return;
+        class_638 world=client().field_1687;
+        if(world==null)return;
+        class_3414 sound=class_3414.method_47908(class_2960.method_60655(ns,path));
+        world.method_8486(x,y,z,sound,class_3419.field_15248,volume,pitch,false);
+    }
     private static boolean local(){
         var net=client().method_1562();
         return net!=null && net.method_48296().method_10755() instanceof InetSocketAddress a
@@ -68,6 +98,12 @@ public final class BridgeView implements ClientModInitializer {
     @Override public void onInitializeClient() {
         PayloadTypeRegistry.playS2C().register(View.ID,View.CODEC);
         PayloadTypeRegistry.playC2S().register(View.ID,View.CODEC);
+        PayloadTypeRegistry.playS2C().register(Snd.ID,Snd.CODEC);
+        ClientPlayNetworking.registerGlobalReceiver(Snd.ID,(msg,ctx)->{
+            if(!local() || !active || msg.data.length<4)return;
+            try { client().execute(() -> playWorldSound(msg.data)); }
+            catch(RuntimeException ex){System.err.println("[WBMC] Sound unavailable: "+ex);}
+        });
         ClientPlayNetworking.registerGlobalReceiver(View.ID,(msg,ctx)->{
             if(!local())return;
             if(!active && msg.data.length==2 && msg.data[0]==4 && msg.data[1]==6) {
@@ -83,8 +119,8 @@ public final class BridgeView implements ClientModInitializer {
                 pending.add(new Request(eid,b.getShort()));
             if(op==3 && b.remaining()==BYTES+1 && frames.size()<1024)
                 frames.computeIfAbsent(eid,Frame::new).update(b);
-            if(op==5 && b.remaining()==4) {
-                Frame f=frames.get(b.getInt());
+            if(op==5 && b.remaining()==0) {
+                Frame f=frames.get(eid);
                 if(f!=null)f.hurtUntil=System.currentTimeMillis()+250L;
             }
         });

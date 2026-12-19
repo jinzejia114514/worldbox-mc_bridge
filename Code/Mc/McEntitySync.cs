@@ -1,7 +1,8 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.Sockets;
+using System.Text;
 
 /// <summary>
 /// 把 WorldBox 的单位同步成玩家附近的 MC 生物（当前统一用兔子 + 头顶命名牌）。
@@ -96,6 +97,7 @@ public sealed class McEntitySync
 
     private List<WbShot> _lastShots;
     private List<WbBlast> _lastBlasts;
+    private List<WbSound> _lastSounds;
 
     /// <summary>客户端是否通过 wbmc:view 通道完成了 LiveView 握手。</summary>
     private bool _liveViewActive;
@@ -165,6 +167,7 @@ public sealed class McEntitySync
         _byEntity.Clear();
         _lastShots = null;
         _lastBlasts = null;
+        _lastSounds = null;
     }
 
     /// <summary>
@@ -611,6 +614,65 @@ public sealed class McEntitySync
                 }
             }
         }
+        ProcessCreatureSounds(s, frame, px, py, pz, yGrid, mapW, mapH, blocksPerTile, radiusSq);
+    }
+
+    private void ProcessCreatureSounds(NetworkStream s, WbFrame frame,
+        double px, double py, double pz,
+        float[] yGrid, int mapW, int mapH, int blocksPerTile, double radiusSq)
+    {
+        List<WbSound> sounds = frame != null ? frame.sounds : null;
+        if (sounds == null || ReferenceEquals(sounds, _lastSounds))
+        {
+            return;
+        }
+        _lastSounds = sounds;
+        int sent = 0;
+        for (int i = 0; i < sounds.Count; i++)
+        {
+            WbSound sound = sounds[i];
+            if (string.IsNullOrEmpty(sound.sound))
+            {
+                continue;
+            }
+            double x = sound.x * blocksPerTile;
+            double z = BlockZFromTileY(sound.y, mapH, blocksPerTile);
+            if ((x - px) * (x - px) + (z - pz) * (z - pz) > radiusSq)
+            {
+                continue;
+            }
+            double y = McChunkBody.SurfaceAt(yGrid, mapW, mapH, (int)x, (int)z, blocksPerTile) + 1.2;
+            if (_liveViewActive)
+            {
+                SendSoundChannel(s, sound, x, y, z);
+            }
+            else
+            {
+                byte[] body = McEntityBody.SoundEffect(sound.sound, x, y, z, sound.volume, sound.pitch);
+                McWire.Send(s, McWire.Frame(McEntityBody.PlaySoundEffect,
+                    b => b.Write(body, 0, body.Length)));
+            }
+            if (++sent >= 48)
+            {
+                break;
+            }
+        }
+    }
+
+    private static void SendSoundChannel(NetworkStream s, WbSound sound, double x, double y, double z)
+    {
+        byte[] id = Encoding.UTF8.GetBytes(sound.sound);
+        McWire.Send(s, McWire.Frame(LiveCustomPayloadPacket, b =>
+        {
+            McWire.WriteString(b, WbCreatureSounds.Channel);
+            McWire.WriteInt(b, id.Length);
+            b.Write(id, 0, id.Length);
+            McWire.WriteDouble(b, x);
+            McWire.WriteDouble(b, y);
+            McWire.WriteDouble(b, z);
+            McWire.WriteFloat(b, sound.volume);
+            McWire.WriteFloat(b, sound.pitch);
+        }));
     }
 
     private static void Particle(NetworkStream s, double x, double y, double z, int type, int count)

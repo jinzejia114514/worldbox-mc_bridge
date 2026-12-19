@@ -73,6 +73,7 @@ namespace WbMcBridge
                 BridgeSettings.Load();
                 DirtyTiles.Install();
                 WbProjectileEvents.Install();
+                WbCreatureSounds.Install();
                 LiveView.Install();
                 CreativePlayerProtection.Install();
                 RpgRuntime.Install(_modFolder);
@@ -152,6 +153,14 @@ namespace WbMcBridge
             catch (Exception e)
             {
                 Log("[main] rollback projectile observer: " + e.Message);
+            }
+            try
+            {
+                WbCreatureSounds.Uninstall();
+            }
+            catch (Exception e)
+            {
+                Log("[main] rollback creature sound observer: " + e.Message);
             }
             try
             {
@@ -255,6 +264,7 @@ namespace WbMcBridge
                 frame.events = WbSnapshot.LastEvents;
                 frame.shots = WbSnapshot.LastShots;
                 frame.blasts = WbSnapshot.LastBlasts;
+                frame.sounds = WbSnapshot.LastSounds;
                 frame.worldEpoch = RpgRuntime.CurrentWorldEpoch;
                 _latest = frame;
                 RpgRuntime.OnFramePublished(frame.worldEpoch);

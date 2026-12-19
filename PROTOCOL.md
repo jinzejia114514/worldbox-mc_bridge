@@ -113,6 +113,20 @@ LiveView 客户端确认后，[McEntitySync.cs](Code/Mc/McEntitySync.cs) 会把�
 
 interaction 不是 LivingEntity，收到普通 `damage_event` 不会触发受击反应；`wbmc:view` op 5 负责闪红，服务端另外向同一客户端发 `sound_entity_effect`(cb 103) 播放 `minecraft:entity.generic.hurt`。普通原版实体和 RPG 自己则直接发 `damage_event`(cb 26，`sourceTypeId=minecraft:generic`，当前配置注册表 id 17)。
 
+## 生物声音通道（`wbmc:sound`）
+
+[WbCreatureSounds.cs](Code/WbCreatureSounds.cs) 观察原版 `MusicBox.playSound(string,float,float,bool,bool)` 的 `event:/SFX/UNITS/...` 调用，把它们映射成 Minecraft 原版声音 id（例如 `entity.zombie.ambient`、`entity.villager.death`、`entity.ender_dragon.growl`），经 `WbSnapshot` 随帧发布。每个开启了 LiveView 的会话收到 `custom_payload` 的 `wbmc:sound`，载荷：
+
+```text
+i32 声音 id UTF-8 字节长度
+bytes[] 声音 id（如 entity.cow.ambient）
+f64 x, y, z（MC 方块坐标）
+f32 volume
+f32 pitch
+```
+
+[BridgeView.java](Fabric/BridgeView.java) 收到后在客户端主线程按 `sound` id 创建原版 `SoundEvent`，用 `SoundSource.PLAYERS` 在坐标处播放。服务端不发送任何音频数据，模组也不保存 WorldBox 音频文件。没有 LiveView 插件握手时，服务端改为发送原版 `sound_effect`(cb 104)：`Holder.direct(0 + 声音id + fixedRange缺席)`、`source=7`、三个坐标 `i32(x*8)`、volume、pitch、seed。整个机制只捕获声音事件与位置，不改变 WorldBox 的音频播放。
+
 - 服务端在 configuration 的 `minecraft:register` 中登记 `distant_horizons:msg\0wbmc:view`，在 play 中再发一次 `minecraft:register(wbmc:view)` 和 `wbmc:view` 的 `[4,6]` 握手。
 - 客户端只有收到 `[4,6]` 后才回 `[0]`；播放器皮肤帧的 `item=0` 由客户端渲染本地玩家得到，服务器将其绑定到该连接的 WorldBox 化身。
 - 过渡期、首帧贴图未到或任何一方不回应时，实体仍按原版实体类型同步；已经切成 Interaction 的单位在偶发抖动采集返回空帧时保持 Interaction，不来回重建。

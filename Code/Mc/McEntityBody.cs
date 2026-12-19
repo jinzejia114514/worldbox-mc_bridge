@@ -24,6 +24,8 @@ public static class McEntityBody
     public const int PlayDamageEvent = 26;
     /// <summary>clientbound sound_entity_effect（0x67）；给 interaction 实体补原版受伤音效。</summary>
     public const int PlaySoundEntity = 103;
+    /// <summary>clientbound sound_effect（0x68）；给没有 LiveView 插件的客户端兜底播报生物声音。</summary>
+    public const int PlaySoundEffect = 104;
     public const int PlaySetEntityData = 88;
     public const int PlayRemoveEntities = 66;
     public const int PlayTeleportEntity = 112;
@@ -220,6 +222,26 @@ public static class McEntityBody
         McWire.WriteFloat(b, 1.0f);        // volume
         McWire.WriteFloat(b, 1.0f);        // pitch
         McWire.WriteLong(b, 0L);           // seed
+        return b.ToArray();
+    }
+
+    /// <summary>
+    /// sound_effect 包体（没有 LiveView 插件的客户端兜底）：direct sound holder、PLAYERS 声道、
+    /// 坐标按 1/8 方块定点整数、音量、音高、seed。sound 是完整 Minecraft 声音 id。
+    /// </summary>
+    public static byte[] SoundEffect(string sound, double x, double y, double z, float volume, float pitch)
+    {
+        var b = new MemoryStream(64);
+        McWire.WriteVarInt(b, 0);          // Holder.direct
+        McWire.WriteString(b, sound ?? string.Empty);
+        b.WriteByte(0);                    // fixedRange absent
+        McWire.WriteVarInt(b, 7);          // SoundSource.PLAYERS
+        McWire.WriteInt(b, (int)(x * 8.0));
+        McWire.WriteInt(b, (int)(y * 8.0));
+        McWire.WriteInt(b, (int)(z * 8.0));
+        McWire.WriteFloat(b, volume);
+        McWire.WriteFloat(b, pitch);
+        McWire.WriteLong(b, 0L);
         return b.ToArray();
     }
 

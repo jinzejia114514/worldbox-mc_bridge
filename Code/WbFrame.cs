@@ -70,6 +70,16 @@ public class WbFrame
 
     /// <summary>最近一次采集到的爆炸视觉事件（WorldBox 格坐标，最多保留短时窗口）。</summary>
     public List<WbBlast> blasts = new List<WbBlast>();
+
+    /// <summary>本轮 WorldBox 生物声音事件；x/y 为 WorldBox 格子坐标，sound 为 Minecraft 声音 id。</summary>
+    public List<WbSound> sounds = new List<WbSound>();
+}
+
+public struct WbSound
+{
+    public float x, y;
+    public string sound;
+    public float volume, pitch;
 }
 
 public struct WbShot
@@ -185,8 +195,10 @@ public static class WbSnapshot
     private static List<WbKingdom> _lastKingdoms = _noKingdoms;
     private static readonly List<WbShot> _noShots = new List<WbShot>();
     private static readonly List<WbBlast> _noBlasts = new List<WbBlast>();
+    private static readonly List<WbSound> _noSounds = new List<WbSound>();
     private static List<WbShot> _lastShots = _noShots;
     private static List<WbBlast> _lastBlasts = _noBlasts;
+    private static List<WbSound> _lastSounds = _noSounds;
 
     // 事件窗口：单位事件按轮次发布，保留最近几轮给还没读到的连接（只在主线程读写）
     private static readonly List<WbEvent> _eventWindow = new List<WbEvent>();
@@ -205,6 +217,7 @@ public static class WbSnapshot
     public static List<WbEvent> LastEvents { get { return _lastEvents; } }
     public static List<WbShot> LastShots { get { return _lastShots; } }
     public static List<WbBlast> LastBlasts { get { return _lastBlasts; } }
+    public static List<WbSound> LastSounds { get { return _lastSounds; } }
 
     /// <summary>服务端告诉我们要采哪一带的单位（WorldBox 格子坐标）</summary>
     public static int FocusTileX = -1;
@@ -273,10 +286,12 @@ public static class WbSnapshot
         var events = new List<WbEvent>();
         var shots = new List<WbShot>(64);
         var blasts = new List<WbBlast>(8);
+        var sounds = new List<WbSound>(8);
 
         float t0 = Time.realtimeSinceStartup;
         CollectActors(world, actors, kingdoms, events);
         CollectProjectiles(world, shots, blasts);
+        WbCreatureSounds.Drain(sounds);
         float ms = (Time.realtimeSinceStartup - t0) * 1000f;
 
         LastActorMs = ms;
@@ -290,6 +305,7 @@ public static class WbSnapshot
         _lastKingdoms = kingdoms;
         _lastShots = shots;
         _lastBlasts = blasts;
+        _lastSounds = sounds;
         PublishEvents(events);
     }
 
@@ -1102,7 +1118,9 @@ public static class WbSnapshot
         _lastEvents = new List<WbEvent>();
         _lastShots = _noShots;
         _lastBlasts = _noBlasts;
+        _lastSounds = _noSounds;
         WbProjectileEvents.Clear();
+        WbCreatureSounds.Clear();
         LiveView.ResetForWorldChange();
         _nextActorAt = 0f;
         _nextVerifyAt = 0f;
