@@ -52,7 +52,7 @@ Java 客户端默认使用原版实体映射显示 WorldBox 单位。想让 Worl
    .\tools\build-fabric.ps1 -Profile 'Minecraft版本目录' -Jdk 'JDK21目录'
    ```
 
-3. 把生成的 `bin/wbmc-view-0.6.1-rc2.jar` 放进该配置的 `mods` 文件夹，连同 Fabric API。插件同时承载 `wbmc:sound` 通道：WorldBox 的生物叫声、攻击声、受击声和死亡声会实时映射成 MC 原版声音播放，不向 MC 模组写入任何 WorldBox 音频资源；未装插件时服务端改发原版 `sound_effect` 包兜底。
+3. 把生成的 `bin/wbmc-view-0.6.1-rc3.jar` 放进该配置的 `mods` 文件夹，连同 Fabric API。插件同时承载 `wbmc:sound` 通道：WorldBox 的生物叫声、攻击声、受击声和死亡声由服务端在运行时从 FMOD 事件抓取真实 PCM，经通道实时流到客户端，由客户端直接播放；不向 MC 模组写入任何 WorldBox 音频资源，也不是把事件映射成原版声音。未装插件时服务端改发原版 `sound_effect` 包兜底。
 4. 重新连接本地 `127.0.0.1:25565`。服务端在 play 阶段发起 `wbmc:view` 握手，只有收到客户端确认后才为 WorldBox 单位改用 `interaction` 公告板实体；`interaction` 的宽度、高度和响应元数据按采集到的 WorldBox 贴图比例同步，客户端用它绘制公告板和命中箱。
 
 客户端没有安装插件、插件被禁用，或某个单位暂时没有取到贴图时，该会话/单位继续使用现有的原版实体映射（人类→村民等），不需要切换服务端配置。插件自身校对连接必须来自本机回环地址，非本地连接保持回退。

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading;
 
 /// <summary>
 /// 把 WorldBox 的单位同步成玩家附近的 MC 生物（当前统一用兔子 + 头顶命名牌）。
@@ -99,6 +100,15 @@ public sealed class McEntitySync
     private List<WbBlast> _lastBlasts;
     private List<WbSound> _lastSounds;
 
+    private const int MaxForwardedAudioStreams = 24;
+    private long _audioCursor = long.MinValue;
+    private readonly HashSet<int> _audioStreams = new HashSet<int>();
+    private readonly List<WbAudioStreams.Packet> _audioBatch = new List<WbAudioStreams.Packet>();
+    private static int _liveViewers;
+
+    /// <summary>任意一条连接完成了 wbmc:view 握手；生物音效据此启用运行时 FMOD 采集。</summary>
+    public static bool AnyLiveViewers { get { return Volatile.Read(ref _liveViewers) > 0; } }
+
     /// <summary>客户端是否通过 wbmc:view 通道完成了 LiveView 握手。</summary>
     private bool _liveViewActive;
     private int _playerUpdates;
@@ -137,7 +147,9 @@ public sealed class McEntitySync
             if (!_liveViewActive)
             {
                 _liveViewActive = true;
-                WbMcBridge.Main.Log("[view] client handshake active, interaction sprites enabled");
+                Interlocked.Increment(ref _liveViewers);
+                _audioCursor = WbAudioStreams.Latest;
+                WbMcBridge.Main.Log("[view] client handshake active, interaction sprites and PCM audio enabled");
             }
             WbMcBridge.LiveView.Ping();
             return;
@@ -157,6 +169,15 @@ public sealed class McEntitySync
     /// <summary>清空（换图/退出时把已生成的生物都去掉）</summary>
     public void Clear(NetworkStream s)
     {
+        if (_liveViewActive)
+        {
+            foreach (int streamId in _audioStreams)
+            {
+                SendAudioEnd(s, streamId);
+            }
+        }
+        _audioStreams.Clear();
+        _audioCursor = WbAudioStreams.Latest;
         if (_byEntity.Count > 0)
         {
             var ids = new List<int>(_byEntity.Keys);
@@ -168,6 +189,18 @@ public sealed class McEntitySync
         _lastShots = null;
         _lastBlasts = null;
         _lastSounds = null;
+    }
+
+    /// <summary>连接结束时调用一次：撤销该连接的插件计数，之后新的生物音效不再启动 FMOD 采集。</summary>
+    public void CloseAudio()
+    {
+        if (_liveViewActive)
+        {
+            _liveViewActive = false;
+            Interlocked.Decrement(ref _liveViewers);
+        }
+        _audioStreams.Clear();
+        _audioCursor = long.MinValue;
     }
 
     /// <summary>
@@ -236,6 +269,7 @@ public sealed class McEntitySync
 
         double r2 = radiusBlocks * radiusBlocks;
         ProcessEffects(s, frame, px, py, pz, yGrid, mapW, mapH, blocksPerTile, radiusBlocks, r2);
+        ProcessAudioStreams(s, px, py, pz, yGrid, mapW, mapH, blocksPerTile, r2);
         var alive = new HashSet<long>();
         var toSpawn = new List<WbActor>();
         var toMove = new List<WbActor>();
@@ -627,6 +661,10 @@ public sealed class McEntitySync
             return;
         }
         _lastSounds = sounds;
+        if (_liveViewActive)
+        {
+            return; // 插件客户端走 WbAudioStreams 的真实 PCM 流
+        }
         int sent = 0;
         for (int i = 0; i < sounds.Count; i++)
         {
@@ -642,16 +680,9 @@ public sealed class McEntitySync
                 continue;
             }
             double y = McChunkBody.SurfaceAt(yGrid, mapW, mapH, (int)x, (int)z, blocksPerTile) + 1.2;
-            if (_liveViewActive)
-            {
-                SendSoundChannel(s, sound, x, y, z);
-            }
-            else
-            {
-                byte[] body = McEntityBody.SoundEffect(sound.sound, x, y, z, sound.volume, sound.pitch);
-                McWire.Send(s, McWire.Frame(McEntityBody.PlaySoundEffect,
-                    b => b.Write(body, 0, body.Length)));
-            }
+            byte[] body = McEntityBody.SoundEffect(sound.sound, x, y, z, sound.volume, sound.pitch);
+            McWire.Send(s, McWire.Frame(McEntityBody.PlaySoundEffect,
+                b => b.Write(body, 0, body.Length)));
             if (++sent >= 48)
             {
                 break;
@@ -659,19 +690,94 @@ public sealed class McEntitySync
         }
     }
 
-    private static void SendSoundChannel(NetworkStream s, WbSound sound, double x, double y, double z)
+    /// <summary>
+    /// 插件连接：把 WbAudioStreams 新发布的 Start/Chunk/End 包转发给本连接。
+    /// 新流按起始坐标做距离筛选；已接受的流持续转发到自然结束。
+    /// </summary>
+    private void ProcessAudioStreams(NetworkStream s, double px, double py, double pz,
+        float[] yGrid, int mapW, int mapH, int blocksPerTile, double radiusSq)
     {
-        byte[] id = Encoding.UTF8.GetBytes(sound.sound);
+        if (!_liveViewActive)
+        {
+            return;
+        }
+        if (_audioCursor < -1L)
+        {
+            _audioCursor = WbAudioStreams.Latest;
+            return;
+        }
+        _audioBatch.Clear();
+        WbAudioStreams.ReadAfter(ref _audioCursor, _audioBatch, 64);
+        for (int i = 0; i < _audioBatch.Count; i++)
+        {
+            WbAudioStreams.Packet packet = _audioBatch[i];
+            if (packet == null)
+            {
+                continue;
+            }
+            if (packet.Kind == WbAudioStreams.KindStart)
+            {
+                if (_audioStreams.Count >= MaxForwardedAudioStreams
+                    || _audioStreams.Contains(packet.StreamId))
+                {
+                    continue;
+                }
+                double x = packet.X * blocksPerTile;
+                double z = BlockZFromTileY(packet.Y, mapH, blocksPerTile);
+                if ((x - px) * (x - px) + (z - pz) * (z - pz) > radiusSq)
+                {
+                    continue;
+                }
+                SendAudioStart(s, packet.StreamId, packet.SampleRate);
+                _audioStreams.Add(packet.StreamId);
+            }
+            else if (packet.Kind == WbAudioStreams.KindChunk)
+            {
+                if (packet.Pcm != null && packet.Pcm.Length > 0 && _audioStreams.Contains(packet.StreamId))
+                {
+                    SendAudioChunk(s, packet.StreamId, packet.Pcm);
+                }
+            }
+            else if (packet.Kind == WbAudioStreams.KindEnd)
+            {
+                if (_audioStreams.Remove(packet.StreamId))
+                {
+                    SendAudioEnd(s, packet.StreamId);
+                }
+            }
+        }
+    }
+
+    private static void SendAudioStart(NetworkStream s, int streamId, int sampleRate)
+    {
         McWire.Send(s, McWire.Frame(LiveCustomPayloadPacket, b =>
         {
             McWire.WriteString(b, WbCreatureSounds.Channel);
-            McWire.WriteInt(b, id.Length);
-            b.Write(id, 0, id.Length);
-            McWire.WriteDouble(b, x);
-            McWire.WriteDouble(b, y);
-            McWire.WriteDouble(b, z);
-            McWire.WriteFloat(b, sound.volume);
-            McWire.WriteFloat(b, sound.pitch);
+            b.WriteByte((byte)WbAudioStreams.KindStart);
+            McWire.WriteInt(b, streamId);
+            McWire.WriteInt(b, sampleRate);
+        }));
+    }
+
+    private static void SendAudioChunk(NetworkStream s, int streamId, byte[] pcm)
+    {
+        McWire.Send(s, McWire.Frame(LiveCustomPayloadPacket, b =>
+        {
+            McWire.WriteString(b, WbCreatureSounds.Channel);
+            b.WriteByte((byte)WbAudioStreams.KindChunk);
+            McWire.WriteInt(b, streamId);
+            McWire.WriteInt(b, pcm.Length);
+            b.Write(pcm, 0, pcm.Length);
+        }));
+    }
+
+    private static void SendAudioEnd(NetworkStream s, int streamId)
+    {
+        McWire.Send(s, McWire.Frame(LiveCustomPayloadPacket, b =>
+        {
+            McWire.WriteString(b, WbCreatureSounds.Channel);
+            b.WriteByte((byte)WbAudioStreams.KindEnd);
+            McWire.WriteInt(b, streamId);
         }));
     }
 

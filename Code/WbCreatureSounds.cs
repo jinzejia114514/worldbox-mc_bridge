@@ -5,10 +5,11 @@ using HarmonyLib;
 using WbMcBridge;
 
 /// <summary>
-/// 观察 WorldBox 生物播放声音：钩的是原版 MusicBox.playSound(string, float, float, bool, bool)。
-/// Actor.playDeathSound / playIdleSound / makeSpawnSound / makeSoundAttack 以及 getHit 的 creature 声音
-/// 最终都汇聚到这里。只把 event:/SFX/UNITS/... 的路径映射成 Minecraft 声音 id 放进短队列，
-/// 由 WbSnapshot 随帧发布；不会把任何 WorldBox 音频资源存进 MC 模组。
+/// 观察并接管 WorldBox 生物声音的播放入口。Actor.playDeathSound / playIdleSound /
+/// makeSpawnSound / makeSoundAttack 以及受击音效最终都汇聚到 MusicBox.playSound。
+/// 插件客户端在线时，WbAudioStreams 会自己创建 FMOD EventInstance，在上面挂 DSP 实时抓取
+/// PCM，经 wbmc:sound 发给客户端播放。原来的 event:/SFX/UNITS/... → Minecraft 声音 id
+/// 映射只保留给未装插件/未握手的连接，不会把任何 WorldBox 音频资源存进 MC 模组。
 /// </summary>
 public static class WbCreatureSounds
 {
@@ -21,6 +22,9 @@ public static class WbCreatureSounds
     private static readonly Queue<WbSound> Pending = new Queue<WbSound>();
     private static bool _installed;
 
+    [ThreadStatic]
+    private static bool _captureCreature;
+
     public static bool Installed { get { return _installed; } }
 
     public static void Install()
@@ -31,6 +35,8 @@ public static class WbCreatureSounds
         }
         MethodInfo target = AccessTools.Method(typeof(MusicBox), "playSound",
             new[] { typeof(string), typeof(float), typeof(float), typeof(bool), typeof(bool) });
+        MethodInfo oneShot = AccessTools.Method(typeof(MusicBox), "PlayOneShot",
+            new[] { typeof(FMOD.GUID), typeof(UnityEngine.Vector3), typeof(bool) });
         if (target == null)
         {
             Main.Log("[sound] MusicBox.playSound(float,float) not found; creature sounds off");
@@ -38,8 +44,23 @@ public static class WbCreatureSounds
         }
         try
         {
+            Harmony harmony = new Harmony(HarmonyId);
+            MethodInfo prefix = AccessTools.Method(typeof(WbCreatureSounds), nameof(PlaySoundPrefix));
             MethodInfo postfix = AccessTools.Method(typeof(WbCreatureSounds), nameof(Postfix));
-            new Harmony(HarmonyId).Patch(target, postfix: new HarmonyMethod(postfix));
+            MethodInfo finalizer = AccessTools.Method(typeof(WbCreatureSounds), nameof(PlaySoundFinalizer));
+            harmony.Patch(target,
+                prefix: new HarmonyMethod(prefix),
+                postfix: new HarmonyMethod(postfix),
+                finalizer: new HarmonyMethod(finalizer));
+            if (oneShot == null)
+            {
+                Main.Log("[sound] MusicBox.PlayOneShot(GUID,Vector3,bool) not found; PCM capture off");
+            }
+            else
+            {
+                MethodInfo capture = AccessTools.Method(typeof(WbCreatureSounds), nameof(PlayOneShotPrefix));
+                harmony.Patch(oneShot, prefix: new HarmonyMethod(capture));
+            }
             _installed = true;
             Main.Log("[sound] WorldBox creature sound observer installed");
         }
@@ -73,10 +94,69 @@ public static class WbCreatureSounds
         {
             Pending.Clear();
         }
+        WbAudioStreams.Clear();
+    }
+
+    private static void PlaySoundPrefix(string __0, float __1, float __2)
+    {
+        _captureCreature = false;
+        try
+        {
+            if (!WbSnapshot.WantActors || !McEntitySync.AnyLiveViewers)
+            {
+                return;
+            }
+            if (string.IsNullOrEmpty(__0) || !__0.StartsWith(Prefix, StringComparison.Ordinal))
+            {
+                return;
+            }
+            if (!MusicBox.sounds_on || __1 < 0f || __2 < 0f)
+            {
+                return;
+            }
+            _captureCreature = true;
+        }
+        catch
+        {
+            _captureCreature = false;
+        }
+    }
+
+    private static void PlaySoundFinalizer()
+    {
+        _captureCreature = false;
+    }
+
+    /// <summary>
+    /// playSound 内部紧接着调用 PlayOneShot。只有这个线程标记为生物音效且插件在线时，
+    /// 才由 WbAudioStreams 自己创建并启动事件实例，再挂 DSP 抓 PCM；否则放行原版。
+    /// </summary>
+    private static bool PlayOneShotPrefix(FMOD.GUID __0, UnityEngine.Vector3 __1, bool __2,
+        ref FMOD.Studio.EventInstance __result)
+    {
+        if (!_captureCreature || !__2)
+        {
+            return true;
+        }
+        try
+        {
+            FMOD.Studio.EventInstance instance;
+            if (WbAudioStreams.TryPlay(__0, __1, out instance))
+            {
+                __result = instance;
+                return false;
+            }
+        }
+        catch (Exception e)
+        {
+            Main.Log("[sound] PCM playback hook: " + e.Message);
+        }
+        return true;
     }
 
     private static void Postfix(string __0, float __1, float __2)
     {
+        _captureCreature = false;
         try
         {
             if (!WbSnapshot.WantActors || string.IsNullOrEmpty(__0) || __1 < 0f || __2 < 0f)

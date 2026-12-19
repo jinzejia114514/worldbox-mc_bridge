@@ -752,6 +752,7 @@ public sealed class McServer
                 sess.PendingRespawn = null;
             }
             Interlocked.Decrement(ref _active);
+            sess.Entities.CloseAudio();
             WbMcBridge.LiveView.RemoveViewer(sess.SelfId);
             WbMcBridge.McPlayerActor.Remove(sess.SelfId);
         }

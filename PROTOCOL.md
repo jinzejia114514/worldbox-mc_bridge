@@ -115,17 +115,19 @@ interaction 不是 LivingEntity，收到普通 `damage_event` 不会触发受击
 
 ## 生物声音通道（`wbmc:sound`）
 
-[WbCreatureSounds.cs](Code/WbCreatureSounds.cs) 观察原版 `MusicBox.playSound(string,float,float,bool,bool)` 的 `event:/SFX/UNITS/...` 调用，把它们映射成 Minecraft 原版声音 id（例如 `entity.zombie.ambient`、`entity.villager.death`、`entity.ender_dragon.growl`），经 `WbSnapshot` 随帧发布。每个开启了 LiveView 的会话收到 `custom_payload` 的 `wbmc:sound`，载荷：
+[WbCreatureSounds.cs](Code/WbCreatureSounds.cs) 钩住原版 `MusicBox.playSound(string,float,float,bool,bool)`，在其内部调用 `MusicBox.PlayOneShot(GUID, Vector3, bool)` 时接管生物事件（`event:/SFX/UNITS/...`、带有效坐标）。有 LiveView 客户端在线时，[WbAudioStreams.cs](Code/WbAudioStreams.cs) 自己创建并启动 FMOD `EventInstance`，在 `ChannelGroup` 的 `FADER` 位置挂自定义 DSP；DSP 的 read 回调读取当前播放的浮点样本、下混为单声道 s16le 写入环形缓冲，主线程 `Pump()` 再切成包。FMOD 事件结束后流停止并释放实例。这是运行时音频样本抓取，不是事件名映射。
+
+每个开启了 LiveView 的会话按本连接玩家位置筛选新流，收到 `custom_payload` 的 `wbmc:sound` 载荷（通道名之后直接是字节，无额外长度字段）：
 
 ```text
-i32 声音 id UTF-8 字节长度
-bytes[] 声音 id（如 entity.cow.ambient）
-f64 x, y, z（MC 方块坐标）
-f32 volume
-f32 pitch
+u8 kind=1  Start: i32 streamId, i32 sampleRate
+u8 kind=2  Chunk: i32 streamId, i32 length, bytes[] s16le mono PCM
+u8 kind=3  End:   i32 streamId
 ```
 
-[BridgeView.java](Fabric/BridgeView.java) 收到后在客户端主线程按 `sound` id 创建原版 `SoundEvent`，用 `SoundSource.PLAYERS` 在坐标处播放。服务端不发送任何音频数据，模组也不保存 WorldBox 音频文件。没有 LiveView 插件握手时，服务端改为发送原版 `sound_effect`(cb 104)：`Holder.direct(0 + 声音id + fixedRange缺席)`、`source=7`、三个坐标 `i32(x*8)`、volume、pitch、seed。整个机制只捕获声音事件与位置，不改变 WorldBox 的音频播放。
+服务端每个 Chunk 约 1920 字节（48 kHz 下 20 ms），单个 `custom_payload` 远低于 1.21.1 的上限。流内保持 TCP 顺序；客户端每个 streamId 建一个后台守护线程和一条 `SourceDataLine`（`PCM_SIGNED`、16-bit、mono、little-endian、按 Start 的采样率），收到 Chunk 就写声卡，收到 End 后 drain 并关闭；断线时全部关闭。服务端同一会话最多转发 24 条并发流，[WbAudioStreams.cs](Code/WbAudioStreams.cs) 全局最多同时采集 24 条；没有 LiveView 插件握手时，仍由 [WbCreatureSounds.cs](Code/WbCreatureSounds.cs) 的旧映射把 `event:/SFX/UNITS/...` 映射成 Minecraft 声音 id，并走原版 `sound_effect`(cb 104)。模组不保存或打包任何 WorldBox 音频文件。<br>
+
+旧的原版 `sound_effect` 包体保持不变：`Holder.direct(0 + 声音id + fixedRange缺席)`、`source=7`、三个坐标 `i32(x*8)`、volume、pitch、seed。整条实时路径不改变 WorldBox 自己的音频播放，只旁路复制 FMOD 正在输出的样本。
 
 - 服务端在 configuration 的 `minecraft:register` 中登记 `distant_horizons:msg\0wbmc:view`，在 play 中再发一次 `minecraft:register(wbmc:view)` 和 `wbmc:view` 的 `[4,6]` 握手。
 - 客户端只有收到 `[4,6]` 后才回 `[0]`；播放器皮肤帧的 `item=0` 由客户端渲染本地玩家得到，服务器将其绑定到该连接的 WorldBox 化身。

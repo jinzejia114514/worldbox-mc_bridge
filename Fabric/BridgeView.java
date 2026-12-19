@@ -8,6 +8,7 @@ import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
 import net.minecraft.*;
+import javax.sound.sampled.*;
 import java.util.*;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
@@ -38,7 +39,7 @@ public final class BridgeView implements ClientModInitializer {
         static final class_9139<class_9129,Snd> CODEC = new class_9139<>() {
             public Snd decode(class_9129 in) {
                 int size=in.readableBytes();
-                if (size>512) { in.skipBytes(size); return new Snd(new byte[0]); }
+                if (size>32760) { in.skipBytes(size); return new Snd(new byte[0]); }
                 byte[] p=new byte[size]; in.readBytes(p); return new Snd(p);
             }
             public void encode(class_9129 out,Snd msg) { out.writeBytes(msg.data); }
@@ -68,27 +69,117 @@ public final class BridgeView implements ClientModInitializer {
     record Request(int eid,short item){}
     final Map<Integer,Frame> frames=new HashMap<>();
     final Queue<Request> pending=new ArrayDeque<>();
-    boolean active, rendered;
+    final Map<Integer,PcmPlayer> sounds=new HashMap<>();
+    volatile boolean active, rendered;
+    boolean audioLogged;
     int playerFrame;
     class_6367 target;
     private static class_310 client(){ return class_310.method_1551(); }
-    private static void playWorldSound(byte[] data) {
+
+    /// 一条 wbmc:sound PCM 流：Netty 线程只入队，独立守护线程把 s16le 写进 Java Sound。
+    private final class PcmPlayer {
+        final int id, rate;
+        final ArrayDeque<byte[]> queue=new ArrayDeque<>();
+        final Object lock=new Object();
+        boolean ended, closed;
+        SourceDataLine line;
+        final Thread thread;
+        PcmPlayer(int id,int rate) {
+            this.id=id; this.rate=rate;
+            thread=new Thread(this::run,"wbmc-sound-"+id);
+            thread.setDaemon(true);
+            thread.start();
+        }
+        void push(byte[] pcm) {
+            synchronized(lock) {
+                if(closed)return;
+                if(queue.size()>=512) { closed=true; queue.clear(); lock.notifyAll(); return; }
+                queue.addLast(pcm); lock.notifyAll();
+            }
+        }
+        void end() { synchronized(lock) { ended=true; lock.notifyAll(); } }
+        void close() {
+            synchronized(lock) { closed=true; queue.clear(); lock.notifyAll(); }
+            SourceDataLine l=line;
+            if(l!=null) { try { l.stop(); l.flush(); l.close(); } catch(Exception ignored){} }
+        }
+        void run() {
+            SourceDataLine l=null;
+            try {
+                AudioFormat fmt=new AudioFormat(AudioFormat.Encoding.PCM_SIGNED,rate,16,1,2,rate,false);
+                l=AudioSystem.getSourceDataLine(fmt);
+                l.open(fmt,4096);
+                line=l;
+                l.start();
+                while(true) {
+                    byte[] chunk; boolean finish=false;
+                    synchronized(lock) {
+                        while(!closed && queue.isEmpty() && !ended) lock.wait();
+                        if(closed)break;
+                        chunk=queue.pollFirst();
+                        if(chunk==null)finish=ended;
+                    }
+                    if(chunk!=null) { l.write(chunk,0,chunk.length); continue; }
+                    if(finish) { l.drain(); break; }
+                }
+            } catch(Exception ex) {
+                System.err.println("[WBMC] PCM audio unavailable: "+ex);
+            } finally {
+                if(l!=null) { try { l.stop(); l.flush(); l.close(); } catch(Exception ignored){} }
+                synchronized(sounds) { if(sounds.get(id)==this) sounds.remove(id); }
+            }
+        }
+    }
+
+    void startSound(int id,int rate) {
+        if(id<=0 || rate<8000 || rate>192000)return;
+        synchronized(sounds) {
+            PcmPlayer old=sounds.remove(id);
+            if(old!=null)old.close();
+            if(sounds.size()>=32)return;
+            sounds.put(id,new PcmPlayer(id,rate));
+            if(!audioLogged) {
+                audioLogged=true;
+                System.out.println("[WBMC] PCM audio stream started rate="+rate);
+            }
+        }
+    }
+
+    void chunkSound(int id,byte[] pcm) {
+        PcmPlayer p;
+        synchronized(sounds) { p=sounds.get(id); }
+        if(p!=null)p.push(pcm);
+    }
+
+    void endSound(int id) {
+        PcmPlayer p;
+        synchronized(sounds) { p=sounds.get(id); }
+        if(p!=null)p.end();
+    }
+
+    void closeSounds() {
+        List<PcmPlayer> list;
+        synchronized(sounds) { list=new ArrayList<>(sounds.values()); sounds.clear(); }
+        for(PcmPlayer p:list)p.close();
+    }
+
+    private void playWorldSound(byte[] data) {
         ByteBuffer b=ByteBuffer.wrap(data);
-        if(b.remaining()<4)return;
-        int n=b.getInt();
-        if(n<1||n>128||b.remaining()!=n+32)return;
-        byte[] raw=new byte[n]; b.get(raw);
-        String id=new String(raw,java.nio.charset.StandardCharsets.UTF_8);
-        double x=b.getDouble(),y=b.getDouble(),z=b.getDouble();
-        float volume=b.getFloat(),pitch=b.getFloat();
-        int split=id.indexOf(':');
-        String ns=split<0?"minecraft":id.substring(0,split);
-        String path=split<0?id:id.substring(split+1);
-        if(path.isEmpty())return;
-        class_638 world=client().field_1687;
-        if(world==null)return;
-        class_3414 sound=class_3414.method_47908(class_2960.method_60655(ns,path));
-        world.method_8486(x,y,z,sound,class_3419.field_15248,volume,pitch,false);
+        if(b.remaining()<1)return;
+        int kind=b.get();
+        if(kind==1) {
+            if(b.remaining()!=8)return;
+            startSound(b.getInt(),b.getInt());
+        } else if(kind==2) {
+            if(b.remaining()<8)return;
+            int id=b.getInt(), len=b.getInt();
+            if(len<=0 || len>16384 || b.remaining()!=len)return;
+            byte[] pcm=new byte[len]; b.get(pcm);
+            chunkSound(id,pcm);
+        } else if(kind==3) {
+            if(b.remaining()!=4)return;
+            endSound(b.getInt());
+        }
     }
     private static boolean local(){
         var net=client().method_1562();
@@ -100,8 +191,8 @@ public final class BridgeView implements ClientModInitializer {
         PayloadTypeRegistry.playC2S().register(View.ID,View.CODEC);
         PayloadTypeRegistry.playS2C().register(Snd.ID,Snd.CODEC);
         ClientPlayNetworking.registerGlobalReceiver(Snd.ID,(msg,ctx)->{
-            if(!local() || !active || msg.data.length<4)return;
-            try { client().execute(() -> playWorldSound(msg.data)); }
+            if(!local() || !active || msg.data.length<2)return;
+            try { playWorldSound(msg.data); }
             catch(RuntimeException ex){System.err.println("[WBMC] Sound unavailable: "+ex);}
         });
         ClientPlayNetworking.registerGlobalReceiver(View.ID,(msg,ctx)->{
@@ -126,6 +217,7 @@ public final class BridgeView implements ClientModInitializer {
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler,mc)->{
             active=false; pending.clear(); rendered=false;
+            closeSounds();
             frames.values().forEach(Frame::close); frames.clear();
             if(target!=null){target.method_1238();target=null;}
         });
