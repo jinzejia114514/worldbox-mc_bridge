@@ -266,6 +266,8 @@ namespace WbMcBridge
                 frame.events = WbSnapshot.LastEvents;
                 frame.shots = WbSnapshot.LastShots;
                 frame.blasts = WbSnapshot.LastBlasts;
+                frame.tornadoes = WbSnapshot.LastTornadoes;
+                frame.fireworks = WbSnapshot.LastFireworks;
                 frame.sounds = WbSnapshot.LastSounds;
                 frame.worldEpoch = RpgRuntime.CurrentWorldEpoch;
                 _latest = frame;

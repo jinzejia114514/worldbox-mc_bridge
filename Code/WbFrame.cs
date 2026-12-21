@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using UnityEngine;
 using WbMcBridge;
 
@@ -71,6 +72,12 @@ public class WbFrame
     /// <summary>最近一次采集到的爆炸视觉事件（WorldBox 格坐标，最多保留短时窗口）。</summary>
     public List<WbBlast> blasts = new List<WbBlast>();
 
+    /// <summary>当前活跃的 WorldBox 龙卷风；客户端只按位置和 scale 发射粒子，不生成实体。</summary>
+    public List<WbTornado> tornadoes = new List<WbTornado>();
+
+    /// <summary>最近触发的 WorldBox 烟花视觉效果；客户端用烟花粒子回放，不生成实体。</summary>
+    public List<WbFirework> fireworks = new List<WbFirework>();
+
     /// <summary>本轮 WorldBox 生物声音事件；x/y 为 WorldBox 格子坐标，sound 为 Minecraft 声音 id。</summary>
     public List<WbSound> sounds = new List<WbSound>();
 }
@@ -92,6 +99,17 @@ public struct WbBlast
 {
     public double x, y, h;
     public float radius;
+}
+
+public struct WbTornado
+{
+    public double x, y;
+    public float scale;
+}
+
+public struct WbFirework
+{
+    public double x, y;
 }
 
 public class WbActor
@@ -195,9 +213,23 @@ public static class WbSnapshot
     private static List<WbKingdom> _lastKingdoms = _noKingdoms;
     private static readonly List<WbShot> _noShots = new List<WbShot>();
     private static readonly List<WbBlast> _noBlasts = new List<WbBlast>();
+    private static readonly List<WbTornado> _noTornadoes = new List<WbTornado>();
+    private static readonly List<WbFirework> _noFireworks = new List<WbFirework>();
     private static readonly List<WbSound> _noSounds = new List<WbSound>();
+    private static readonly FieldInfo StackEffectsField = typeof(MapBox).GetField("stack_effects",
+        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+    private static readonly MethodInfo StackEffectsGetMethod = typeof(StackEffects).GetMethod("get",
+        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+    private static readonly MethodInfo EffectListMethod = typeof(BaseEffectController).GetMethod("getList",
+        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+    private static readonly FieldInfo EffectActiveField = typeof(BaseEffect).GetField("active",
+        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+    private static readonly FieldInfo EffectStateField = typeof(BaseEffect).GetField("state",
+        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
     private static List<WbShot> _lastShots = _noShots;
     private static List<WbBlast> _lastBlasts = _noBlasts;
+    private static List<WbTornado> _lastTornadoes = _noTornadoes;
+    private static List<WbFirework> _lastFireworks = _noFireworks;
     private static List<WbSound> _lastSounds = _noSounds;
 
     // 事件窗口：单位事件按轮次发布，保留最近几轮给还没读到的连接（只在主线程读写）
@@ -217,6 +249,8 @@ public static class WbSnapshot
     public static List<WbEvent> LastEvents { get { return _lastEvents; } }
     public static List<WbShot> LastShots { get { return _lastShots; } }
     public static List<WbBlast> LastBlasts { get { return _lastBlasts; } }
+    public static List<WbTornado> LastTornadoes { get { return _lastTornadoes; } }
+    public static List<WbFirework> LastFireworks { get { return _lastFireworks; } }
     public static List<WbSound> LastSounds { get { return _lastSounds; } }
 
     /// <summary>服务端告诉我们要采哪一带的单位（WorldBox 格子坐标）</summary>
@@ -286,11 +320,15 @@ public static class WbSnapshot
         var events = new List<WbEvent>();
         var shots = new List<WbShot>(64);
         var blasts = new List<WbBlast>(8);
+        var tornadoes = new List<WbTornado>(8);
+        var fireworks = new List<WbFirework>(8);
         var sounds = new List<WbSound>(8);
 
         float t0 = Time.realtimeSinceStartup;
         CollectActors(world, actors, kingdoms, events);
         CollectProjectiles(world, shots, blasts);
+        CollectTornadoes(world, tornadoes);
+        WbProjectileEvents.DrainFireworks(fireworks);
         WbCreatureSounds.Drain(sounds);
         float ms = (Time.realtimeSinceStartup - t0) * 1000f;
 
@@ -305,6 +343,8 @@ public static class WbSnapshot
         _lastKingdoms = kingdoms;
         _lastShots = shots;
         _lastBlasts = blasts;
+        _lastTornadoes = tornadoes;
+        _lastFireworks = fireworks;
         _lastSounds = sounds;
         PublishEvents(events);
     }
@@ -360,6 +400,88 @@ public static class WbSnapshot
         }
 
         WbProjectileEvents.Drain(blasts);
+    }
+
+    /// <summary>
+    /// 采集当前活跃的 fx_tornado 实例。位置取 transform.localPosition，大小取
+    /// transform.localScale.x；客户端只根据这两个值发粒子，不创建 Minecraft 实体。
+    /// </summary>
+    private static void CollectTornadoes(MapBox world, List<WbTornado> tornadoes)
+    {
+        if (world == null || tornadoes == null || StackEffectsField == null ||
+            StackEffectsGetMethod == null || EffectListMethod == null ||
+            EffectActiveField == null || EffectStateField == null)
+        {
+            return;
+        }
+        object stackEffects = StackEffectsField.GetValue(world);
+        if (stackEffects == null)
+        {
+            return;
+        }
+        object controller;
+        try
+        {
+            controller = StackEffectsGetMethod.Invoke(stackEffects, new object[] { "fx_tornado" });
+        }
+        catch (Exception)
+        {
+            return;
+        }
+        if (controller == null)
+        {
+            return;
+        }
+        List<BaseEffect> list;
+        try
+        {
+            list = EffectListMethod.Invoke(controller, null) as List<BaseEffect>;
+        }
+        catch (Exception)
+        {
+            return;
+        }
+        if (list == null)
+        {
+            return;
+        }
+        int w = MapBox.width;
+        int h = MapBox.height;
+        for (int i = 0; i < list.Count && tornadoes.Count < 64; i++)
+        {
+            BaseEffect effect = list[i];
+            if (effect == null || effect.transform == null)
+            {
+                continue;
+            }
+            if (!(bool)EffectActiveField.GetValue(effect) ||
+                (int)EffectStateField.GetValue(effect) == 3)
+            {
+                continue;
+            }
+            if (!(effect is TornadoEffect))
+            {
+                continue;
+            }
+            Vector3 p = effect.transform.localPosition;
+            float scale = effect.transform.localScale.x;
+            if (float.IsNaN(p.x) || float.IsNaN(p.y) || float.IsNaN(scale) ||
+                float.IsInfinity(p.x) || float.IsInfinity(p.y) || float.IsInfinity(scale) ||
+                scale <= 0.05f)
+            {
+                continue;
+            }
+            if (p.x < 0f || p.y < 0f || p.x > w || p.y > h)
+            {
+                continue;
+            }
+            tornadoes.Add(new WbTornado
+            {
+                x = p.x,
+                y = p.y,
+                scale = scale,
+            });
+        }
     }
 
     /// <summary>
@@ -838,6 +960,15 @@ public static class WbSnapshot
         {
             return null;
         }
+        // 地面上的爆炸物覆盖层统一投成 TNT：tnt / tnt_timed / water_bomb / landmine。
+        if (id == "tnt" || id == "tnt_timed" || id == "water_bomb" || id == "landmine")
+        {
+            return "wb_tnt";
+        }
+        if (id == "fireworks")
+        {
+            return "wb_fireworks";
+        }
         if (id.IndexOf("snow", StringComparison.Ordinal) >= 0
             || id.IndexOf("frozen", StringComparison.Ordinal) >= 0)
         {
@@ -1118,6 +1249,8 @@ public static class WbSnapshot
         _lastEvents = new List<WbEvent>();
         _lastShots = _noShots;
         _lastBlasts = _noBlasts;
+        _lastTornadoes = _noTornadoes;
+        _lastFireworks = _noFireworks;
         _lastSounds = _noSounds;
         WbProjectileEvents.Clear();
         WbCreatureSounds.Clear();

@@ -714,12 +714,13 @@ public static class McChunkBody
         switch (k)
         {
             // WorldBox 特殊覆盖层（WbSnapshot.OverlayMaterial 产出 wb_* 名称）。
-            case "wb_tnt": return 2095; // tnt
-            case "wb_tnt_timed": return 2095; // tnt
-            case "wb_fireworks": return 9223; // redstone_block
+            case "wb_tnt":
+            case "wb_tnt_timed":
+            case "wb_water_bomb":
+            case "wb_landmine":
+                return 2095; // tnt
+            case "wb_fireworks": return 5955; // purple_stained_glass: firework ground marker
             case "wb_fuse": return 2061; // red_wool
-            case "wb_landmine": return 9159; // heavy_weighted_pressure_plate
-            case "wb_water_bomb": return 5956; // blue_stained_glass
             case "wb_biomass": return 10364; // slime_block
             case "wb_corrupted": return 5851; // soul_soil
             case "wb_crystal": return 21031; // amethyst_block

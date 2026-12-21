@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.Sockets;
@@ -98,6 +98,7 @@ public sealed class McEntitySync
 
     private List<WbShot> _lastShots;
     private List<WbBlast> _lastBlasts;
+    private List<WbFirework> _lastFireworks;
     private List<WbSound> _lastSounds;
 
     private const int MaxForwardedAudioStreams = 24;
@@ -225,6 +226,7 @@ public sealed class McEntitySync
         _byEntity.Clear();
         _lastShots = null;
         _lastBlasts = null;
+        _lastFireworks = null;
         _lastSounds = null;
     }
 
@@ -684,13 +686,117 @@ public sealed class McEntitySync
                 double y = McChunkBody.SurfaceAt(yGrid, mapW, mapH, (int)x, (int)z, blocksPerTile)
                     + 1.0 + Math.Max(0.0, blast.h) * blocksPerTile;
                 Explosion(s, x, y, z, Math.Max(1f, Math.Min(8f, blast.radius)));
+                ExplosionParticles(s, x, y, z, Math.Max(1f, Math.Min(8f, blast.radius)));
                 if (++sent >= 16)
                 {
                     break;
                 }
             }
         }
+
+        ProcessFireworks(s, frame, px, pz, yGrid, mapW, mapH, blocksPerTile, radiusBlocks);
+        ProcessTornadoes(s, frame, px, pz, yGrid, mapW, mapH, blocksPerTile, radiusBlocks);
         ProcessCreatureSounds(s, frame, px, py, pz, yGrid, mapW, mapH, blocksPerTile, radiusSq);
+    }
+
+    /// <summary>烟花是独立事件：只发 Minecraft 烟花粒子，不当作 TNT 或爆炸处理。</summary>
+    private void ProcessFireworks(NetworkStream s, WbFrame frame,
+        double px, double pz, float[] yGrid, int mapW, int mapH, int blocksPerTile, double radiusBlocks)
+    {
+        List<WbFirework> list = frame != null ? frame.fireworks : null;
+        if (list == null || ReferenceEquals(list, _lastFireworks))
+        {
+            return;
+        }
+        _lastFireworks = list;
+        int sent = 0;
+        double limit = radiusBlocks + 8.0;
+        for (int i = 0; i < list.Count; i++)
+        {
+            WbFirework fw = list[i];
+            double x = fw.x * blocksPerTile;
+            double z = BlockZFromTileY(fw.y, mapH, blocksPerTile);
+            if ((x - px) * (x - px) + (z - pz) * (z - pz) > limit * limit)
+            {
+                continue;
+            }
+            int bx = (int)Math.Floor(x);
+            int bz = (int)Math.Floor(z);
+            if (bx < 0 || bz < 0 || bx >= mapW * blocksPerTile || bz >= mapH * blocksPerTile)
+            {
+                continue;
+            }
+            double y = McChunkBody.SurfaceAt(yGrid, mapW, mapH, bx, bz, blocksPerTile) + 1.2;
+            FireworkParticles(s, x, y, z);
+            if (++sent >= 16)
+            {
+                break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// WorldBox 的 fx_tornado 只有 transform + scale，没有独立实体。这里按 scale 生成
+    /// 一条由白色烟雾粒子组成的旋转漏斗，形状参考天境的机遇旋风（Whirlwind）。
+    /// 每 50 ms 采一次，粒子位置按当前时间旋转；只发粒子，不创建服务端实体。
+    /// </summary>
+    private void ProcessTornadoes(NetworkStream s, WbFrame frame,
+        double px, double pz, float[] yGrid, int mapW, int mapH, int blocksPerTile, double radiusBlocks)
+    {
+        List<WbTornado> list = frame != null ? frame.tornadoes : null;
+        if (list == null || list.Count == 0)
+        {
+            return;
+        }
+        int budget = 48;
+        int count = Math.Min(list.Count, 16);
+        double phase = (WbMcBridge.WbClock.Ms % 600000L) * 0.001 * 2.4;
+        for (int i = 0; i < count && budget > 0; i++)
+        {
+            WbTornado t = list[i];
+            float scale = Math.Max(0.1f, Math.Min(5f, t.scale));
+            // WorldBox 的 scale 0.1..5 映射成 Minecraft 可视半径/高度（方块）。
+            double radius = 1.2 + scale * 2.4;
+            double height = 2.5 + scale * 5.0;
+            double x = t.x * blocksPerTile;
+            double z = BlockZFromTileY(t.y, mapH, blocksPerTile);
+            double limit = radiusBlocks + radius + 2.0;
+            if ((x - px) * (x - px) + (z - pz) * (z - pz) > limit * limit)
+            {
+                continue;
+            }
+            int bx = (int)Math.Floor(x);
+            int bz = (int)Math.Floor(z);
+            if (bx < 0 || bz < 0 || bx >= mapW * blocksPerTile || bz >= mapH * blocksPerTile)
+            {
+                continue;
+            }
+            double ground = McChunkBody.SurfaceAt(yGrid, mapW, mapH, bx, bz, blocksPerTile);
+            int levels = (int)Math.Ceiling(height * 0.9);
+            levels = Math.Max(4, Math.Min(12, levels));
+            int arms = scale >= 2.5f ? 3 : 2;
+            double spin = phase * (0.65 + scale * 0.12);
+            for (int level = 0; level < levels && budget > 0; level++)
+            {
+                double f = (level + 0.5) / levels;
+                double ring = radius * (0.28 + 0.72 * f);
+                double y = ground + 0.15 + height * f;
+                for (int arm = 0; arm < arms && budget > 0; arm++)
+                {
+                    double angle = spin + f * 4.6 + arm * (2.0 * Math.PI / arms);
+                    double sx = x + Math.Cos(angle) * ring;
+                    double sz = z + Math.Sin(angle) * ring;
+                    // white_smoke：与天境机遇旋风一致的白色烟粒子旋风。
+                    Particle(s, sx, y, sz, 57, 1, 0.07f, 0.01f);
+                    budget--;
+                }
+            }
+            if (budget > 0)
+            {
+                Particle(s, x, ground + height + 0.2, z, 57, 4, (float)(radius * 0.25), 0.01f);
+                budget--;
+            }
+        }
     }
 
     private void ProcessCreatureSounds(NetworkStream s, WbFrame frame,
@@ -870,19 +976,45 @@ public sealed class McEntitySync
 
     private static void Particle(NetworkStream s, double x, double y, double z, int type, int count)
     {
+        Particle(s, x, y, z, type, count, 0.10f, 0.02f);
+    }
+
+    private static void Particle(NetworkStream s, double x, double y, double z, int type, int count,
+        float spread, float speed)
+    {
         McWire.Send(s, McWire.Frame(41, b =>
         {
             b.WriteByte(0);
             McWire.WriteDouble(b, x);
             McWire.WriteDouble(b, y);
             McWire.WriteDouble(b, z);
-            McWire.WriteFloat(b, 0.10f);
-            McWire.WriteFloat(b, 0.10f);
-            McWire.WriteFloat(b, 0.10f);
-            McWire.WriteFloat(b, 0.02f);
+            McWire.WriteFloat(b, spread);
+            McWire.WriteFloat(b, spread);
+            McWire.WriteFloat(b, spread);
+            McWire.WriteFloat(b, speed);
             McWire.WriteInt(b, count);
             McWire.WriteVarInt(b, type);
         }));
+    }
+
+    /// <summary>爆炸包已经带了原版爆炸粒子，这里再补烟环和火焰余烬。</summary>
+    private static void ExplosionParticles(NetworkStream s, double x, double y, double z, float radius)
+    {
+        float spread = Math.Max(0.4f, Math.Min(3.0f, radius * 0.35f));
+        int smoke = Math.Max(4, Math.Min(18, (int)(radius * 2.5f)));
+        Particle(s, x, y + 0.2, z, 49, smoke, spread, 0.04f);              // large_smoke
+        Particle(s, x, y + 0.35, z, 57, Math.Max(3, smoke / 2), spread * 0.8f, 0.02f); // white_smoke
+        if (radius >= 2.5f)
+        {
+            Particle(s, x, y + 0.15, z, 31, Math.Max(2, (int)radius), spread * 0.7f, 0.01f); // flame
+        }
+    }
+
+    private static void FireworkParticles(NetworkStream s, double x, double y, double z)
+    {
+        Particle(s, x, y, z, 29, 24, 1.15f, 0.32f); // firework sparks
+        Particle(s, x, y, z, 39, 1, 0.0f, 0.0f);    // flash
+        Particle(s, x, y, z, 19, 14, 0.85f, 0.18f); // end_rod trails
     }
 
     private static void Explosion(NetworkStream s, double x, double y, double z, float radius)
