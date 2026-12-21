@@ -100,6 +100,31 @@ public sealed class McEntitySync
     private List<WbBlast> _lastBlasts;
     private List<WbFirework> _lastFireworks;
     private List<WbSound> _lastSounds;
+    private static int _tornadoPacketLogs;
+
+    private struct LingerBlast
+    {
+        public double X, Y, Z;
+        public float Radius;
+        public long UntilMs;
+        public long NextMs;
+    }
+
+    private readonly List<LingerBlast> _lingering = new List<LingerBlast>();
+
+    private struct TornadoSpawn
+    {
+        public int EntityId;
+        public double X, Y, Z;
+        public float Height, Width;
+        public byte[] View;
+        public bool Flip;
+        public long Gen;
+    }
+
+    private readonly Dictionary<int, TornadoSpawn> _tornadoEntities =
+        new Dictionary<int, TornadoSpawn>();
+    private long _tornadoGen;
 
     private const int MaxForwardedAudioStreams = 24;
     private long _audioCursor = long.MinValue;
@@ -216,18 +241,24 @@ public sealed class McEntitySync
         {
             AudioViewers.Remove(this);
         }
-        if (_byEntity.Count > 0)
+        var removeIds = new List<int>(_byEntity.Keys);
+        foreach (TornadoSpawn tornado in _tornadoEntities.Values)
         {
-            var ids = new List<int>(_byEntity.Keys);
+            removeIds.Add(tornado.EntityId);
+        }
+        if (removeIds.Count > 0)
+        {
             McWire.Send(s, McWire.Frame(McEntityBody.PlayRemoveEntities,
-                b => { byte[] d = McEntityBody.RemoveEntities(ids); b.Write(d, 0, d.Length); }));
+                b => { byte[] d = McEntityBody.RemoveEntities(removeIds); b.Write(d, 0, d.Length); }));
         }
         _byUnit.Clear();
         _byEntity.Clear();
+        _tornadoEntities.Clear();
         _lastShots = null;
         _lastBlasts = null;
         _lastFireworks = null;
         _lastSounds = null;
+        _lingering.Clear();
     }
 
     /// <summary>连接结束时调用一次：撤销该连接的插件计数，之后新的生物音效不再启动 FMOD 采集。</summary>
@@ -678,15 +709,26 @@ public sealed class McEntitySync
                 WbBlast blast = blasts[i];
                 double x = blast.x * blocksPerTile;
                 double z = BlockZFromTileY(blast.y, mapH, blocksPerTile);
-                double limit = radiusBlocks + Math.Max(1f, blast.radius);
+                double blastRadiusBlocks = Math.Max(1f, blast.radius) * blocksPerTile;
+                double limit = radiusBlocks + blastRadiusBlocks;
                 if ((x - px) * (x - px) + (z - pz) * (z - pz) > limit * limit)
                 {
                     continue;
                 }
                 double y = McChunkBody.SurfaceAt(yGrid, mapW, mapH, (int)x, (int)z, blocksPerTile)
                     + 1.0 + Math.Max(0.0, blast.h) * blocksPerTile;
-                Explosion(s, x, y, z, Math.Max(1f, Math.Min(8f, blast.radius)));
-                ExplosionParticles(s, x, y, z, Math.Max(1f, Math.Min(8f, blast.radius)));
+                float packetPower = Math.Max(1f, Math.Min(8f, (float)(blastRadiusBlocks * 0.12)));
+                Explosion(s, x, y, z, packetPower);
+                ExplosionParticles(s, x, y, z, (float)blastRadiusBlocks);
+                _lingering.Add(new LingerBlast
+                {
+                    X = x,
+                    Y = y,
+                    Z = z,
+                    Radius = (float)blastRadiusBlocks,
+                    UntilMs = WbMcBridge.WbClock.Ms + 500L,
+                    NextMs = 0L,
+                });
                 if (++sent >= 16)
                 {
                     break;
@@ -694,6 +736,7 @@ public sealed class McEntitySync
             }
         }
 
+        ProcessBlastLinger(s);
         ProcessFireworks(s, frame, px, pz, yGrid, mapW, mapH, blocksPerTile, radiusBlocks);
         ProcessTornadoes(s, frame, px, pz, yGrid, mapW, mapH, blocksPerTile, radiusBlocks);
         ProcessCreatureSounds(s, frame, px, py, pz, yGrid, mapW, mapH, blocksPerTile, radiusSq);
@@ -744,12 +787,14 @@ public sealed class McEntitySync
         double px, double pz, float[] yGrid, int mapW, int mapH, int blocksPerTile, double radiusBlocks)
     {
         List<WbTornado> list = frame != null ? frame.tornadoes : null;
-        if (list == null || list.Count == 0)
+        if (list == null)
         {
+            RemoveStaleTornadoEntities(s, ++_tornadoGen);
             return;
         }
-        int budget = 48;
-        int count = Math.Min(list.Count, 16);
+        long gen = ++_tornadoGen;
+        int budget = 96;
+        int count = Math.Min(list.Count, 32);
         double phase = (WbMcBridge.WbClock.Ms % 600000L) * 0.001 * 2.4;
         for (int i = 0; i < count && budget > 0; i++)
         {
@@ -772,10 +817,73 @@ public sealed class McEntitySync
                 continue;
             }
             double ground = McChunkBody.SurfaceAt(yGrid, mapW, mapH, bx, bz, blocksPerTile);
-            int levels = (int)Math.Ceiling(height * 0.9);
-            levels = Math.Max(4, Math.Min(12, levels));
-            int arms = scale >= 2.5f ? 3 : 2;
-            double spin = phase * (0.65 + scale * 0.12);
+
+            TornadoSpawn sp;
+            bool existing = _tornadoEntities.TryGetValue(t.id, out sp);
+            if (_liveViewActive && (existing || t.view != null))
+            {
+                float clipHeight = (float)height;
+                float aspect = t.aspect > 0f ? t.aspect : 1f;
+                float clipWidth = Math.Max(0.4f, clipHeight * aspect * 0.68f);
+                double ey = ground + 0.05;
+                if (!existing)
+                {
+                    int eid = _nextId++;
+                    byte[] add = McEntityBody.AddEntity(eid, Guid.NewGuid(), InteractionEntityType,
+                        x, ey, z, 0f, 0f, 0f, 0);
+                    McWire.Send(s, McWire.Frame(McEntityBody.PlayAddEntity, b => b.Write(add, 0, add.Length)));
+                    byte[] name = McEntityBody.SetName(eid, "龙卷风");
+                    McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(name, 0, name.Length)));
+                    byte[] dims = McEntityBody.SetInteractionDimensions(eid, clipWidth, clipHeight);
+                    McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(dims, 0, dims.Length)));
+                    SendViewFrame(s, eid, t.view, t.flip);
+                    byte[] tp = McEntityBody.Teleport(eid, x, ey, z, 0f, 0f);
+                    McWire.Send(s, McWire.Frame(McEntityBody.PlayTeleportEntity, b => b.Write(tp, 0, tp.Length)));
+                    _tornadoEntities[t.id] = new TornadoSpawn
+                    {
+                        EntityId = eid, X = x, Y = ey, Z = z, Height = clipHeight, Width = clipWidth,
+                        View = t.view, Flip = t.flip, Gen = gen,
+                    };
+                    if (_tornadoPacketLogs++ < 8)
+                    {
+                        WbMcBridge.Main.Log("[fx] tornado entity spawn eid=" + eid + " id=" + t.id +
+                            " scale=" + scale + " view=" + (t.view != null));
+                    }
+                }
+                else
+                {
+                    sp.Gen = gen;
+                    if (Math.Abs(sp.X - x) > 0.01 || Math.Abs(sp.Y - ey) > 0.01 || Math.Abs(sp.Z - z) > 0.01)
+                    {
+                        byte[] tp = McEntityBody.Teleport(sp.EntityId, x, ey, z, 0f, 0f);
+                        McWire.Send(s, McWire.Frame(McEntityBody.PlayTeleportEntity, b => b.Write(tp, 0, tp.Length)));
+                        sp.X = x;
+                        sp.Y = ey;
+                        sp.Z = z;
+                    }
+                    if (Math.Abs(sp.Height - clipHeight) > 0.01f || Math.Abs(sp.Width - clipWidth) > 0.01f)
+                    {
+                        byte[] dims = McEntityBody.SetInteractionDimensions(sp.EntityId, clipWidth, clipHeight);
+                        McWire.Send(s, McWire.Frame(McEntityBody.PlaySetEntityData, b => b.Write(dims, 0, dims.Length)));
+                        sp.Height = clipHeight;
+                        sp.Width = clipWidth;
+                    }
+                    if (t.view != null && (!ReferenceEquals(sp.View, t.view) || sp.Flip != t.flip))
+                    {
+                        SendViewFrame(s, sp.EntityId, t.view, t.flip);
+                        sp.View = t.view;
+                        sp.Flip = t.flip;
+                    }
+                    _tornadoEntities[t.id] = sp;
+                }
+                continue;
+            }
+
+            // 无 LiveView 插件时保留粒子兜底；插件客户端优先走上面的贴图实体。
+            int levels = (int)Math.Ceiling(height * 1.4);
+            levels = Math.Max(6, Math.Min(20, levels));
+            int arms = scale >= 2.0f ? 4 : 3;
+            double spin = phase * (1.0 + scale * 0.2);
             for (int level = 0; level < levels && budget > 0; level++)
             {
                 double f = (level + 0.5) / levels;
@@ -783,18 +891,91 @@ public sealed class McEntitySync
                 double y = ground + 0.15 + height * f;
                 for (int arm = 0; arm < arms && budget > 0; arm++)
                 {
-                    double angle = spin + f * 4.6 + arm * (2.0 * Math.PI / arms);
+                    double angle = spin + f * 5.0 + arm * (2.0 * Math.PI / arms);
                     double sx = x + Math.Cos(angle) * ring;
                     double sz = z + Math.Sin(angle) * ring;
-                    // white_smoke：与天境机遇旋风一致的白色烟粒子旋风。
-                    Particle(s, sx, y, sz, 57, 1, 0.07f, 0.01f);
+                    Particle(s, sx, y, sz, 57, 2, 0.12f, 0.02f);
                     budget--;
+                    if (budget > 0)
+                    {
+                        double innerAngle = angle + 0.55;
+                        double innerRing = ring * 0.58;
+                        Particle(s, x + Math.Cos(innerAngle) * innerRing, y + 0.08,
+                            z + Math.Sin(innerAngle) * innerRing, 57, 1, 0.10f, 0.015f);
+                        budget--;
+                    }
                 }
             }
-            if (budget > 0)
+        }
+        RemoveStaleTornadoEntities(s, gen);
+    }
+
+    private void RemoveStaleTornadoEntities(NetworkStream s, long gen)
+    {
+        if (_tornadoEntities.Count == 0)
+        {
+            return;
+        }
+        List<int> gone = null;
+        foreach (KeyValuePair<int, TornadoSpawn> kv in _tornadoEntities)
+        {
+            if (kv.Value.Gen != gen)
             {
-                Particle(s, x, ground + height + 0.2, z, 57, 4, (float)(radius * 0.25), 0.01f);
-                budget--;
+                if (gone == null) gone = new List<int>();
+                gone.Add(kv.Key);
+            }
+        }
+        if (gone == null)
+        {
+            return;
+        }
+        var ids = new List<int>(gone.Count);
+        for (int i = 0; i < gone.Count; i++)
+        {
+            TornadoSpawn sp = _tornadoEntities[gone[i]];
+            ids.Add(sp.EntityId);
+            _tornadoEntities.Remove(gone[i]);
+        }
+        McWire.Send(s, McWire.Frame(McEntityBody.PlayRemoveEntities,
+            b => { byte[] d = McEntityBody.RemoveEntities(ids); b.Write(d, 0, d.Length); }));
+    }
+
+    /// <summary>爆炸后 500 ms 继续喷少量烟和余烬，避免只在首帧出现一个很小的爆点。</summary>
+    private void ProcessBlastLinger(NetworkStream s)
+    {
+        if (_lingering.Count == 0)
+        {
+            return;
+        }
+        long now = WbMcBridge.WbClock.Ms;
+        for (int i = _lingering.Count - 1; i >= 0; i--)
+        {
+            LingerBlast b = _lingering[i];
+            if (now >= b.UntilMs)
+            {
+                _lingering.RemoveAt(i);
+                continue;
+            }
+            if (now < b.NextMs)
+            {
+                continue;
+            }
+            b.NextMs = now + 50L;
+            _lingering[i] = b;
+            float spread = Math.Max(1.5f, Math.Min(8.0f, b.Radius * 0.25f));
+            int smoke = Math.Max(4, Math.Min(24, (int)(b.Radius * 0.45f)));
+            float lift = 0.2f + ((now / 50L) % 3L) * 0.25f;
+            int puffs = Math.Max(1, Math.Min(5, (int)(b.Radius / 15f) + 1));
+            long step = now / 50L;
+            for (int j = 0; j < puffs; j++)
+            {
+                double angle = step * 0.45 + j * (Math.PI * 2.0 / puffs);
+                double ring = b.Radius * (0.25 + 0.55 * ((j + step) % 3) / 2.0);
+                Particle(s, b.X + Math.Cos(angle) * ring, b.Y + lift,
+                    b.Z + Math.Sin(angle) * ring, 49, smoke, spread, 0.02f);
+                Particle(s, b.X + Math.Cos(angle) * ring, b.Y + lift + 0.25,
+                    b.Z + Math.Sin(angle) * ring, 57, Math.Max(2, smoke / 2),
+                    spread * 0.8f, 0.01f);
             }
         }
     }
@@ -976,15 +1157,21 @@ public sealed class McEntitySync
 
     private static void Particle(NetworkStream s, double x, double y, double z, int type, int count)
     {
-        Particle(s, x, y, z, type, count, 0.10f, 0.02f);
+        Particle(s, x, y, z, type, count, 0.10f, 0.02f, false);
     }
 
     private static void Particle(NetworkStream s, double x, double y, double z, int type, int count,
         float spread, float speed)
     {
+        Particle(s, x, y, z, type, count, spread, speed, true);
+    }
+
+    private static void Particle(NetworkStream s, double x, double y, double z, int type, int count,
+        float spread, float speed, bool longDistance)
+    {
         McWire.Send(s, McWire.Frame(41, b =>
         {
-            b.WriteByte(0);
+            b.WriteByte((byte)(longDistance ? 1 : 0));
             McWire.WriteDouble(b, x);
             McWire.WriteDouble(b, y);
             McWire.WriteDouble(b, z);
@@ -997,16 +1184,50 @@ public sealed class McEntitySync
         }));
     }
 
-    /// <summary>爆炸包已经带了原版爆炸粒子，这里再补烟环和火焰余烬。</summary>
+    /// <summary>
+    /// radius 是 Minecraft 方块半径。按半径发多个环/多个位置，不再只围绕爆炸中心发一包。
+    /// </summary>
     private static void ExplosionParticles(NetworkStream s, double x, double y, double z, float radius)
     {
-        float spread = Math.Max(0.4f, Math.Min(3.0f, radius * 0.35f));
-        int smoke = Math.Max(4, Math.Min(18, (int)(radius * 2.5f)));
-        Particle(s, x, y + 0.2, z, 49, smoke, spread, 0.04f);              // large_smoke
-        Particle(s, x, y + 0.35, z, 57, Math.Max(3, smoke / 2), spread * 0.8f, 0.02f); // white_smoke
-        if (radius >= 2.5f)
+        float r = Math.Max(1f, radius);
+        int bands = Math.Max(1, Math.Min(8, (int)Math.Ceiling(r / 12f)));
+        int points = Math.Max(8, Math.Min(24, (int)(r / 4f) + 6));
+        int perPoint = Math.Max(2, Math.Min(6, (int)(r / 14f) + 2));
+        float puffSpread = Math.Max(0.8f, Math.Min(8f, r * 0.06f));
+        int centerSmoke = Math.Max(24, Math.Min(64, 20 + (int)(r * 0.8f)));
+        float centerSpread = Math.Max(1.5f, Math.Min(5f, r * 0.15f));
+        Particle(s, x, y + 0.2, z, 49, centerSmoke, centerSpread, 0.06f); // large_smoke
+        Particle(s, x, y + 0.35, z, 57, Math.Max(12, centerSmoke * 3 / 4), centerSpread, 0.04f);
+        for (int b = 0; b < bands; b++)
         {
-            Particle(s, x, y + 0.15, z, 31, Math.Max(2, (int)radius), spread * 0.7f, 0.01f); // flame
+            double frac = (b + 1.0) / bands;
+            double ring = r * frac;
+            int n = Math.Max(8, (int)(points * (0.6 + 0.4 * frac)));
+            for (int a = 0; a < n; a++)
+            {
+                double angle = a * (Math.PI * 2.0 / n) + b * 0.37;
+                double px = x + Math.Cos(angle) * ring;
+                double pz = z + Math.Sin(angle) * ring;
+                double py = y + 0.25 + ((a + b) % 3) * 0.25;
+                Particle(s, px, py, pz, 49, perPoint, puffSpread, 0.04f);
+                if (((a + b) & 1) == 0)
+                {
+                    Particle(s, px, py + 0.2, pz, 57, Math.Max(2, perPoint / 2),
+                        puffSpread * 0.8f, 0.03f);
+                }
+            }
+        }
+        if (r >= 2.5f)
+        {
+            int n = Math.Max(6, Math.Min(16, (int)(r / 3f) + 4));
+            for (int a = 0; a < n; a++)
+            {
+                double angle = a * (Math.PI * 2.0 / n) + 0.2;
+                double ring = r * 0.65;
+                Particle(s, x + Math.Cos(angle) * ring, y + 0.15,
+                    z + Math.Sin(angle) * ring, 31, Math.Max(2, perPoint),
+                    puffSpread * 0.7f, 0.04f);
+            }
         }
     }
 
@@ -1151,7 +1372,16 @@ public sealed class McEntitySync
 
     private static void SendViewFrame(NetworkStream s, int entityId, WbActor a)
     {
-        if (a == null || a.view == null || a.view.Length != WbMcBridge.LiveView.Bytes)
+        if (a == null)
+        {
+            return;
+        }
+        SendViewFrame(s, entityId, a.view, a.flip);
+    }
+
+    private static void SendViewFrame(NetworkStream s, int entityId, byte[] view, bool flip)
+    {
+        if (view == null || view.Length != WbMcBridge.LiveView.Bytes)
         {
             return;
         }
@@ -1160,8 +1390,8 @@ public sealed class McEntitySync
             McWire.WriteString(b, WbMcBridge.LiveView.Channel);
             b.WriteByte(3);
             McWire.WriteInt(b, entityId);
-            b.WriteByte((byte)(a.flip ? 1 : 0));
-            b.Write(a.view, 0, a.view.Length);
+            b.WriteByte((byte)(flip ? 1 : 0));
+            b.Write(view, 0, view.Length);
         }));
     }
 

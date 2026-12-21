@@ -64,6 +64,7 @@ namespace WbMcBridge
         private static int _remaining;
         private static bool _warned;
         private static bool _logged;
+        private static bool _tornadoCaptureWarned;
         private static bool _patched;
         private static volatile bool _hasBindings;
         private static volatile bool _hasPublishedIcons;
@@ -500,6 +501,55 @@ namespace WbMcBridge
                 {
                     Main.Log("[view] " + e);
                     _warned = true;
+                }
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// 主线程：抓取 fx_tornado 当前 Sprite，走和其它生物相同的 32×32 贴图通道。
+        /// </summary>
+        public static byte[] CaptureTornado(TornadoEffect effect, out bool flip, out float aspect)
+        {
+            flip = false;
+            aspect = 1f;
+            if (effect == null || !Active ||
+                SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
+            {
+                return null;
+            }
+            try
+            {
+                SpriteRenderer renderer = effect.GetComponent<SpriteRenderer>();
+                if (renderer == null)
+                {
+                    if (!_tornadoCaptureWarned)
+                    {
+                        _tornadoCaptureWarned = true;
+                        Main.Log("[view] tornado SpriteRenderer missing");
+                    }
+                    return null;
+                }
+                Sprite sprite = renderer.sprite;
+                if (!sprite || !sprite.texture)
+                {
+                    if (!_tornadoCaptureWarned)
+                    {
+                        _tornadoCaptureWarned = true;
+                        Main.Log("[view] tornado sprite missing");
+                    }
+                    return null;
+                }
+                flip = renderer.flipX;
+                aspect = Mathf.Clamp(sprite.rect.width / Mathf.Max(1f, sprite.rect.height), 0.35f, 3f);
+                return ReadFrame(sprite);
+            }
+            catch (Exception e)
+            {
+                if (!_warned)
+                {
+                    _warned = true;
+                    Main.Log("[view] tornado capture: " + e.Message);
                 }
                 return null;
             }

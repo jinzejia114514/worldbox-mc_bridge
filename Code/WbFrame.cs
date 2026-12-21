@@ -72,7 +72,7 @@ public class WbFrame
     /// <summary>最近一次采集到的爆炸视觉事件（WorldBox 格坐标，最多保留短时窗口）。</summary>
     public List<WbBlast> blasts = new List<WbBlast>();
 
-    /// <summary>当前活跃的 WorldBox 龙卷风；客户端只按位置和 scale 发射粒子，不生成实体。</summary>
+    /// <summary>当前活跃的 WorldBox 龙卷风；LiveView 客户端用 interaction 实体贴图渲染，无插件时走粒子兜底。</summary>
     public List<WbTornado> tornadoes = new List<WbTornado>();
 
     /// <summary>最近触发的 WorldBox 烟花视觉效果；客户端用烟花粒子回放，不生成实体。</summary>
@@ -103,8 +103,12 @@ public struct WbBlast
 
 public struct WbTornado
 {
+    public int id;
     public double x, y;
     public float scale;
+    public byte[] view;
+    public bool flip;
+    public float aspect;
 }
 
 public struct WbFirework
@@ -226,6 +230,7 @@ public static class WbSnapshot
         BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
     private static readonly FieldInfo EffectStateField = typeof(BaseEffect).GetField("state",
         BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+    private static int _tornadoCollectLogs;
     private static List<WbShot> _lastShots = _noShots;
     private static List<WbBlast> _lastBlasts = _noBlasts;
     private static List<WbTornado> _lastTornadoes = _noTornadoes;
@@ -325,9 +330,10 @@ public static class WbSnapshot
         var sounds = new List<WbSound>(8);
 
         float t0 = Time.realtimeSinceStartup;
+        // Tornado textures share LiveView's read-frame quota; request them before actor skins.
+        CollectTornadoes(world, tornadoes);
         CollectActors(world, actors, kingdoms, events);
         CollectProjectiles(world, shots, blasts);
-        CollectTornadoes(world, tornadoes);
         WbProjectileEvents.DrainFireworks(fireworks);
         WbCreatureSounds.Drain(sounds);
         float ms = (Time.realtimeSinceStartup - t0) * 1000f;
@@ -412,6 +418,12 @@ public static class WbSnapshot
             StackEffectsGetMethod == null || EffectListMethod == null ||
             EffectActiveField == null || EffectStateField == null)
         {
+            if (_tornadoCollectLogs++ < 2)
+            {
+                Main.Log("[fx] tornado reflection unavailable: field=" + (StackEffectsField != null) +
+                    " get=" + (StackEffectsGetMethod != null) + " list=" + (EffectListMethod != null) +
+                    " active=" + (EffectActiveField != null) + " state=" + (EffectStateField != null));
+            }
             return;
         }
         object stackEffects = StackEffectsField.GetValue(world);
@@ -445,6 +457,16 @@ public static class WbSnapshot
         {
             return;
         }
+        if (_tornadoCollectLogs < 12)
+        {
+            int activeCount = 0;
+            for (int j = 0; j < list.Count; j++)
+            {
+                if (list[j] != null && (bool)EffectActiveField.GetValue(list[j])) activeCount++;
+            }
+            Main.Log("[fx] tornado list count=" + list.Count + " active=" + activeCount);
+            _tornadoCollectLogs++;
+        }
         int w = MapBox.width;
         int h = MapBox.height;
         for (int i = 0; i < list.Count && tornadoes.Count < 64; i++)
@@ -475,11 +497,18 @@ public static class WbSnapshot
             {
                 continue;
             }
+            bool flip;
+            float aspect;
+            byte[] view = LiveView.CaptureTornado((TornadoEffect)effect, out flip, out aspect);
             tornadoes.Add(new WbTornado
             {
+                id = effect.GetInstanceID(),
                 x = p.x,
                 y = p.y,
                 scale = scale,
+                view = view,
+                flip = flip,
+                aspect = aspect,
             });
         }
     }

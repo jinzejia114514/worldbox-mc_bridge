@@ -22,6 +22,8 @@ public static class WbProjectileEvents
     private static float _lastBlastQueueX;
     private static float _lastBlastQueueY;
     private static float _lastBlastQueueR;
+    private static int _explodeCenterLogs;
+    private static int _targetExplosionLogs;
     private static bool _installed;
 
     public static bool Installed { get { return _installed; } }
@@ -33,11 +35,13 @@ public static class WbProjectileEvents
             return;
         }
         MethodInfo projectileTarget = AccessTools.Method(typeof(Projectile), "targetReached", Type.EmptyTypes);
-        MethodInfo explodeTile = AccessTools.Method(typeof(MapAction), "explodeTile",
-            new[] { typeof(WorldTile), typeof(float), typeof(float), typeof(WorldTile), typeof(TerraformOptions) });
+        MethodInfo damageWorld = AccessTools.Method(typeof(MapAction), "damageWorld",
+            new[] { typeof(WorldTile), typeof(int), typeof(TerraformOptions), typeof(BaseSimObject) });
+        MethodInfo explodeBomb = AccessTools.Method(typeof(ExplosionsEffects), "explodeBomb",
+            new[] { typeof(WorldTile), typeof(bool) });
         MethodInfo fireworkSpawn = AccessTools.Method(typeof(Fireworks), "spawnOnTile",
             new[] { typeof(WorldTile) });
-        if (projectileTarget == null && explodeTile == null && fireworkSpawn == null)
+        if (projectileTarget == null && damageWorld == null && explodeBomb == null && fireworkSpawn == null)
         {
             Main.Log("[fx] no observer target found; explosion/firework visuals off");
             return;
@@ -52,11 +56,17 @@ public static class WbProjectileEvents
                     AccessTools.Method(typeof(WbProjectileEvents), nameof(OnTargetReached))));
                 Main.Log("[fx] projectile target observer installed");
             }
-            if (explodeTile != null)
+            if (damageWorld != null)
             {
-                harmony.Patch(explodeTile, prefix: new HarmonyMethod(
-                    AccessTools.Method(typeof(WbProjectileEvents), nameof(OnExplodeTile))));
-                Main.Log("[fx] map explosion observer installed");
+                harmony.Patch(damageWorld, prefix: new HarmonyMethod(
+                    AccessTools.Method(typeof(WbProjectileEvents), nameof(OnDamageWorld))));
+                Main.Log("[fx] map damageWorld observer installed");
+            }
+            if (explodeBomb != null)
+            {
+                harmony.Patch(explodeBomb, prefix: new HarmonyMethod(
+                    AccessTools.Method(typeof(WbProjectileEvents), nameof(OnExplodeBomb))));
+                Main.Log("[fx] explodeBomb observer installed");
             }
             if (fireworkSpawn != null)
             {
@@ -141,8 +151,13 @@ public static class WbProjectileEvents
             }
             Vector2 p = __instance.getCurrentPosition();
             float h = __instance.getCurrentHeight();
-            int radius = Math.Max(1, Math.Min(8, asset.terraform_range));
+            int radius = Math.Max(1, asset.terraform_range);
             EnqueueBlast(p.x, p.y, h, radius);
+            if (_targetExplosionLogs++ < 8)
+            {
+                Main.Log("[fx] projectile explosion id=" + asset.id + " at=" + p.x + "," + p.y +
+                    " radius=" + radius);
+            }
         }
         catch (Exception e)
         {
@@ -152,33 +167,59 @@ public static class WbProjectileEvents
     }
 
     /// <summary>
-    /// MapAction.explodeTile 每个受爆炸影响的格子都会调用；只在爆炸中心入队一次。
-    /// 这样 TNT、地雷、水雷和炸弹落点不依赖 Projectile 路径也能同步。
+    /// MapAction.damageWorld 是炸弹、核弹、投射物爆炸落点的统一入口；pRad 在这里就是
+    /// WorldBox 的格半径，完整保留给客户端，不要再截成 8。
     /// </summary>
-    private static void OnExplodeTile(WorldTile pTile, float pDist, float pRadius,
-        WorldTile pExplosionCenter, TerraformOptions pOptions)
+    private static void OnDamageWorld(WorldTile pTile, int pRad, TerraformOptions pOptions,
+        BaseSimObject pByWho)
     {
         try
         {
-            if (!WbSnapshot.WantActors || pTile == null || pExplosionCenter == null)
+            if (!WbSnapshot.WantActors || pTile == null || pOptions == null || pRad <= 0 ||
+                !pOptions.explosion_pixel_effect)
             {
                 return;
             }
-            // 中心格引用相等；周围格子也会进入 explodeTile，避免整片重复发射爆炸包。
-            if (!ReferenceEquals(pTile, pExplosionCenter))
-            {
-                return;
-            }
-            if (pRadius <= 0f)
-            {
-                return;
-            }
-            float radius = Math.Max(1f, Math.Min(8f, pRadius * 0.6f));
+            float radius = Math.Max(1f, pRad);
             EnqueueBlast(pTile.pos.x + 0.5f, pTile.pos.y + 0.5f, 0f, radius);
+            if (_explodeCenterLogs++ < 12)
+            {
+                Main.Log("[fx] damageWorld blast tile=" + pTile.pos.x + "," + pTile.pos.y +
+                    " tileRadius=" + radius + " option=" + (pOptions.id ?? "?"));
+            }
         }
         catch (Exception e)
         {
-            Main.Log("[fx] explodeTile prefix: " + e.Message);
+            Main.Log("[fx] damageWorld prefix: " + e.Message);
+        }
+    }
+
+    /// <summary>
+    /// 立即爆炸的 TNT/地雷/水雷会直接走 ExplosionsEffects.explodeBomb 而不经过 damageWorld；
+    /// delayed 的炸弹在真正爆炸时还会走 damageWorld，这里不重复入队。
+    /// </summary>
+    private static void OnExplodeBomb(WorldTile pBombTile, bool pForce)
+    {
+        try
+        {
+            if (!WbSnapshot.WantActors || pBombTile == null || pBombTile.Type == null)
+            {
+                return;
+            }
+            if (pBombTile.Type.explodable_delayed && !pForce)
+            {
+                return;
+            }
+            if (!pBombTile.Type.explodable)
+            {
+                return;
+            }
+            float radius = Math.Max(1f, pBombTile.Type.explode_range);
+            EnqueueBlast(pBombTile.pos.x + 0.5f, pBombTile.pos.y + 0.5f, 0f, radius);
+        }
+        catch (Exception e)
+        {
+            Main.Log("[fx] explodeBomb prefix: " + e.Message);
         }
     }
 
@@ -219,10 +260,9 @@ public static class WbProjectileEvents
         lock (Gate)
         {
             long now = WbClock.Ms;
-            // Projectile 命中与 explodeTile 中心可能在同一帧重复报同一点；短时去重。
+            // 投射物命中与 damageWorld 可能在同一帧重复报同一点；短时去重，保留首次（通常是完整 pRad）。
             if (_lastBlastQueueMs != 0L && now - _lastBlastQueueMs <= 150L &&
-                Math.Abs(x - _lastBlastQueueX) <= 0.75 && Math.Abs(y - _lastBlastQueueY) <= 0.75 &&
-                Math.Abs(radius - _lastBlastQueueR) <= 0.5f)
+                Math.Abs(x - _lastBlastQueueX) <= 0.75 && Math.Abs(y - _lastBlastQueueY) <= 0.75)
             {
                 return;
             }
