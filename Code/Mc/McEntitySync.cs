@@ -116,6 +116,9 @@ public sealed class McEntitySync
     {
         public int EntityId;
         public double X, Y, Z;
+        public double SampleX, SampleY, SampleZ;
+        public bool HasSample;
+        public long LastMs;
         public float Height, Width;
         public byte[] View;
         public bool Flip;
@@ -839,9 +842,12 @@ public sealed class McEntitySync
                     SendViewFrame(s, eid, t.view, t.flip);
                     byte[] tp = McEntityBody.Teleport(eid, x, ey, z, 0f, 0f);
                     McWire.Send(s, McWire.Frame(McEntityBody.PlayTeleportEntity, b => b.Write(tp, 0, tp.Length)));
+                    long spawnMs = WbMcBridge.WbClock.Ms;
                     _tornadoEntities[t.id] = new TornadoSpawn
                     {
-                        EntityId = eid, X = x, Y = ey, Z = z, Height = clipHeight, Width = clipWidth,
+                        EntityId = eid, X = x, Y = ey, Z = z,
+                        SampleX = x, SampleY = ey, SampleZ = z, HasSample = true, LastMs = spawnMs,
+                        Height = clipHeight, Width = clipWidth,
                         View = t.view, Flip = t.flip, Gen = gen,
                     };
                     if (_tornadoPacketLogs++ < 8)
@@ -853,13 +859,74 @@ public sealed class McEntitySync
                 else
                 {
                     sp.Gen = gen;
-                    if (Math.Abs(sp.X - x) > 0.01 || Math.Abs(sp.Y - ey) > 0.01 || Math.Abs(sp.Z - z) > 0.01)
+                    long nowMs = WbMcBridge.WbClock.Ms;
+                    double dt = Math.Max(0.01, Math.Min(0.25, (nowMs - sp.LastMs) / 1000.0));
+                    sp.LastMs = nowMs;
+                    if (!sp.HasSample)
                     {
-                        byte[] tp = McEntityBody.Teleport(sp.EntityId, x, ey, z, 0f, 0f);
+                        sp.SampleX = x;
+                        sp.SampleY = ey;
+                        sp.SampleZ = z;
+                        sp.HasSample = true;
+                    }
+                    // 与生物相同的采样平滑：每 tick 朝新采样点逼近。
+                    if (Math.Abs(x - sp.SampleX) < SnapDistance
+                        && Math.Abs(ey - sp.SampleY) < SnapDistance
+                        && Math.Abs(z - sp.SampleZ) < SnapDistance)
+                    {
+                        sp.SampleX = x;
+                        sp.SampleY = ey;
+                        sp.SampleZ = z;
+                    }
+                    else
+                    {
+                        sp.SampleX += (x - sp.SampleX) * SmoothFactor;
+                        sp.SampleY += (ey - sp.SampleY) * SmoothFactor;
+                        sp.SampleZ += (z - sp.SampleZ) * SmoothFactor;
+                    }
+
+                    // 与生物同款 1x MC 速度上限：这里限制的是发给客户端的实体位置。
+                    // 世界本体里的爆炸/地形逻辑不受影响，只影响这条视觉实体。
+                    double ex = sp.SampleX - sp.X;
+                    double eyDelta = sp.SampleY - sp.Y;
+                    double ez = sp.SampleZ - sp.Z;
+                    double distance = Math.Sqrt(ex * ex + eyDelta * eyDelta + ez * ez);
+                    double maxStep = WbMcBridge.WbSpeedCap.Enabled
+                        ? WbMcBridge.WbSpeedCap.MaxBlocksPerSecond * dt
+                        : double.MaxValue;
+                    if (distance > maxStep && distance > 0.0)
+                    {
+                        double scaleStep = maxStep / distance;
+                        ex *= scaleStep;
+                        eyDelta *= scaleStep;
+                        ez *= scaleStep;
+                    }
+                    if (Math.Abs(ex) > McEntityBody.PosMaxStep
+                        || Math.Abs(eyDelta) > McEntityBody.PosMaxStep
+                        || Math.Abs(ez) > McEntityBody.PosMaxStep)
+                    {
+                        double nx = sp.X + ex;
+                        double ny = sp.Y + eyDelta;
+                        double nz = sp.Z + ez;
+                        byte[] tp = McEntityBody.Teleport(sp.EntityId, nx, ny, nz, 0f, 0f);
                         McWire.Send(s, McWire.Frame(McEntityBody.PlayTeleportEntity, b => b.Write(tp, 0, tp.Length)));
-                        sp.X = x;
-                        sp.Y = ey;
-                        sp.Z = z;
+                        sp.X = nx;
+                        sp.Y = ny;
+                        sp.Z = nz;
+                    }
+                    else
+                    {
+                        int qx = (int)Math.Round(ex * McEntityBody.PosSteps);
+                        int qy = (int)Math.Round(eyDelta * McEntityBody.PosSteps);
+                        int qz = (int)Math.Round(ez * McEntityBody.PosSteps);
+                        if (qx != 0 || qy != 0 || qz != 0)
+                        {
+                            byte[] mv = McEntityBody.MoveEntityPos(sp.EntityId, qx, qy, qz);
+                            McWire.Send(s, McWire.Frame(McEntityBody.PlayMoveEntityPos, b => b.Write(mv, 0, mv.Length)));
+                            sp.X += qx / McEntityBody.PosSteps;
+                            sp.Y += qy / McEntityBody.PosSteps;
+                            sp.Z += qz / McEntityBody.PosSteps;
+                        }
                     }
                     if (Math.Abs(sp.Height - clipHeight) > 0.01f || Math.Abs(sp.Width - clipWidth) > 0.01f)
                     {
@@ -1210,6 +1277,14 @@ public sealed class McEntitySync
                 double pz = z + Math.Sin(angle) * ring;
                 double py = y + 0.25 + ((a + b) % 3) * 0.25;
                 Particle(s, px, py, pz, 49, perPoint, puffSpread, 0.04f);
+                // Actual explosion flashes must cover the full radius too. Previously
+                // only the center cb32 carried an explosion particle, so large blasts
+                // looked like a tiny flash plus a wide smoke afterglow.
+                Particle(s, px, py, pz, 22, 1, 0.15f, 0.0f);
+                if (b >= bands - 2 && ((a + b) & 1) == 0)
+                {
+                    Particle(s, px, py, pz, 21, 1, 0.15f, 0.0f);
+                }
                 if (((a + b) & 1) == 0)
                 {
                     Particle(s, px, py + 0.2, pz, 57, Math.Max(2, perPoint / 2),
