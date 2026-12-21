@@ -54,47 +54,61 @@ namespace WbMcBridge.Rpg
             Building building = tile != null ? tile.building : null;
             if (building == null) return null;
             WbMcBridge.WbBuildingKind kind = WbMcBridge.WbAccess.BuildingKind(building);
-            string itemKey = null;
-            int count = 0;
             string actionText = null;
+            bool removeAfterCheck = false;
+            List<RpgMiningRules.Drop> drops = null;
             if (kind == WbMcBridge.WbBuildingKind.Tree)
             {
                 if (!WbMcBridge.WbAccess.TryChopTree(building)) return null;
-                itemKey = RpgTownRules.ItemWood;
-                count = 3;
+                drops = new List<RpgMiningRules.Drop>
+                {
+                    new RpgMiningRules.Drop(RpgTownRules.ItemWood, 3),
+                };
                 actionText = "砍倒树木";
             }
             else if (kind == WbMcBridge.WbBuildingKind.Wheat)
             {
                 if (!WbMcBridge.WbAccess.RemoveBuilding(building)) return null;
-                itemKey = RpgTownRules.ItemWheat;
-                count = 2;
+                drops = new List<RpgMiningRules.Drop>
+                {
+                    new RpgMiningRules.Drop(RpgTownRules.ItemWheat, 2),
+                };
                 actionText = "收割小麦";
             }
             else if (kind == WbMcBridge.WbBuildingKind.Mineral)
             {
                 string asset = WbMcBridge.WbAccess.BuildingAssetId(building) ?? string.Empty;
-                if (!WbMcBridge.WbAccess.RemoveBuilding(building)) return null;
-                itemKey = asset.IndexOf("stone", StringComparison.OrdinalIgnoreCase) >= 0
-                    ? RpgTownRules.ItemStone : RpgTownRules.ItemOre;
-                count = asset.IndexOf("stone", StringComparison.OrdinalIgnoreCase) >= 0 ? 2 : 1;
+                drops = RpgMiningRules.BuildDrops(asset, request.BlockId);
                 actionText = "开采矿物";
+                removeAfterCheck = true;
             }
-            if (itemKey == null) return null;
+            if (drops == null || drops.Count == 0) return null;
 
             RpgInventory trial = lease.Inventory.Clone();
-            if (!trial.TryAdd(itemKey, count))
+            for (int i = 0; i < drops.Count; i++)
             {
-                return TownFail("背包已满，无法放入收获物。");
+                if (!trial.TryAdd(drops[i].Key, drops[i].Count))
+                {
+                    return TownFail("背包已满，无法放入收获物。");
+                }
             }
             RpgProfile candidate;
             string error;
             if (!TryBuildInventoryCandidateLocked(lease, trial, out candidate, out error))
                 return TownFail("收获保存准备失败：" + error);
-            RpgTownRules.ItemDefinition item;
-            RpgTownRules.TryGetItem(itemKey, out item);
-            string name = item != null ? item.DisplayName : itemKey;
-            List<RpgTownMessage> success = Single(Good(actionText + "：获得 " + name + " ×" + count + "。"));
+            if (removeAfterCheck && !WbMcBridge.WbAccess.RemoveBuilding(building))
+                return null;
+
+            var summary = new System.Text.StringBuilder();
+            for (int i = 0; i < drops.Count; i++)
+            {
+                RpgTownRules.ItemDefinition item;
+                RpgTownRules.TryGetItem(drops[i].Key, out item);
+                string name = item != null ? item.DisplayName : drops[i].Key;
+                if (summary.Length > 0) summary.Append('、');
+                summary.Append(name).Append(" ×").Append(drops[i].Count);
+            }
+            List<RpgTownMessage> success = Single(Good(actionText + "：获得 " + summary + "。"));
             if (!TryDeferTownSaveLocked(lease, request, candidate, trial, success, out error))
                 return TownFail("收获保存准备失败：" + error);
             deferred = true;

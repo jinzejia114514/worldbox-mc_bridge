@@ -147,11 +147,20 @@ namespace WbMcBridge.Rpg
         public const string ItemWood = "wood";
         public const string ItemStone = "stone";
         public const string ItemOre = "ore";
+        public const string ItemBone = "bone";
+        public const string ItemRedstone = "redstone";
+        public const string ItemLapis = "lapis_lazuli";
+        public const string ItemQuartz = "quartz";
+        public const string ItemEmerald = "emerald";
+        public const string ItemDiamond = "diamond";
+        public const string ItemAmethyst = "amethyst_shard";
+        public const string ItemRawGold = "raw_gold";
         public const string ItemMeat = "meat";
         public const string ItemWheat = "wheat";
         public const string ItemPickWood = "wooden_pickaxe";
         public const string ItemPickStone = "stone_pickaxe";
         public const string ItemPickIron = "iron_pickaxe";
+        public const string ItemPickDiamond = "diamond_pickaxe";
         public const string ItemAxeWood = "wooden_axe";
         public const string ItemAxeStone = "stone_axe";
         public const string ItemAxeIron = "iron_axe";
@@ -424,11 +433,20 @@ namespace WbMcBridge.Rpg
             new ItemDefinition(ItemWood, "minecraft:oak_planks", "木材", ItemCategory.Material, 64, 0, -1, 0, 0),
             new ItemDefinition(ItemStone, "minecraft:cobblestone", "石料", ItemCategory.Material, 64, 0, -1, 0, 0),
             new ItemDefinition(ItemOre, "minecraft:raw_iron", "矿石", ItemCategory.Material, 64, 0, -1, 0, 0),
+            new ItemDefinition(ItemBone, "minecraft:bone", "骨头", ItemCategory.Material, 64, 0, -1, 0, 0),
+            new ItemDefinition(ItemRedstone, "minecraft:redstone", "红石", ItemCategory.Material, 64, 0, -1, 0, 0),
+            new ItemDefinition(ItemLapis, "minecraft:lapis_lazuli", "青金石", ItemCategory.Material, 64, 0, -1, 0, 0),
+            new ItemDefinition(ItemQuartz, "minecraft:quartz", "下界石英", ItemCategory.Material, 64, 0, -1, 0, 0),
+            new ItemDefinition(ItemEmerald, "minecraft:emerald", "绿宝石", ItemCategory.Material, 64, 0, -1, 0, 0),
+            new ItemDefinition(ItemDiamond, "minecraft:diamond", "钻石", ItemCategory.Material, 64, 0, -1, 0, 0),
+            new ItemDefinition(ItemAmethyst, "minecraft:amethyst_shard", "紫水晶碎片", ItemCategory.Material, 64, 0, -1, 0, 0),
+            new ItemDefinition(ItemRawGold, "minecraft:raw_gold", "粗金", ItemCategory.Material, 64, 0, -1, 0, 0),
             new ItemDefinition(ItemMeat, "minecraft:cooked_beef", "熟肉", ItemCategory.Food, 64, 0, -1, 0, 8),
             new ItemDefinition(ItemWheat, "minecraft:wheat", "小麦", ItemCategory.Material, 64, 0, -1, 0, 0),
             new ItemDefinition(ItemPickWood, "minecraft:wooden_pickaxe", "木镐", ItemCategory.Tool, 1, 4, 0, 0, 0),
             new ItemDefinition(ItemPickStone, "minecraft:stone_pickaxe", "石镐", ItemCategory.Tool, 1, 6, 1, 0, 0),
             new ItemDefinition(ItemPickIron, "minecraft:iron_pickaxe", "铁镐", ItemCategory.Tool, 1, 8, 2, 0, 0),
+            new ItemDefinition(ItemPickDiamond, "minecraft:diamond_pickaxe", "钻石镐", ItemCategory.Tool, 1, 10, 3, 0, 0),
             new ItemDefinition(ItemAxeWood, "minecraft:wooden_axe", "木斧", ItemCategory.Tool, 1, 5, 0, 0, 0),
             new ItemDefinition(ItemAxeStone, "minecraft:stone_axe", "石斧", ItemCategory.Tool, 1, 7, 1, 0, 0),
             new ItemDefinition(ItemAxeIron, "minecraft:iron_axe", "铁斧", ItemCategory.Tool, 1, 9, 2, 0, 0),
@@ -488,12 +506,36 @@ namespace WbMcBridge.Rpg
             new ShopOffer("buy_wood", ItemWood, true, 2, 64),
             new ShopOffer("buy_stone", ItemStone, true, 2, 64),
             new ShopOffer("buy_ore", ItemOre, true, 3, 64),
+            new ShopOffer("buy_bone", ItemBone, true, 2, 64),
+            new ShopOffer("buy_redstone", ItemRedstone, true, 3, 64),
+            new ShopOffer("buy_lapis", ItemLapis, true, 3, 64),
+            new ShopOffer("buy_quartz", ItemQuartz, true, 3, 64),
+            new ShopOffer("buy_emerald", ItemEmerald, true, 8, 64),
+            new ShopOffer("buy_diamond", ItemDiamond, true, 12, 64),
+            new ShopOffer("buy_amethyst", ItemAmethyst, true, 3, 64),
+            new ShopOffer("buy_raw_gold", ItemRawGold, true, 4, 64),
+            new ShopOffer("buy_pick_wood", ItemPickWood, true, 6, 1),
+            new ShopOffer("buy_pick_stone", ItemPickStone, true, 10, 1),
+            new ShopOffer("buy_pick_iron", ItemPickIron, true, 18, 1),
+            new ShopOffer("buy_pick_diamond", ItemPickDiamond, true, 30, 1),
             new ShopOffer("buy_herb", ItemHerb, true, 2, 64),
             new ShopOffer("buy_meat", ItemMeat, true, 2, 64),
             new ShopOffer("sell_herb", ItemHerb, false, 1, 64),
             new ShopOffer("sell_wood", ItemWood, false, 1, 64),
             new ShopOffer("sell_stone", ItemStone, false, 1, 64),
             new ShopOffer("sell_ore", ItemOre, false, 2, 64),
+            new ShopOffer("sell_bone", ItemBone, false, 1, 64),
+            new ShopOffer("sell_redstone", ItemRedstone, false, 1, 64),
+            new ShopOffer("sell_lapis", ItemLapis, false, 1, 64),
+            new ShopOffer("sell_quartz", ItemQuartz, false, 1, 64),
+            new ShopOffer("sell_emerald", ItemEmerald, false, 4, 64),
+            new ShopOffer("sell_diamond", ItemDiamond, false, 6, 64),
+            new ShopOffer("sell_amethyst", ItemAmethyst, false, 1, 64),
+            new ShopOffer("sell_raw_gold", ItemRawGold, false, 2, 64),
+            new ShopOffer("sell_pick_wood", ItemPickWood, false, 2, 1),
+            new ShopOffer("sell_pick_stone", ItemPickStone, false, 4, 1),
+            new ShopOffer("sell_pick_iron", ItemPickIron, false, 7, 1),
+            new ShopOffer("sell_pick_diamond", ItemPickDiamond, false, 12, 1),
             new ShopOffer("sell_meat", ItemMeat, false, 1, 64)
         };
 
@@ -529,7 +571,8 @@ namespace WbMcBridge.Rpg
             new BarterOffer(ItemWood, 3, ItemStone, 2, ItemPickStone, 1),
             new BarterOffer(ItemWood, 3, ItemOre, 2, ItemAxeIron, 1),
             new BarterOffer(ItemWood, 3, ItemOre, 2, ItemShovelIron, 1),
-            new BarterOffer(ItemWood, 3, ItemOre, 2, ItemPickIron, 1)
+            new BarterOffer(ItemWood, 3, ItemOre, 2, ItemPickIron, 1),
+            new BarterOffer(ItemWood, 3, ItemDiamond, 2, ItemPickDiamond, 1)
         };
 
         public static IReadOnlyList<BarterOffer> BarterOffers

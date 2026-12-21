@@ -30,6 +30,14 @@ namespace WbMcBridge.Rpg
                 case RpgTownRules.ItemWood: return "wood";
                 case RpgTownRules.ItemStone: return "stone";
                 case RpgTownRules.ItemOre: return "common_metals";
+                case RpgTownRules.ItemBone: return "bones";
+                case RpgTownRules.ItemRedstone: return "adamantine";
+                case RpgTownRules.ItemLapis: return "mythril";
+                case RpgTownRules.ItemQuartz: return "silver";
+                case RpgTownRules.ItemEmerald:
+                case RpgTownRules.ItemDiamond:
+                case RpgTownRules.ItemAmethyst: return "gems";
+                case RpgTownRules.ItemRawGold: return "gold";
                 case RpgTownRules.ItemMeat: return "meat";
                 case RpgTownRules.ItemHerb: return "herbs";
                 default: return null; // 布、绷带和武器由居民自营。
