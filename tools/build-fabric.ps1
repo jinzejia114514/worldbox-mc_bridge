@@ -38,7 +38,7 @@ New-Item -ItemType Directory -Path $out -Force | Out-Null
 & "$Jdk/bin/javac.exe" -encoding UTF-8 -proc:none --release 21 -cp $cp -d $out "$root/Fabric/BridgeView.java"
 if ($LASTEXITCODE -ne 0) { throw "Java compilation failed" }
 Copy-Item "$root/Fabric/fabric.mod.json" -Destination $out -Force
-$jar = "$root/bin/wbmc-view-0.6.1-rc5.jar"
+$jar = "$root/bin/wbmc-view-0.6.5.jar"
 & "$Jdk/bin/jar.exe" --create --file $jar -C $out .
 if ($LASTEXITCODE -ne 0) { throw "jar failed" }
 Write-Output "Built $jar"
