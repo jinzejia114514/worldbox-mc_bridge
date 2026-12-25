@@ -119,8 +119,8 @@ internal static class McCaveGenerator
 
         int minY = McChunkBody.MinY + 1; // 保留 y = -64 基岩
         int maxY = Math.Min(McChunkBody.MinY + McChunkBody.Height - 2, maxCarveY);
-        int maxGridY = ((maxY - McChunkBody.MinY) + Step - 1) / Step;
-        int gridYCount = maxGridY + 1;
+        // 插值会读取 gy 与 gy + 1，网格需比最高可雕刻格多留一层上界采样点
+        int gridYCount = ((maxY - McChunkBody.MinY) / Step) + 2;
 
         // 4×4×4 密度场缓存：true/false 连续值（< 0 表示洞穴空气）
         // Spaghetti 密度 = n1^2 + n2^2 - threshold；Cheese 密度 = n3 - threshold
