@@ -24,8 +24,18 @@ namespace WbMcBridge
         {
             try
             {
-                JToken p = ReadDocument()["Projection"];
+                JObject doc = ReadDocument();
+                JToken p = doc["Projection"];
                 if (p != null) McProjection.Publish(new McProjection((int)p["Scale"], p["Levels"].ToObject<int[]>()));
+                JToken c = doc["Caves"];
+                if (c != null)
+                {
+                    bool enabled = c["Enabled"] == null ? McCaveSettings.Default.Enabled : (bool)c["Enabled"];
+                    int seed = c["Seed"] == null ? McCaveSettings.Default.Seed : (int)c["Seed"];
+                    bool entrances = c["Entrances"] == null ? McCaveSettings.Default.Entrances : (bool)c["Entrances"];
+                    McCaveGenerator.Publish(new McCaveSettings(enabled, seed, entrances));
+                    Main.Log("[settings] caves enabled=" + enabled + " seed=" + seed + " entrances=" + entrances);
+                }
             }
             catch (Exception e) { Main.Log("[settings] 使用默认地形：" + e.Message); }
         }
