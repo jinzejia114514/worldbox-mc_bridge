@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Configuration status="WARN">
+  <Appenders>
+    <RollingFile name="MC" fileName="${sys:user.dir}/embedded.log" filePattern="${sys:user.dir}/embedded-%i.log.gz">
+      <PatternLayout pattern="[%d{HH:mm:ss}] [%t/%level] %msg%n"/>
+      <Policies><SizeBasedTriggeringPolicy size="4 MB"/></Policies>
+      <DefaultRolloverStrategy max="2"/>
+    </RollingFile>
+  </Appenders>
+  <Loggers><Root level="info"><AppenderRef ref="MC"/></Root></Loggers>
+</Configuration>

@@ -11,7 +11,7 @@ namespace WbMcBridge
     /// WorldBox 侧模组入口。
     ///
     /// 职责：把当前 WorldBox 世界采集成一帧（<see cref="WbFrame"/>），
-    /// 供同进程内的 Minecraft 1.21.1 服务端（<see cref="McServer"/>）使用。
+    /// 生存服通过进程内 JVM 取得地形，基岩版继续读取原来的快照。
     ///
     /// 采集分两条互不影响的线，每条自己在 <see cref="WbSnapshot"/> 里卡节拍：
     /// <list type="bullet">
@@ -29,14 +29,15 @@ namespace WbMcBridge
         /// </summary>
         public const float FrameInterval = 0.05f;
 
-        private static McServer _mc;
+        private static Mc.EmbeddedMinecraftServer _embeddedMinecraft;
         private static volatile WbFrame _latest;
         private static string _modFolder = ".";
         private static float _nextFrameAt;
         private static float _nextStatAt;
         private static long _seq;
 
-        public static McServer Server { get { return _mc; } }
+        // 保留旧版公开接口；原版生存服不是 McServer，不能向它发送旧协议包。
+        public static McServer Server { get { return null; } }
 
         /// <summary>当前最新一帧（客户端发区块时用）</summary>
         public static WbFrame LatestFrame { get { return _latest; } }
@@ -82,10 +83,10 @@ namespace WbMcBridge
                 // 只在有 Java 客户端在线时生效，没人连的时候单位保持原速。
                 WbSpeedCap.Install();
 
-                // Java 版：进程内 1.21.1 服务端，TCP 25565
-                _mc = new McServer(_modFolder);
-                bool ok = _mc.Start();
-                Log(ok ? "[main] Minecraft server ready on 25565" : "[main] MC server failed to start");
+                // 旧 Java 协议服不再监听；基岩版和原版生存服共用结构库。
+                StructLibrary.Init(_modFolder);
+                _embeddedMinecraft = new WbMcBridge.Mc.EmbeddedMinecraftServer(_modFolder);
+                _embeddedMinecraft.Start();
 
                 // 基岩版：UDP 19132，独立线程与会话表。
                 bool beOk = BeServer.Start(BeServer.DefaultPort, null);
@@ -105,22 +106,20 @@ namespace WbMcBridge
         {
             try
             {
+                if (_embeddedMinecraft != null) _embeddedMinecraft.Stop();
+                _embeddedMinecraft = null;
+            }
+            catch (Exception e)
+            {
+                Log("[main] rollback embedded Minecraft: " + e.Message);
+            }
+            try
+            {
                 BeServer.Stop();
             }
             catch (Exception e)
             {
                 Log("[main] rollback bedrock: " + e.Message);
-            }
-            try
-            {
-                if (_mc != null)
-                {
-                    _mc.Stop();
-                }
-            }
-            catch (Exception e)
-            {
-                Log("[main] rollback java server: " + e.Message);
             }
             try
             {
@@ -178,7 +177,6 @@ namespace WbMcBridge
             {
                 Log("[main] rollback creative avatar filter: " + e.Message);
             }
-            _mc = null;
             _latest = null;
         }
 
@@ -215,11 +213,9 @@ namespace WbMcBridge
                     return;
                 }
 
-                // 没有客户端就不采单位数据（这块最贵，一个单位一个对象）
-                bool javaClients = _mc != null && _mc.HasClients;
-                WbSnapshot.WantActors = javaClients || BeServer.PlayersInGame > 0;
-                // 单位限速服务于单位同步；Java 或基岩版有玩家在线时启用，断线后恢复原速
-                WbSpeedCap.Enabled = javaClients || BeServer.PlayersInGame > 0;
+                // 第一阶段原版服只接地形；旧单位采集和限速仅供基岩版使用。
+                WbSnapshot.WantActors = BeServer.PlayersInGame > 0;
+                WbSpeedCap.Enabled = WbSnapshot.WantActors;
 
                 // MC 玩家在 WorldBox 里的人类化身（主线程）
                 McPlayerActor.Tick();
@@ -272,6 +268,7 @@ namespace WbMcBridge
                 frame.worldEpoch = RpgRuntime.CurrentWorldEpoch;
                 _latest = frame;
                 RpgRuntime.OnFramePublished(frame.worldEpoch);
+                if (_embeddedMinecraft != null) _embeddedMinecraft.Publish(frame, now);
 
                 // 统计不看地形有没有变：actorSamples 和 seq 的涨速对比，
                 // 就是「两条采集线是不是真的分开了」最直接的证据
