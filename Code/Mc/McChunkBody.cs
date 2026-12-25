@@ -563,6 +563,7 @@ public static class McChunkBody
         unchecked
         {
             long h = 1469598103934665603L;
+            h = (h ^ McCaveGenerator.Current.ConfigHash) * 1099511628211L;
             // 反推首尾列而非将区块号乘整数商，适用于任意边长和负坐标补海。
             int b0x = FloorDiv(cx * 16, blocksPerTile) - pad;
             int b1x = FloorDiv(cx * 16 + 15, blocksPerTile) + pad;
@@ -1350,16 +1351,12 @@ public static class McChunkBody
         WriteBitSet(b, allSections: false);     // emptySkyLightMask
         WriteBitSet(b, allSections: true);      // emptyBlockLightMask
 
+        byte[][] skyLight = BuildSkyLight(sections);
         McWire.WriteVarInt(b, SectionCount);
-        byte[] full = new byte[2048];
-        for (int i = 0; i < full.Length; i++)
-        {
-            full[i] = 0xFF;
-        }
         for (int i = 0; i < SectionCount; i++)
         {
             McWire.WriteVarInt(b, 2048);
-            b.Write(full, 0, 2048);
+            b.Write(skyLight[i], 0, 2048);
         }
 
         McWire.WriteVarInt(b, 0);               // blockLight
@@ -1413,6 +1410,10 @@ public static class McChunkBody
         {
             sections[i] = new Section();
         }
+        var surfaceY = new int[256];
+        var isLiquid = new bool[256];
+        var isPadding = new bool[256];
+        var canOpenEntrance = new bool[256];
 
         for (int lz = 0; lz < 16; lz++)
         {
@@ -1420,9 +1421,12 @@ public static class McChunkBody
             {
                 int wx = cx * 16 + lx;
                 int wz = cz * 16 + lz;
+                int col = lz * 16 + lx;
 
                 int surface = SurfaceAt(yGrid, mapW, mapH, wx, wz, scale);
                 bool padding = wx < 0 || wz < 0 || wx >= mapW * scale || wz >= mapH * scale;
+                surfaceY[col] = surface;
+                isPadding[col] = padding;
 
                 int tx = FloorDiv(wx, scale);
                 int tz = FloorDiv(wz, scale);
@@ -1475,6 +1479,9 @@ public static class McChunkBody
                 // 岩浆不进水体那套：还按老的「低于海平面就灌到 SeaLevel」
                 bool liquid = water || (lava && surface < SeaLevel);
                 int liquidTop = water ? wTop : SeaLevel;
+                isLiquid[col] = liquid;
+                canOpenEntrance[col] = !padding && !liquid && !roadTile && !lava && !IsRock(surfaceBlock)
+                    && surfaceBlock != Blocks.Water && surfaceBlock != Blocks.Ice;
 
                 if (water)
                 {
@@ -1563,6 +1570,9 @@ public static class McChunkBody
                 }
             }
         }
+
+        // 地下洞穴雕刻：在铺完实体柱之后、地物落位之前执行，不破坏地表与建筑
+        McCaveGenerator.CarveChunk(sections, cx, cz, mapW, mapH, yGrid, scale, props, surfaceY, isLiquid, isPadding, canOpenEntrance);
 
         // 地形铺完之后，一次性砌出本区块范围内的地物（树/火山…）
         PropRegistry.StampChunk(sections, cx, cz, mapW, mapH, props, tileBiomeIdx, biomeNames, yGrid, scale);
@@ -1802,6 +1812,175 @@ public static class McChunkBody
         {
             WriteLong(s, outLongs[i]);
         }
+    }
+
+    private static readonly byte[] FullLight = CreateFilledLight(0xFF);
+    private static readonly byte[] ZeroLight = CreateFilledLight(0x00);
+
+    private static byte[] CreateFilledLight(byte fill)
+    {
+        var arr = new byte[2048];
+        if (fill != 0)
+        {
+            for (int i = 0; i < arr.Length; i++) arr[i] = fill;
+        }
+        return arr;
+    }
+
+    private static bool IsSkyTransparent(int block)
+    {
+        switch (block)
+        {
+            case Blocks.Air:
+            case Blocks.ShortGrass:
+            case Blocks.Fern:
+            case Blocks.DeadBush:
+            case Blocks.Dandelion:
+            case Blocks.Poppy:
+            case Blocks.BlueOrchid:
+            case Blocks.Allium:
+            case Blocks.AzureBluet:
+            case Blocks.OxeyeDaisy:
+            case Blocks.Cornflower:
+            case Blocks.LilyOfTheValley:
+            case Blocks.Torchflower:
+            case Blocks.BrownMushroom:
+            case Blocks.RedMushroom:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// 简易天空光衰减：垂直方向从顶向下遮挡，并在洞口/屋檐边界做轻量 6 邻域扩散。
+    /// 地表保持明亮，洞口自然渐暗，深层洞穴为 0。
+    /// </summary>
+    private static byte[][] BuildSkyLight(Section[] sections)
+    {
+        var result = new byte[SectionCount][];
+        if (!McCaveGenerator.Current.Enabled)
+        {
+            for (int s = 0; s < SectionCount; s++) result[s] = FullLight;
+            return result;
+        }
+
+        var light = new byte[Height * 256]; // 索引 = (yOff * 256) + (lz * 16) + lx
+        var trans = new bool[Height * 256];
+        int minLitY = Height;
+        int maxSolidY = -1;
+
+        // 1) 垂直遮挡扫频
+        for (int lz = 0; lz < 16; lz++)
+        {
+            for (int lx = 0; lx < 16; lx++)
+            {
+                int col = (lz << 4) | lx;
+                int cur = 15;
+                for (int yOff = Height - 1; yOff >= 0; yOff--)
+                {
+                    int si = yOff >> 4;
+                    int ly = yOff & 15;
+                    int blk = sections[si].Blocks[(ly << 8) | col];
+                    int idx = (yOff << 8) | col;
+                    if (IsSkyTransparent(blk))
+                    {
+                        trans[idx] = true;
+                        light[idx] = (byte)cur;
+                        if (cur > 0 && yOff < minLitY) minLitY = yOff;
+                    }
+                    else if (blk == Blocks.Water || blk == Blocks.Ice)
+                    {
+                        trans[idx] = true;
+                        if (cur > 0) cur = Math.Max(0, cur - 2);
+                        light[idx] = (byte)cur;
+                        if (cur > 0 && yOff < minLitY) minLitY = yOff;
+                        if (yOff > maxSolidY) maxSolidY = yOff;
+                    }
+                    else
+                    {
+                        cur = 0;
+                        if (yOff > maxSolidY) maxSolidY = yOff;
+                    }
+                }
+            }
+        }
+
+        // 2) 仅在边界处做轻量 BFS 扩散（让洞口形成平滑渐暗）
+        if (maxSolidY >= 0 && minLitY <= maxSolidY)
+        {
+            int yLo = Math.Max(0, minLitY - 1);
+            int yHi = Math.Min(Height - 1, maxSolidY + 1);
+            var queue = new Queue<int>(256);
+
+            for (int yOff = yLo; yOff <= yHi; yOff++)
+            {
+                int yBase = yOff << 8;
+                for (int lz = 0; lz < 16; lz++)
+                {
+                    int rowBase = yBase | (lz << 4);
+                    for (int lx = 0; lx < 16; lx++)
+                    {
+                        int idx = rowBase | lx;
+                        byte lv = light[idx];
+                        if (!trans[idx] || lv <= 1) continue;
+                        int need = lv - 1;
+                        if ((lx > 0 && trans[idx - 1] && light[idx - 1] < need)
+                            || (lx < 15 && trans[idx + 1] && light[idx + 1] < need)
+                            || (lz > 0 && trans[idx - 16] && light[idx - 16] < need)
+                            || (lz < 15 && trans[idx + 16] && light[idx + 16] < need)
+                            || (yOff > 0 && trans[idx - 256] && light[idx - 256] < need)
+                            || (yOff < Height - 1 && trans[idx + 256] && light[idx + 256] < need))
+                        {
+                            queue.Enqueue(idx);
+                        }
+                    }
+                }
+            }
+
+            while (queue.Count > 0)
+            {
+                int idx = queue.Dequeue();
+                int next = light[idx] - 1;
+                if (next <= 0) continue;
+
+                int lx = idx & 15;
+                int lz = (idx >> 4) & 15;
+                int yOff = idx >> 8;
+
+                if (lx > 0 && trans[idx - 1] && light[idx - 1] < next) { light[idx - 1] = (byte)next; if (next > 1) queue.Enqueue(idx - 1); }
+                if (lx < 15 && trans[idx + 1] && light[idx + 1] < next) { light[idx + 1] = (byte)next; if (next > 1) queue.Enqueue(idx + 1); }
+                if (lz > 0 && trans[idx - 16] && light[idx - 16] < next) { light[idx - 16] = (byte)next; if (next > 1) queue.Enqueue(idx - 16); }
+                if (lz < 15 && trans[idx + 16] && light[idx + 16] < next) { light[idx + 16] = (byte)next; if (next > 1) queue.Enqueue(idx + 16); }
+                if (yOff > 0 && trans[idx - 256] && light[idx - 256] < next) { light[idx - 256] = (byte)next; if (next > 1) queue.Enqueue(idx - 256); }
+                if (yOff < Height - 1 && trans[idx + 256] && light[idx + 256] < next) { light[idx + 256] = (byte)next; if (next > 1) queue.Enqueue(idx + 256); }
+            }
+        }
+
+        // 3) 打包成 2048 字节 nibble 数组（全 15 或全 0 复用共享缓冲）
+        for (int s = 0; s < SectionCount; s++)
+        {
+            int baseIdx = s * 4096;
+            bool allFull = true;
+            bool allZero = true;
+            for (int i = 0; i < 4096; i++)
+            {
+                byte v = light[baseIdx + i];
+                if (v != 15) allFull = false;
+                if (v != 0) allZero = false;
+                if (!allFull && !allZero) break;
+            }
+            if (allFull) { result[s] = FullLight; continue; }
+            if (allZero) { result[s] = ZeroLight; continue; }
+
+            var buf = new byte[2048];
+            for (int i = 0; i < 4096; i += 2)
+            {
+                buf[i >> 1] = (byte)((light[baseIdx + i] & 0xF) | ((light[baseIdx + i + 1] & 0xF) << 4));
+            }
+            result[s] = buf;
+        }
+        return result;
     }
 
     private static void WriteBitSet(Stream s, bool allSections)
