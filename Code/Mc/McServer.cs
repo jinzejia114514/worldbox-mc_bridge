@@ -837,19 +837,20 @@ public sealed class McServer
                     WbMcBridge.Rpg.RpgRuntime.SubmitPose(sess.Lease, x, y, z);
                 }
 
-                // 掉地兜底：我们的地形是实心的（没有天然洞穴），所以人要是跑到地表以下
-                // 好几格，就是客户端区块还没到、先掉下去了。直接把ta拎回地表。
+                // 掉地兜底：关闭洞穴时保持“低于地表 3 格就拉回地表”；
+                // 开启洞穴后玩家可合法进入地下，仅在跌破世界底部时拉回地表。
                 int gx = (int)Math.Floor(x);
                 int gz = (int)Math.Floor(z);
                 int groundY = McChunkBody.SurfaceAt(sess.YGrid, sess.MapW, sess.MapH, gx, gz, BlocksPerTile);
+                int fallLimit = McCaveGenerator.Current.Enabled ? McChunkBody.MinY - 2 : groundY - 3;
                 long nowMs = WbMcBridge.WbClock.Ms;
-                if (y < groundY - 3 && nowMs - sess.LastLiftMs > LiftCooldownMs)
+                if (y < fallLimit && nowMs - sess.LastLiftMs > LiftCooldownMs)
                 {
                     sess.LastLiftMs = nowMs;
                     SendPosition(sess, x, groundY + 1, z, 0f, 0f);
                     sess.PY = groundY + 1;
                     WbMcBridge.Main.Log("[mc] " + sess.Who + " fell to y=" + y.ToString("0.0")
-                        + " (ground " + groundY + "), pulled back up");
+                        + " (ground " + groundY + ", limit " + fallLimit + "), pulled back up");
                 }
 
                 // 告诉 WorldBox 侧该采哪一带的单位，避免全图几千个单位每帧都去取名。
