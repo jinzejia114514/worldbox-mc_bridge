@@ -13,7 +13,7 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 | 想改哪里 | 入口 |
 |---|---|
 | 采集、脏格子、WorldBox 兼容 | [Main.cs](Code/Main.cs)、[WbFrame.cs](Code/WbFrame.cs)、[DirtyTiles.cs](Code/DirtyTiles.cs)、[WbAccess.cs](Code/WbAccess.cs)；运行时非公开 API 集中用反射缓存 |
-| 登录、区块发送顺序、视距 | [McServer.cs](Code/Mc/McServer.cs)、[McLoginBody.cs](Code/Mc/McLoginBody.cs)、[McWire.cs](Code/Mc/McWire.cs)；见 [Minecraft 协议](PROTOCOL.md) |
+| 内嵌 Java 服、区块与玩家同步 | [EmbeddedMinecraftServer.cs](Code/Mc/EmbeddedMinecraftServer.cs)、[TerrainSource.cs](Code/Mc/TerrainSource.cs)、[EmbeddedPlayers.cs](Code/Mc/EmbeddedPlayers.cs) 和 [Server](Server/README.md)。登录与区块发送由原版服务端处理 |
 | 基岩版（RakNet 19132，协议 844） | [BeServer.cs](Code/Be/BeServer.cs) 生命周期与包路由、[BeLogin.cs](Code/Be/BeLogin.cs) 登录解析、[BeChunkPush.cs](Code/Be/BeChunkPush.cs) 开局包与区块推送、[BePlayerInput.cs](Code/Be/BePlayerInput.cs) 玩家输入与能力、[BeEntities.cs](Code/Be/BeEntities.cs) 单位同步与攻击、[BeOutbound.cs](Code/Be/BeOutbound.cs) 出站发送、[BePackets.cs](Code/Be/BePackets.cs)（partial：Player / StartGame / Entities）组包、[BeWire.cs](Code/Be/BeWire.cs) 读写与批次、[BeWorld.cs](Code/Be/BeWorld.cs) 区块、[RakNet](Code/Be/RakNet) 传输层；见 [基岩版协议](PROTOCOL-BE.md) |
 | 地表、水面、光照和区块包体 | [McChunkBody.cs](Code/Mc/McChunkBody.cs)；群系和材质见 [WbBiome.cs](Code/Mc/WbBiome.cs) |
 | 单位外观、位置、动作 | [EntityMap.cs](Code/Mc/EntityMap.cs) 管原版实体映射，[McEntitySync.cs](Code/Mc/McEntitySync.cs) 管每条连接的状态/LiveView 切换/投射物表现，[McEntityBody.cs](Code/Mc/McEntityBody.cs) 只组包 |
@@ -31,8 +31,8 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 
 1. `WorldTile.Height` 是开图时的原始高度；玩家升降地形主要改 `main_type`。`BuildYGrid` 把原段内的相对高度搬到当前类型的 `height_min` 段，再经单调 Hermite 映射、3 遍平滑、8 遍限坡、2 遍收圆角。表项 `255` 表示不做段位换算。
 2. 近景和 DH 共用 `SurfaceFSample` / `QuantizeY`（DH 通过 `SurfaceAt` 调用）：对 `YGrid` 做跨格采样，加微起伏并量化成方块高度。调地形时一起核对近景、远景、出生点和跨区块重发。
-3. 水面单独由 `BuildWaterTop` 计算：先看 WorldBox 格子材质（`water` / `ice` 是水源，`pit` 不是）。无岸或低岸用 `y=62`，高岸先取周围最低岸面减 1；被埋掉的水格继承可传到的最高水面。距已有 `62` 水格横纵各 3 个 WorldBox 格以内的高水面压回 `62`，防止岩岸挂水墙。这是邻域规则，不是整片连通水域分析。
-4. 水可铺入邻近、低于水面的坑，默认最多 4 个 WorldBox 格；孤立干坑仍是干的。只有 `waterTop > surface` 的列才从河床上一格填到水面。近景和 DH 共用 `WaterTop`；近景这一版暂把可见冰水列画成水，岩浆不是水源。每次地形更新都会重算水面，目前没有跨帧水位锁或水深上限。
+3. `BuildWaterTop` 把 `water` 和 `ice` 作为水源，从外海和岸边按高度从低到高向四邻扩展。海平面取 `McProjection.WaterLine`（Y=63），每步取已有水位与 `floor(地表)-1` 中的较高值。这样共边可见水面同高，露出水面的高脊可以隔开不同水位的湖。对角相接不算连通。
+4. 海平面水体可沿四邻填入岸边低坑，最多 `floor(16 / scale)` 格。孤立干坑保持干燥，岩浆不参与铺水。近景和 DH 共用 `WaterTop` 及带水位表的 `SurfaceAt`。插值后紧贴水面的干岸列至少与相邻水面齐平。仅在 `waterTop > surface` 时从河床上一格填到水面，露出的冰水列仍画成水。水位计入区块哈希，DH 缓存键带 `_water2`，旧全图存档缺少 `WATER_REVISION` 尾标时按区块延后刷新。
 
 ## 群系对照
 
@@ -95,7 +95,7 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 - 自己的 WorldBox 化身按 `AvatarIdOf` 排除，不往自己的客户端发第二个实体；其他玩家可把它看到成普通人类映射。化身用原版 `human`、创建王国并续 `invincible`；断线由主线程销毁化身，清理空王国。
 - 连续位置用相对移动包更新，行进方向平滑转身，必要时用传送重置基准。限速钩子改的是 **WorldBox 本体**的单位移动：基准是 Minecraft 1 倍速的 4.317 方块/秒，按当前 `BlocksPerTile` 换算成格/秒；`Actor.getMovementDelta` 的 postfix 会扣除本步已走的 `pWalkedDistance`，`MapBox.Update` 前缀按实际帧耗时折算模拟步长，较慢的天然速度原样保留。只有 Java 或基岩版有玩家在线时启用；`Main` 的入口负责安装/回滚。
 - MC 左键攻击通过会话实体 id 找到 WorldBox 单位，排队到主线程调用 `getHit`。受击/死亡动画来自 WorldBox 采样，不只响应玩家攻击。普通实体死亡先发 `entity_status(3)`，保留约 1.5 秒再移除，否则客户端来不及播倒地；LiveView 的 interaction 实体没有 LivingEntity 动画，改为发 `wbmc:view` op 6 让插件播放公告板倒地旋转/淡出动画并加粒子，同样保留约 1.5 秒后移除。
-- **LiveView 回退**：`McServer` 登录后在 play 阶段发 `minecraft:register` 和 `wbmc:view` 的 `[4,6]` 握手。客户端插件只回 1 字节 `[0]` 才把该会话切到 `_liveViewActive`；未装插件/不回应时保持 [EntityMap.cs](Code/Mc/EntityMap.cs) 的村民、猪灵蛮兵等原版映射。切到 interaction(56) 前还要有该单位真实采集到的 `WbActor.view`，所以采集失败也回退原版实体，不会出现空公告板。
+- **LiveView 回退**：内嵌 Java 服在配置阶段结束前发送 `minecraft:register`，通道列表取自 `McServer.ChannelRegistration`。进入 play 后 `EmbeddedPlayers` 发送 `wbmc:view` 的 `[4,6]` 握手。客户端插件只回 1 字节 `[0]` 才把该会话切到 `_liveViewActive`；未装插件/不回应时保持 [EntityMap.cs](Code/Mc/EntityMap.cs) 的村民、猪灵蛮兵等原版映射。切到 interaction(56) 前还要有该单位真实采集到的 `WbActor.view`，所以采集失败也回退原版实体，不会出现空公告板。
 - **LiveView 碰撞箱**：interaction 实体的碰撞箱来自元数据索引 8/9 的 `FLOAT` 宽度/高度和索引 10 的响应布尔值；[McEntityBody.SetInteractionDimensions](Code/Mc/McEntityBody.cs) 必须与客户端插件的 `width / 0.68` 绘制公式配合。身高由 `actor.asset.actor_size`、幼年状态换算，脚底 y 由 `McEntitySync.GroundY` 处理水面游泳/漂浮和 `position_height`，不要只按地表给 0 尺寸 interaction 或其他默认尺寸。
 - **LiveView 贴图**：主线程 `LiveView.Tick` 每轮更新至多 3 张 32×32 帧，缓存按 Sprite/头部组合失效；采集只读 `Actor.getSpriteToRender` 并在 `LiveView.Active` 的 3 秒窗口内运行。MC 玩家皮肤通过 `LiveView.BindPlayerActor` 绑定会话，`calculateMainSprite/calculateColoredSprite/getSpriteToRender/hasColoredSprite` 的 Harmony postfix 只在有皮肤图标时替换该 Actor 的贴图；`ActorManager` 会在 `Parallel.For` 中调用这些方法，`ActorViews/PlayerIcons` 的读写都在同一把锁下，不能在渲染线程无锁访问字典。
 - **投射物、爆炸、龙卷风与烟花表现**：`WbSnapshot.TickActors` 采 `world.projectiles`（最多 512 项）到 `WbFrame.shots`，并抽出 `WbProjectileEvents` 队列中的爆炸到 `WbFrame.blasts`。`WbProjectileEvents` 观察 `MapAction.damageWorld`（带 `explosion_pixel_effect` 的炸弹/核弹/投射物落地）、`ExplosionsEffects.explodeBomb`（立即 TNT/地雷/水雷）和 `Fireworks.spawnOnTile`；爆炸半径保留 WorldBox 格半径并在连接线程乘 `blocksPerTile` 转成方块半径，按同心环发多组 `level_particles`（不再封顶 8）。`WbSnapshot` 通过反射读取 `stack_effects` 中 `fx_tornado` 实例的 `transform.localPosition`、`localScale.x`，并由 [LiveView.cs](Code/LiveView.cs) 的 `CaptureTornado` 按与生物相同的 32×32 贴图通道发布到 `WbFrame.tornadoes`。`McEntitySync` 对 LiveView 插件客户端把龙卷风建成 interaction 实体（type 56），发 `AddEntity`/`SetInteractionDimensions`/`wbmc:view` op 3 贴图，并按生物同样的 `SmoothFactor`/`SnapDistance`/`PosSteps` 发相对移动包，位置沿 `WbSpeedCap.MaxBlocksPerSecond` 限速，只有异常大跳才 Teleport；无插件时退回 `white_smoke` 粒子。烟花用 `firework` 等粒子回放。`WbFrame.OverlayMaterial` 将 `tnt`/`tnt_timed`/`water_bomb`/`landmine` 映射成 `wb_tnt` 并由 `McChunkBody.BlockFor` 输出 TNT；`fireworks` 单独映射为 `wb_fireworks`。这些只影响画面，不改 WorldBox 投射物、伤害和地形。
@@ -122,7 +122,7 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 - 道路由 `TileType.road` 作为地表铺 `dirt_path`，不占建筑编号。空耕地看 `t.Type.farm_field`，麦田建筑按成长等级选有麦或空田，两种 NBT 都逐列贴地。四种 `watch_tower_*` 共用 [哨塔](Resources/structures/prop_tower_norm.nbt)（占地 7×7，实际高 17 方块）。
 - 建筑分类里的自然/怪物/矿物也按资产 id 登记：`golden_brain` → [prop_golden_brain_norm.nbt](Resources/structures/prop_golden_brain_norm.nbt)，`ice_tower` → [prop_ice_tower_norm.nbt](Resources/structures/prop_ice_tower_norm.nbt)，`flame_tower` → [prop_flame_tower_norm.nbt](Resources/structures/prop_flame_tower_norm.nbt)，村庄中心的 `bonfire` → [prop_bonfire_norm.nbt](Resources/structures/prop_bonfire_norm.nbt)；8 种 `mineral_*`（bones / adamantine / mythril / gems / stone / metals / gold / silver）对应 `prop_mineral_*_norm.nbt`，由 `tools/build_minerals.py` 生成。你给的四个 Sponge schematic 文件（`gold_brain` / `ice_tower` / `centerfire` / `fire_tower`）由 `tools/import_schematic.py` 转成原版 structure nbt。
 - 市场、矿洞、雕塑分别映射 [prop_market_norm.nbt](Resources/structures/prop_market_norm.nbt)、[prop_mine_norm.nbt](Resources/structures/prop_mine_norm.nbt)、[prop_statue_norm.nbt](Resources/structures/prop_statue_norm.nbt)；`PropIds` 的 100–102 专给它们。图书馆/兵营（含 `library_*`、`barracks_*`）、纪念碑、间歇泉、航点、储物堆、训练假人、超级南瓜、赛博核心、火焰花等零碎资产由 [SpecialProp.cs](Code/Mc/Props/SpecialProp.cs) 程序化生成，编号从 115 起，避免占用已有 104–114 的 NBT 地物。新增特殊地物若已有独立 NBT 版本，仍优先使用 NBT。
-- 房子按锚点落地，用圆石裙边补坡；码头仍按 `max(地面, 62)` 落位，并朝岸偏移两个方块。房子换源或加结构后，用 `python tools/emit_table.py` 从最终 NBT 重生方块状态表，别手改生成表；未知状态会按空气处理。
+- 房子按锚点落地，用圆石裙边补坡；码头按 `max(地面, McChunkBody.SeaLevel)` 落位，并朝岸偏移两个方块。房子换源或加结构后，用 `python tools/emit_table.py` 从最终 NBT 重生方块状态表，别手改生成表；未知状态会按空气处理。
 
 ### 结构来源
 
