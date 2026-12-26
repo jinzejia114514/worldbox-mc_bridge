@@ -1,3 +1,19 @@
+package net.minecraft.server.network;
+
+import net.minecraft.network.ProtocolInfo;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.VarInt;
+import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.GameProtocols;
+import net.minecraft.network.protocol.game.ServerboundInteractPacket;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 import io.netty.buffer.Unpooled;
 import java.nio.*;
 import java.nio.charset.StandardCharsets;
@@ -9,27 +25,28 @@ public final class Mirrors {
     // Overworld positions are continuous MC coordinates for the entity mirror.
     // Side maps use the exact terrain projection, including the End's curved ring.
     record Player(WbmcChannels.Peer peer, byte[] name, int dimension, double x, double y, double z) {}
-    private static int dimension(aqv player) {
-        var key=player.A().af();
-        return key==dcw.h ? 0 : key==dcw.i ? 1 : key==dcw.j ? 2 : -1;
+    private static int dimension(ServerPlayer player) {
+        var key=player.serverLevel().dimension();
+        return key==Level.OVERWORLD ? 0 : key==Level.NETHER ? 1 : key==Level.END ? 2 : -1;
     }
     private static volatile List<Player> online = List.of();
-    private static wh<abu> protocol;
+    private static ProtocolInfo<ClientGamePacketListener> protocol;
 
     public static void tick(MinecraftServer server) {
-        if (server.ah() == null) return;
+        if (server.getPlayerList() == null) return;
         var players = new ArrayList<Player>();
-        for (aqv p : server.ah().t()) {
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
             int dim = dimension(p);
             var peer = WbmcChannels.peer(p);
             if (peer == null || dim < 0) continue;
-            double x=p.dt(), z=p.dz();
+            peer.flush(p);
+            double x=p.getX(), z=p.getZ();
             if (dim != 0) {
                 int cell=Realms.cell(dim==2,(int)Math.floor(x),(int)Math.floor(z));
                 x=cell%Realms.N;
                 z=Realms.N-1-cell/Realms.N;
             }
-            players.add(new Player(peer, p.fX().getName().getBytes(StandardCharsets.UTF_8), dim, x, p.dv(), z));
+            players.add(new Player(peer, p.getGameProfile().getName().getBytes(StandardCharsets.UTF_8), dim, x, p.getY(), z));
         }
         online = players;
     }
@@ -69,14 +86,14 @@ public final class Mirrors {
         return b.position();
     }
 
-    public static bsr target(ahd packet, aqu level, aqv player) {
-        bsr real = packet.a(level);
-        if (real == null && level.af() == dcw.h && !player.R_() && packet.wbmcId() >= 1_000_000) {
+    public static Entity target(ServerboundInteractPacket packet, ServerLevel level, ServerPlayer player) {
+        Entity real = packet.getTarget(level);
+        if (real == null && level.dimension() == Level.OVERWORLD && !player.isSpectator() && packet.wbmcId() >= 1_000_000) {
             var peer = WbmcChannels.peer(player);
-            if (peer != null) packet.a(new ahd.c() {
-                public void a(bqq hand) {}
-                public void a(bqq hand, exc point) {}
-                public void a() { peer.hits.offer(packet.wbmcId()); }
+            if (peer != null) packet.dispatch(new ServerboundInteractPacket.Handler() {
+                public void onInteraction(InteractionHand hand) {}
+                public void onInteraction(InteractionHand hand, Vec3 point) {}
+                public void onAttack() { peer.hits.offer(packet.wbmcId()); }
             });
         }
         return real;
@@ -88,15 +105,17 @@ public final class Mirrors {
         try {
             int id = b.readIntLE();
             int dim = b.readUnsignedByte();
-            for (aqv player : server.ah().t()) {
+            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
                 var peer = WbmcChannels.peer(player);
                 if (peer == null || peer.id != id || dimension(player) != dim) continue;
-                if (protocol == null) protocol = agh.b.a(wk.a(server.I().H_()));
+                if (protocol == null) protocol = GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(server.overworld().registryAccess(), net.neoforged.neoforge.network.connection.ConnectionType.OTHER));
                 while (b.isReadable()) {
-                    var frame = b.readSlice(wq.a(b));
-                    var packet = protocol.c().decode(frame);
+                    var frame = b.readSlice(VarInt.read(b));
+                    var packet = protocol.codec().decode(frame);
                     if (frame.isReadable()) throw new IllegalArgumentException("Trailing play packet bytes");
-                    player.c.b(packet);
+                    if (packet instanceof ClientboundCustomPayloadPacket custom && custom.payload() instanceof WbmcPayload payload)
+                        peer.send(player, custom, payload);
+                    else player.connection.send(packet);
                 }
                 return;
             }

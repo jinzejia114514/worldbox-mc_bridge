@@ -2,16 +2,41 @@ import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.lang.reflect.*;
-import java.net.*;
 import java.nio.file.*;
 import java.util.*;
 
-/** One VM for WorldBox, a fresh vanilla class loader for each loaded world. */
+/** One JVM for WorldBox, a fresh NeoForge game layer for each loaded world. */
 public final class Host {
     private static final Path run = Path.of(System.getProperty("user.dir"));
     private static final PrintStream out = System.out, err = System.err;
-    private static URLClassLoader loader;
     private static Method exchange;
+    private static byte[] opening;
+    private static int started;
+    static boolean verifying;
+    // Called by the game layer after NeoForge has transformed the server entry point.
+    public static void bindNeo(Class<?> session) throws Exception {
+        if (opening==null || exchange!=null) throw new IllegalStateException("Unexpected game layer");
+        if (verifying) {
+            session.getClassLoader().loadClass("net.minecraft.server.network.ChannelCheck")
+                .getMethod("run").invoke(null);
+            started=0;
+            return;
+        }
+        exchange=session.getMethod("exchange",int.class,byte[].class);
+        started=(int)exchange.invoke(null,1,opening);
+    }
+    private static int openNeo(byte[] data) throws Exception {
+        var args=new ArrayList<>(Files.readAllLines(run.resolveSibling("runtime/neo/launch.txt")));
+        args.add("--gameDir"); args.add(run.toString());
+        opening=data;
+        started=-1;
+        try {
+            Class.forName("cpw.mods.bootstraplauncher.BootstrapLauncher")
+                .getMethod("main",String[].class).invoke(null,(Object)args.toArray(String[]::new));
+            if(started<0) throw new IOException("NeoForge did not start. Check embedded.log");
+            return started;
+        } finally { opening=null; }
+    }
     public static volatile byte[] registration, dimensions;
     private record Request(int key, java.util.concurrent.CompletableFuture<byte[]> result) {}
     private static final java.util.concurrent.BlockingQueue<Request> requests = new java.util.concurrent.LinkedBlockingQueue<>();
@@ -28,20 +53,11 @@ public final class Host {
         try { return request.result.get(30,java.util.concurrent.TimeUnit.SECONDS); }
         catch (Exception e) { throw new IllegalStateException("WorldBox chunk key "+key,e); }
     }
-    static URLClassLoader gameLoader(Path rt) throws IOException {
-        var urls = new ArrayList<URL>();
-        urls.add(rt.resolve("game").toUri().toURL());
-        urls.add(rt.resolve("local-1.21.1.jar").toUri().toURL());
-        try (var paths = Files.walk(rt.resolve("libraries"))) {
-            for (var p : paths.filter(f -> f.toString().endsWith(".jar")).sorted().toList()) urls.add(p.toUri().toURL());
-        }
-        return new URLClassLoader(urls.toArray(URL[]::new), Host.class.getClassLoader());
-    }
     public static int call(int op, byte[] data) {
         var thread = Thread.currentThread();
         var original = thread.getContextClassLoader();
         try {
-            if (op == 9 && loader == null) {
+            if (op == 9 && exchange == null) {
                 if (data.length != 2*128*128) throw new IOException("Missing WorldBox dimension grids");
                 dimensions=data;
                 return 0;
@@ -62,19 +78,16 @@ public final class Host {
                 return serving==null ? 0 : serving.key;
             }
             if (op == 1) {
-                if (loader != null) throw new IllegalStateException("Previous world still active");
+                if (exchange != null) throw new IllegalStateException("Previous world still active");
                 System.setIn(InputStream.nullInputStream());
-                System.setProperty("log4j.configurationFile",run.resolveSibling("log4j2.xml").toUri().toString());
-                loader = gameLoader(run.resolveSibling("runtime"));
-                exchange = loader.loadClass("Session").getMethod("exchange",int.class,byte[].class);
+                return openNeo(data);
             }
             if (exchange == null && op == 4) return 0;
-            thread.setContextClassLoader(loader);
+            thread.setContextClassLoader(exchange.getDeclaringClass().getClassLoader());
             int result = (int)exchange.invoke(null,op,data);
             if (op == 4) {
                 System.setOut(out); System.setErr(err);
                 exchange = null;
-                loader.close(); loader = null;
             }
             return result;
         } catch (Throwable t) {

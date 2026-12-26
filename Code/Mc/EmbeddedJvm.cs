@@ -50,7 +50,14 @@ namespace WbMcBridge.Mc
             var lib = LoadLibrary(bin);
             if (lib == IntPtr.Zero) throw new InvalidOperationException("JVM LoadLibrary error " + Marshal.GetLastWin32Error());
             string[] flags = {"-Djava.class.path="+host,"-Duser.dir="+Path.Combine(root,"run"),"-Xms128m","-Xmx2G",
-                "-Djava.awt.headless=true","-Xrs","-XX:ActiveProcessorCount=4","-Dlog4j.shutdownHookEnabled=false"};
+                "-Dlog4j2.configurationFile="+new Uri(Path.Combine(root,"log4j2.xml")).AbsoluteUri,"-Djava.awt.headless=true","-Xrs","-XX:ActiveProcessorCount=4","-Dlog4j.shutdownHookEnabled=false"};
+            string neo = Path.Combine(root,"runtime","neoforge.args");
+            if (!File.Exists(neo)) throw new InvalidOperationException("Run Server/prepare.ps1 for NeoForge");
+            var options = new System.Collections.Generic.List<string>(flags);
+            foreach (string option in File.ReadAllLines(neo))
+                options.Add(option.Replace("{neo}",Path.Combine(root,"runtime","neo").Replace('\\','/')));
+            flags = options.ToArray();
+            Main.Log("[embedded] NeoForge enabled, mods in Server/run/mods");
             var pins = new IntPtr[flags.Length];
             var args = new Init { version=0x10008,count=flags.Length,options=Marshal.AllocHGlobal(flags.Length*16) };
             try

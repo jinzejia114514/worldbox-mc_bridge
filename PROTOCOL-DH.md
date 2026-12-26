@@ -43,9 +43,11 @@ DH 消息里的字符串是 `u16 字节长度 + UTF-8`，不同于外层 MC 字�
 
 ## 3. 登记与握手顺序
 
-1. Minecraft **configuration** 阶段在 `finish_configuration` 前插入一个 `custom_payload`（cb 1），Identifier 为 `minecraft:register`，后跟裸字节 `distant_horizons:msg\0`。通道名用 NUL 分隔，本项目也保留末尾 NUL；这里不写 VarInt 字符串长度。NeoForge 客户端会据此登记通道，否则进入 play 后首个客户端 DH 消息可能发不出，服务端发来的 DH 报文也可能被丢弃。
-2. `play login` 发完、拿到第一份有效地形时，[McServer.cs](Code/Mc/McServer.cs) 调 `SendHandshake`，再登记一次，主动发 `LevelInit` **紧接** `SessionConfig`。不只等待客户端请求；收到 `RequestLevelInit` 时也可以再答一次。只发 level key 会停在 `LEVELS_ONLY`，有 SessionConfig 才能到 `FULL` 并请求服务器 LOD。
+1. 服务端 `wbmc.jar` 通过 [WbmcChannels.java](Server/WbmcChannels.java) 向 NeoForge 注册可选双向通道。在 **configuration** 阶段，`configure` 用 `MinecraftRegisterPayload` 告知客户端 `distant_horizons:msg`、`wbmc:view` 和 `wbmc:sound`。通道集合由 `McServer.ChannelRegistration()` 提供。服务端无需另装 DH。
+2. 进入主世界后，[EmbeddedPlayers.cs](Code/Mc/EmbeddedPlayers.cs) 刷新地形来源并调用 [DhSession.SendHandshake](Code/Mc/Dh/DhSession.cs)。首次握手再次登记 DH 通道，主动发 `LevelInit` **紧接** `SessionConfig`。收到 `RequestLevelInit` 时可再答一次。只发 level key 会停在 `LEVELS_ONLY`，有 SessionConfig 才能到 `FULL` 并请求服务器 LOD。下界和末地目前不提供 DH 地形。
 3. 收到数据请求，先发所有 `FullDataSplit`（同一 `bufferId`，只第一片 `isFirst=true`，每片最多 `1,048,000` 字节），再发 `FullDataSourceResponse` 告知用哪个 buffer。先发响应会让客户端拿不到完整数据。
+
+如果客户端到 play 阶段才声明通道，`WbmcChannels.Peer` 在前 200 次轮询中为每条连接分别保留 `LevelInit` 和 `SessionConfig`，通道就绪后依次发出。只缓存这两种 DH 握手消息，不积压地形分片。[ChannelCheck.java](Server/ChannelCheck.java) 覆盖延迟登记、通道隔离、握手去重和发送顺序。
 
 ```text
 RequestLevelInit(3)         string dimension

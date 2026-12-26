@@ -1,3 +1,19 @@
+package net.minecraft.server.network;
+
+import net.minecraft.SharedConstants;
+import net.minecraft.core.Direction;
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
+import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.network.protocol.common.custom.DiscardedPayload;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.EndPortalFrameBlock;
+import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.state.BlockState;
 import io.netty.buffer.Unpooled;
 import java.io.*;
 import java.util.concurrent.CompletableFuture;
@@ -11,20 +27,20 @@ public final class ChannelCheck {
     private static void check(boolean ok) { if (!ok) throw new AssertionError(); }
 
     private static WbmcPayload decode(String name, byte[] data) {
-        var buf = new vw(Unpooled.buffer());
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
-            buf.a(akr.a(name));
+            buf.writeResourceLocation(ResourceLocation.parse(name));
             buf.writeBytes(data);
-            var payload = aab.a.decode(buf).b();
+            var payload = ServerboundCustomPayloadPacket.STREAM_CODEC.decode(buf).payload();
             check(!buf.isReadable());
             if (name.equals("test:ignored")) {
-                check(payload instanceof aak);
+                check(payload instanceof DiscardedPayload);
                 return null;
             }
             var captured = (WbmcPayload)payload;
             check(captured.channel().toString().equals(name) && Arrays.equals(data, captured.bytes()));
-            zn.b.encode(buf, new zn(captured));
-            check(buf.q().equals(captured.channel()) && buf.readableBytes() == data.length);
+            ClientboundCustomPayloadPacket.CONFIG_STREAM_CODEC.encode(buf, new ClientboundCustomPayloadPacket(captured));
+            check(buf.readResourceLocation().equals(captured.channel()) && buf.readableBytes() == data.length);
             byte[] result = new byte[data.length];
             buf.readBytes(result);
             check(Arrays.equals(result, data));
@@ -33,24 +49,37 @@ public final class ChannelCheck {
     }
 
     public static void run() throws Exception {
-        Host.width = Host.depth = 1024;
         // A saved world reads dimension grids before vanilla registers entity types.
-        Class.forName("Realms");
+        Class.forName(Realms.class.getName());
         checkSlopes();
-        ab.a();  // SharedConstants.tryDetectVersion
-        akt.a(); // Bootstrap.bootStrap, needed by ClientboundCustomPayloadPacket
+        SharedConstants.tryDetectVersion();  // SharedConstants.tryDetectVersion
+        Bootstrap.bootStrap();
+        net.neoforged.neoforge.server.loading.ServerModLoader.load();
         for (int id = 264; id <= 460; id += 28) {
-            dtc leaf = dfy.a(id);
-            check(Terrain.naturalLeaf(leaf) && leaf.c(dki.d) == 7);
-            dtc placed = leaf.a(dki.e, true);
+            BlockState leaf = Block.stateById(id);
+            check(Terrain.naturalLeaf(leaf) && leaf.getValue(LeavesBlock.DISTANCE) == 7);
+            BlockState placed = leaf.setValue(LeavesBlock.PERSISTENT, true);
             check(!Terrain.naturalLeaf(placed) && Terrain.preserveLeaf(placed, leaf));
-            check(!Terrain.preserveLeaf(leaf, dfy.a(0)));
+            check(!Terrain.preserveLeaf(leaf, Block.stateById(0)));
         }
         var first = new WbmcChannels.Peer(UUID.randomUUID());
         var second = new WbmcChannels.Peer(UUID.randomUUID());
+        var level = new ClientboundCustomPayloadPacket(decode("distant_horizons:msg", new byte[]{0,17,0,2}));
+        var config = new ClientboundCustomPayloadPacket(decode("distant_horizons:msg", new byte[]{0,17,0,4}));
+        var view = new ClientboundCustomPayloadPacket(decode("wbmc:view", new byte[]{4,6}));
+        first.defer(level);
+        first.defer(view);
+        first.defer(config);
+        first.defer(level);
+        first.defer(new ClientboundCustomPayloadPacket(decode("distant_horizons:msg", new byte[]{0,17,0,10})));
+        first.defer(new ClientboundCustomPayloadPacket(decode("wbmc:sound", new byte[]{1})));
+        var sent = new ArrayList<ClientboundCustomPayloadPacket>();
+        first.drain(id -> id.toString().equals("distant_horizons:msg"), sent::add);
+        check(sent.equals(List.of(level, config)));
+        first.drain(id -> true, sent::add);
+        check(sent.equals(List.of(level, config, view)));
         byte[] sample = {0,17,0,4,0,-1,0,1};
         decode("test:ignored", sample);
-        decode("minecraft:register", Host.registration);
         decode("wbmc:sound", sample);
         first.messages.add(decode("distant_horizons:msg", sample));
         first.messages.add(decode("wbmc:view", new byte[]{0}));
@@ -105,22 +134,22 @@ public final class ChannelCheck {
         Arrays.fill(raw,Realms.AREA,raw.length,(byte)135);
         grids=new Realms.Surface(raw);
         check(Realms.top(grids,false,4,4)==0);
-        check(Realms.block(false,0,42).b()==dga.H);
-        check(Realms.block(false,0,0).b()==dga.F);
+        check(Realms.block(false,0,42).getBlock()==Blocks.LAVA);
+        check(Realms.block(false,0,0).getBlock()==Blocks.BEDROCK);
         check(Realms.top(grids,true,0,0)==60);
         check(Realms.top(grids,true,126,0)==0);
         int top=Realms.top(grids,true,42,0);
-        check(Realms.block(true,top,top).b()==dga.I);
-        check(Realms.block(true,top,top-3).b()==dga.aV);
-        check(Realms.block(true,top,0).b()==dga.a);
-        for(int y=0;y<256;y++) check(Realms.block(true,0,y).b()==dga.a);
+        check(Realms.block(true,top,top).getBlock()==Blocks.SAND);
+        check(Realms.block(true,top,top-3).getBlock()==Blocks.SANDSTONE);
+        check(Realms.block(true,top,0).getBlock()==Blocks.AIR);
+        for(int y=0;y<256;y++) check(Realms.block(true,0,y).getBlock()==Blocks.AIR);
         int frames=0;
         for(int x=-21;x<=21;x++) for(int z=-14;z<=14;z++) {
             check(Stronghold.protects(x+512,Stronghold.FLOOR+1,z+512));
             var block=Stronghold.state(x,1,z);
-            if(block.b()==dga.fy) {
+            if(block.getBlock()==Blocks.END_PORTAL_FRAME) {
                 frames++;
-                check(block.c(din.b)==(x==2 ? ji.e : x==-2 ? ji.f : z==2 ? ji.c : ji.d));
+                check(block.getValue(EndPortalFrameBlock.FACING)==(x==2 ? Direction.WEST : x==-2 ? Direction.EAST : z==2 ? Direction.NORTH : Direction.SOUTH));
             }
         }
         check(frames==12 && !Stronghold.protects(512,64,512));
@@ -133,7 +162,7 @@ public final class ChannelCheck {
         int key = (16384 << 15) | 16384;
         var bytes = new ByteArrayOutputStream();
         var out = new DataOutputStream(bytes);
-        out.writeInt(0x57420202); out.writeInt(Host.width); out.writeInt(Host.depth); out.writeInt(1);
+        out.writeInt(0x57420202); out.writeInt(BridgeHost.width); out.writeInt(BridgeHost.depth); out.writeInt(1);
         out.writeInt(key); out.writeInt(compressed.size()); compressed.writeTo(out);
         out.writeInt(0); out.writeInt(0);
         int dirtyOffset = bytes.size();
@@ -149,9 +178,9 @@ public final class ChannelCheck {
         for (byte[] input : new byte[][]{current, squareBanks, dryRivers, legacy}) {
             var watch = CompletableFuture.runAsync(() -> {
                 int request = 0;
-                for (int i=0; i<50 && request==0; i++) request = Host.call(5, new byte[0]);
+                for (int i=0; i<50 && request==0; i++) request = BridgeHost.call(5, new byte[0]);
                 check(request == (key | (1 << 30)));
-                check(Host.call(5, new byte[]{1}) == 0);
+                check(BridgeHost.call(5, new byte[]{1}) == 0);
             });
             Terrain.read(new DataInputStream(new ByteArrayInputStream(input)));
             watch.get(6, TimeUnit.SECONDS);

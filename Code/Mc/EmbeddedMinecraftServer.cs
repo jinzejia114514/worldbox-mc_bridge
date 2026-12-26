@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace WbMcBridge.Mc
 {
-    // The only Java listener is vanilla. The queue contains owned copies, never Unity objects.
+    // NeoForge owns the Java listener. The queue contains owned copies, never Unity objects.
     internal sealed class EmbeddedMinecraftServer
     {
         readonly string root;

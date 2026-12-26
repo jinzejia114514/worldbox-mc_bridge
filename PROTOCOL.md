@@ -2,7 +2,13 @@
 
 开发入口、坐标、地形和调试见 [AGENTS.md](AGENTS.md)；远景载荷另见 [PROTOCOL-DH.md](PROTOCOL-DH.md)。本页只记桥接实际使用的包和容易写错的字段。包号按 **状态 + 方向** 查；参照 1.21.1 的 `GameProtocols` / `ConfigurationProtocols` 注册顺序和各包的 `STREAM_CODEC`。`cb` 表示服务端发给客户端，`sb` 表示客户端发给服务端。编号为十进制。
 
-## 帧与连接流程
+## 当前 NeoForge 内嵌服
+
+登录、配置、压缩和区块同步由 Minecraft 1.21.1 与 NeoForge 21.1.216 处理。[BridgeMod.java](Server/neo/BridgeMod.java) 是服务端 `wbmc.jar` 的入口。[WbmcChannels.java](Server/WbmcChannels.java) 注册三个可选双向通道，[WbmcPayload.java](Server/WbmcPayload.java) 保留原始载荷。[Mirrors.java](Server/Mirrors.java) 与 [EmbeddedPlayers.cs](Code/Mc/EmbeddedPlayers.cs) 在 JVM 和 C# 之间交换玩家事件与数据包。安装步骤见 [Server/README.md](Server/README.md)。
+
+下文的手写登录流程和注册表回放记录旧版 C# 服务端。排查当前连接时以 NeoForge 日志和游戏编解码器为准。LiveView、声音和 DH 的载荷格式仍由桥接定义。
+
+## 旧版帧与连接流程
 
 帧由 [McWire.cs](Code/Mc/McWire.cs) 写成 `VarInt 长度` + `VarInt 包 id` + `包体`；长度含包 id，不含自身。本桥接为离线登录，不做 Mojang 会话认证、加密或压缩。MC 字符串是 `VarInt 字节数 + UTF-8`；定长数值用大端。
 
@@ -130,7 +136,7 @@ u8 kind=3  End:   i32 streamId
 
 旧的原版 `sound_effect` 包体保持不变：`Holder.direct(0 + 声音id + fixedRange缺席)`、`source=7`、三个坐标 `i32(x*8)`、volume、pitch、seed。整条实时路径不改变 WorldBox 自己的音频播放，只旁路复制 FMOD 正在输出的样本。
 
-- 服务端在 configuration 的 `minecraft:register` 中登记 `distant_horizons:msg\0wbmc:view`，在 play 中再发一次 `minecraft:register(wbmc:view)` 和 `wbmc:view` 的 `[4,6]` 握手。
+- 内嵌服在 configuration 阶段登记 `distant_horizons:msg`、`wbmc:view` 和 `wbmc:sound`，在 play 中再次登记视图和声音通道，并发送 `wbmc:view` 的 `[4,6]` 握手。
 - 客户端只有收到 `[4,6]` 后才回 `[0]`；播放器皮肤帧的 `item=0` 由客户端渲染本地玩家得到，服务器将其绑定到该连接的 WorldBox 化身。
 - 过渡期、首帧贴图未到或任何一方不回应时，实体仍按原版实体类型同步；已经切成 Interaction 的单位在偶发抖动采集返回空帧时保持 Interaction，不来回重建。
 

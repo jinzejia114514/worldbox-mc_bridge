@@ -1,2 +1,5 @@
 /run/
 /runtime/
+/.verify-*/
+/neo-test/
+/neo/__pycache__/

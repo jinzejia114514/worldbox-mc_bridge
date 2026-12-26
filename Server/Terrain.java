@@ -1,3 +1,30 @@
+package net.minecraft.server.network;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.Connection;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.players.PlayerList;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ImposterProtoChunk;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.PalettedContainerRO;
+import net.minecraft.world.level.chunk.status.WorldGenContext;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.storage.ServerLevelData;
 import java.io.*;
 import java.net.InetSocketAddress;
 import java.nio.*;
@@ -10,7 +37,7 @@ import net.minecraft.server.MinecraftServer;
 public final class Terrain {
     private static final int VOLUME=384*256, FORMAT=0x57420202;
     private static final int WATER_REVISION=4;
-    private static final int width=Host.width, depth=Host.depth, side=Math.max(width,depth);
+    private static final int width=BridgeHost.width, depth=BridgeHost.depth, side=Math.max(width,depth);
     private static final Map<Integer,Record> chunks=new ConcurrentHashMap<>();
     private static final Set<Integer> dirty=ConcurrentHashMap.newKeySet();
     private static final Set<Integer> cleanup=ConcurrentHashMap.newKeySet();
@@ -19,27 +46,27 @@ public final class Terrain {
     private static int key(int x,int z) { return ((x+16384)<<15)|(z+16384); }
     private static int x(int k) { return (k>>15)-16384; }
     private static int z(int k) { return (k&32767)-16384; }
-    private static int key(duy chunk) { return key(chunk.f().e,chunk.f().f); }
+    private static int key(ChunkAccess chunk) { return key(chunk.getPos().x,chunk.getPos().z); }
     private static boolean inside(int x,int z) {
         // One ocean apron beyond the border keeps vanilla cliffs and fluids off the coastline.
         return (x+2)*32>width-side && (x-1)*32<width+side && (z+2)*32>depth-side && (z-1)*32<depth+side;
     }
-    public static void spawn(aqu level,erk data,boolean bonus,boolean debug) {
-        data.a(new jd(Host.spawnX,Host.spawnY,Host.spawnZ),0f);
+    public static void spawn(ServerLevel level,ServerLevelData data,boolean bonus,boolean debug) {
+        data.setSpawn(new BlockPos(BridgeHost.spawnX,BridgeHost.spawnY,BridgeHost.spawnZ),0f);
     }
     static void configure(MinecraftServer server) {
-        var level=server.I();
-        level.C_().c(width/2.0,depth/2.0);
-        level.C_().a((double)side);
-        var end=server.a(dcw.j);
+        var level=server.overworld();
+        level.getWorldBorder().setCenter(width/2.0,depth/2.0);
+        level.getWorldBorder().setSize((double)side);
+        var end=server.getLevel(Level.END);
         if(end!=null) {
-            end.C_().c(0,0);
-            end.C_().a(256.0);
+            end.getWorldBorder().setCenter(0,0);
+            end.getWorldBorder().setSize(256.0);
         }
     }
-    public static void join(aur players,vt connection,aqv player) {
-        if (connection.d() instanceof InetSocketAddress address && address.getAddress().isLoopbackAddress()
-                && !players.f(player.fX())) players.a(player.fX());
+    public static void join(PlayerList players,Connection connection,ServerPlayer player) {
+        if (connection.getRemoteAddress() instanceof InetSocketAddress address && address.getAddress().isLoopbackAddress()
+                && !players.isOp(player.getGameProfile())) players.op(player.getGameProfile());
     }
     private static byte[] pack(byte[] raw) {
         var out=new ByteArrayOutputStream();
@@ -61,33 +88,33 @@ public final class Terrain {
         Record(byte[] bytes) { base=last=bytes; }
     }
     private static ShortBuffer states(byte[] raw) { return ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer(); }
-    private static dtc state(ShortBuffer cells,int i) { return dfy.a(Short.toUnsignedInt(cells.get(i))); }
-    private static jd pos(int key,int i) { return new jd(x(key)*16+(i&15),(i>>8)-64,z(key)*16+((i>>4)&15)); }
+    private static BlockState state(ShortBuffer cells,int i) { return Block.stateById(Short.toUnsignedInt(cells.get(i))); }
+    private static BlockPos pos(int key,int i) { return new BlockPos(x(key)*16+(i&15),(i>>8)-64,z(key)*16+((i>>4)&15)); }
 
     // Called before vanilla light computation; write raw sections once, not 98,304 world.setBlock calls.
-    public static void light(dwe context,duy access) {
-        if (context.a().af()!=dcw.h || !inside(access.f().e,access.f().f)) return;
+    public static void light(WorldGenContext context,ChunkAccess access) {
+        if (context.level().dimension()!=Level.OVERWORLD || !inside(access.getPos().x,access.getPos().z)) return;
         int key=key(access);
         if (chunks.containsKey(key)) return;
-        byte[] raw=Host.terrain(x(key),z(key));
+        byte[] raw=BridgeHost.terrain(x(key),z(key));
         var cells=states(raw);
-        duy chunk=access instanceof dvh wrapped ? wrapped.C() : access;
-        for (jd p : new ArrayList<>(chunk.c())) chunk.d(p);
-        Arrays.fill(chunk.n(),null);
-        int bx=chunk.f().e*16, bz=chunk.f().f*16;
+        ChunkAccess chunk=access instanceof ImposterProtoChunk wrapped ? wrapped.getWrapped() : access;
+        for (BlockPos p : new ArrayList<>(chunk.getBlockEntitiesPos())) chunk.removeBlockEntity(p);
+        Arrays.fill(chunk.getPostProcessing(),null);
+        int bx=chunk.getPos().x*16, bz=chunk.getPos().z*16;
         boolean ocean=bx<0 || bz<0 || bx+16>width || bz+16>depth;
-        var deep=context.a().H_().d(lu.aF).g(ded.T);
+        var deep=context.level().registryAccess().registryOrThrow(Registries.BIOME).getHolderOrThrow(Biomes.DEEP_OCEAN);
         for (int s=0;s<24;s++) {
-            var section=chunk.b(s);
+            var section=chunk.getSection(s);
             if (ocean) {
-                var prev=section.i();
-                section.a((qx,qy,qz,sampler)-> qx*4<0 || qz*4<0 || qx*4>=width || qz*4>=depth
-                    ? deep : prev.a(qx&3,qy&3,qz&3), null,bx>>2,(s-4)<<2,bz>>2);
+                var prev=section.getBiomes();
+                section.fillBiomesFromNoise((qx,qy,qz,sampler)-> qx*4<0 || qz*4<0 || qx*4>=width || qz*4>=depth
+                    ? deep : prev.get(qx&3,qy&3,qz&3), null,bx>>2,(s-4)<<2,bz>>2);
             }
             for (int i=0;i<4096;i++) {
                 int lx=i&15, ly=i>>8, lz=(i>>4)&15;
-                dtc wanted=state(cells,s*4096+i);
-                if (section.a(lx,ly,lz)!=wanted) section.a(lx,ly,lz,wanted,false);
+                BlockState wanted=state(cells,s*4096+i);
+                if (section.getBlockState(lx,ly,lz)!=wanted) section.setBlockState(lx,ly,lz,wanted,false);
             }
         }
         Record record=new Record(pack(raw));
@@ -95,76 +122,76 @@ public final class Terrain {
             Stronghold.build(chunk,null);
             record.stronghold=true;
         }
-        dyy.a(chunk,EnumSet.of(dyy.a.b,dyy.a.d,dyy.a.e,dyy.a.f));
-        chunk.b(false); chunk.a(true);
+        Heightmap.primeHeightmaps(chunk,EnumSet.of(Heightmap.Types.WORLD_SURFACE,Heightmap.Types.OCEAN_FLOOR,Heightmap.Types.MOTION_BLOCKING,Heightmap.Types.MOTION_BLOCKING_NO_LEAVES));
+        chunk.setLightCorrect(false); chunk.setUnsaved(true);
         chunks.put(key,record);
     }
     // Do not start a new lava-water reaction halfway through a terrain transaction.
-    public static void place(dtc block,dcw level,jd pos,dtc old,boolean piston,dvi chunk) {
+    public static void place(BlockState block,Level level,BlockPos pos,BlockState old,boolean piston,LevelChunk chunk) {
         block(old,chunk,pos,block);
-        if (!writing.get() || !fluid(block)) block.a(level,pos,old,piston);
+        if (!writing.get() || !fluid(block)) block.onPlace(level,pos,old,piston);
     }
-    private static boolean fluid(dtc s) { return s.b()==dga.G || s.b()==dga.H; }
-    static boolean naturalLeaf(dtc s) { return s.b() instanceof dki && !s.c(dki.e); }
-    static boolean preserveLeaf(dtc actual,dtc previous) {
+    private static boolean fluid(BlockState s) { return s.getBlock()==Blocks.WATER || s.getBlock()==Blocks.LAVA; }
+    static boolean naturalLeaf(BlockState s) { return s.getBlock() instanceof LeavesBlock && !s.getValue(LeavesBlock.PERSISTENT); }
+    static boolean preserveLeaf(BlockState actual,BlockState previous) {
         // Also protect hand-placed persistent leaves in snapshots predating edit tracking.
-        return actual.b() instanceof dki && actual.c(dki.e) && actual!=previous;
+        return actual.getBlock() instanceof LeavesBlock && actual.getValue(LeavesBlock.PERSISTENT) && actual!=previous;
     }
-    private static final ji[] neighbors=ji.values();
-    private static void updateCanopy(aqu level,jd p,dtc actual,dtc wanted) {
+    private static final Direction[] neighbors=Direction.values();
+    private static void updateCanopy(ServerLevel level,BlockPos p,BlockState actual,BlockState wanted) {
         // Bulk writes skip updateShape. Restore just the leaf ticks around changed supports.
-        if (naturalLeaf(wanted)) level.a(p,wanted.b(),1);
-        if (!(actual.b() instanceof dki || wanted.b() instanceof dki ||
-                actual.a(awe.u) || wanted.a(awe.u))) return;
-        for (ji direction:neighbors) {
-            jd q=p.a(direction);
-            dvi adjacent=level.l().a(q.u()>>4,q.w()>>4);
+        if (naturalLeaf(wanted)) level.scheduleTick(p,wanted.getBlock(),1);
+        if (!(actual.getBlock() instanceof LeavesBlock || wanted.getBlock() instanceof LeavesBlock ||
+                actual.is(BlockTags.LOGS) || wanted.is(BlockTags.LOGS))) return;
+        for (Direction direction:neighbors) {
+            BlockPos q=p.relative(direction);
+            LevelChunk adjacent=level.getChunkSource().getChunkNow(q.getX()>>4,q.getZ()>>4);
             if (adjacent==null) continue; // postProcessGeneration checks this on the next load
-            dtc leaf=adjacent.a_(q);
-            if (naturalLeaf(leaf)) level.a(q,leaf.b(),1);
+            BlockState leaf=adjacent.getBlockState(q);
+            if (naturalLeaf(leaf)) level.scheduleTick(q,leaf.getBlock(),1);
         }
     }
-    private static void scheduleCanopy(dvi chunk,int key,Record record) {
+    private static void scheduleCanopy(LevelChunk chunk,int key,Record record) {
         // Fresh C# leaf states already use distance=7, persistent=false. Raw section
         // replacement bypasses vanilla placement, so seed distance propagation when
         // the chunk and its neighbours are available, before random ticks start.
         ShortBuffer generated=null;
         for (int s=0;s<24;s++) {
-            dvj section=chunk.b(s);
-            if (!section.a(Terrain::naturalLeaf)) continue;
+            LevelChunkSection section=chunk.getSection(s);
+            if (!section.maybeHas(Terrain::naturalLeaf)) continue;
             if (generated==null) generated=states(unpack(record.last));
             for (int j=0;j<4096;j++) {
-                dtc leaf=section.a(j&15,j>>8,(j>>4)&15);
+                BlockState leaf=section.getBlockState(j&15,j>>8,(j>>4)&15);
                 int i=s*4096+j;
                 if (naturalLeaf(leaf) && !record.edits.get(i) && naturalLeaf(state(generated,i)))
-                    chunk.F().a(pos(key,i),leaf.b(),1);
+                    chunk.getLevel().scheduleTick(pos(key,i),leaf.getBlock(),1);
             }
         }
     }
-    private static boolean reaction(dtc s) {
-        return s.b()==dga.co || s.b()==dga.m || s.b()==dga.b || s.b()==dga.dY;
+    private static boolean reaction(BlockState s) {
+        return s.getBlock()==Blocks.OBSIDIAN || s.getBlock()==Blocks.COBBLESTONE || s.getBlock()==Blocks.STONE || s.getBlock()==Blocks.BASALT;
     }
     // Called on successful vanilla changes. Record only flow/solidification, not buckets, builds or commands.
-    public static void block(dtc old,dvi chunk,jd pos,dtc now) {
-        if (old==null || writing.get() || chunk.F().af()!=dcw.h) return;
+    public static void block(BlockState old,LevelChunk chunk,BlockPos pos,BlockState now) {
+        if (old==null || writing.get() || chunk.getLevel().dimension()!=Level.OVERWORLD) return;
         Record r=chunks.get(key(chunk));
         if (r==null) return;
-        int i=((pos.v()+64)<<8)|((pos.w()&15)<<4)|(pos.u()&15);
+        int i=((pos.getY()+64)<<8)|((pos.getZ()&15)<<4)|(pos.getX()&15);
         if (i<0 || i>=VOLUME) return;
         // Nearest cause wins: spreading fluid during a bucket action is not a player placement.
         String cause=walker.walk(frames -> frames.limit(40).map(StackWalker.StackFrame::getClassName)
             .filter(name -> switch(name) {
-                case "epc","eph","dko", // FlowingFluid, LavaFluid, LiquidBlock
-                     "aqw","cso","csv", // ServerPlayerGameMode, BlockItem, BucketItem
-                     "amw","aoh","amg" -> true; // fill, setblock, clone
+                case "net.minecraft.world.level.material.FlowingFluid","net.minecraft.world.level.material.LavaFluid","net.minecraft.world.level.block.LiquidBlock", // FlowingFluid, LavaFluid, LiquidBlock
+                     "net.minecraft.server.level.ServerPlayerGameMode","net.minecraft.world.item.BlockItem","net.minecraft.world.item.BucketItem", // ServerPlayerGameMode, BlockItem, BucketItem
+                     "net.minecraft.server.commands.FillCommand","net.minecraft.server.commands.SetBlockCommand","net.minecraft.server.commands.CloneCommands" -> true; // fill, setblock, clone
                 default -> false;
             }).findFirst().orElse(""));
-        boolean natural=cause.equals("epc") || cause.equals("eph") || cause.equals("dko");
+        boolean natural=cause.equals("net.minecraft.world.level.material.FlowingFluid") || cause.equals("net.minecraft.world.level.material.LavaFluid") || cause.equals("net.minecraft.world.level.block.LiquidBlock");
         if (!cause.isEmpty() && !natural) r.edits.set(i);
         r.residue.set(i,natural && (fluid(now) || reaction(now)));
     }
-    public static void load(dvi chunk) {
-        if (chunk.F().af()!=dcw.h) { Realms.load(chunk); return; }
+    public static void load(LevelChunk chunk) {
+        if (chunk.getLevel().dimension()!=Level.OVERWORLD) { Realms.load(chunk); return; }
         int key=key(chunk); Record r=chunks.get(key);
         if (r==null) return;
         if(!r.stronghold && Stronghold.intersects(x(key)*16,z(key)*16)) {
@@ -172,28 +199,28 @@ public final class Terrain {
             try { Stronghold.build(chunk,r.edits); r.stronghold=true; }
             finally { writing.set(false); }
         }
-        if (dirty.remove(key)) refresh((aqu)chunk.F(),key,r);
-        if (cleanup.remove(key)) clean((aqu)chunk.F(),key,r);
+        if (dirty.remove(key)) refresh((ServerLevel)chunk.getLevel(),key,r);
+        if (cleanup.remove(key)) clean((ServerLevel)chunk.getLevel(),key,r);
         scheduleCanopy(chunk,key,r);
     }
-    static int update(aqu level,byte[] data) {
+    static int update(ServerLevel level,byte[] data) {
         var keys=ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer();
         int changed=0;
         while (keys.hasRemaining()) {
             int k=keys.get(); Record r=chunks.get(k);
             if (r==null) continue;
-            if (level.l().a(x(k),z(k))==null) { dirty.add(k); continue; }
+            if (level.getChunkSource().getChunkNow(x(k),z(k))==null) { dirty.add(k); continue; }
             dirty.remove(k);
             changed+=refresh(level,k,r);
         }
         for (int k : new ArrayList<>(cleanup)) {
-            if (level.l().a(x(k),z(k))==null) continue;
+            if (level.getChunkSource().getChunkNow(x(k),z(k))==null) continue;
             cleanup.remove(k); changed+=clean(level,k,chunks.get(k));
         }
         return changed;
     }
-    private static int refresh(aqu level,int k,Record r) {
-        byte[] next=Host.terrain(x(k),z(k));
+    private static int refresh(ServerLevel level,int k,Record r) {
+        byte[] next=BridgeHost.terrain(x(k),z(k));
         byte[] previous=unpack(r.last);
         if (Arrays.equals(next,previous)) return 0;
         byte[] original=unpack(r.base);
@@ -222,10 +249,10 @@ public final class Terrain {
                     if (before.get(i)!=after.get(i) && (fluid(state(before,i)) || fluid(wanted))) waterChanged=true;
                     if (r.edits.get(i)) continue;
                     var p=pos(k,i);
-                    if(r.stronghold && Stronghold.protects(p.u(),p.v(),p.w())) continue;
-                    var actual=level.a_(p);
+                    if(r.stronghold && Stronghold.protects(p.getX(),p.getY(),p.getZ())) continue;
+                    var actual=level.getBlockState(p);
                     if (preserveLeaf(actual,state(before,i))) continue;
-                    if (actual!=wanted && level.a(p,wanted,2|16|32)) {
+                    if (actual!=wanted && level.setBlock(p,wanted,2|16|32)) {
                         count++;
                         updateCanopy(level,p,actual,wanted);
                     }
@@ -242,7 +269,7 @@ public final class Terrain {
         }
         return count;
     }
-    private static int clean(aqu level,int k,Record r) {
+    private static int clean(ServerLevel level,int k,Record r) {
         if (r==null || r.residue.isEmpty()) return 0;
         var original=states(unpack(r.base)); int count=0;
         writing.set(true);
@@ -250,9 +277,9 @@ public final class Terrain {
             for (int i=r.residue.nextSetBit(0); i>=0; i=r.residue.nextSetBit(i+1)) {
                 if (r.edits.get(i)) continue;
                 var p=pos(k,i);
-                if(r.stronghold && Stronghold.protects(p.u(),p.v(),p.w())) continue;
-                var actual=level.a_(p); var wanted=state(original,i);
-                if ((fluid(actual)||reaction(actual)) && actual!=wanted && level.a(p,wanted,2|16|32)) count++;
+                if(r.stronghold && Stronghold.protects(p.getX(),p.getY(),p.getZ())) continue;
+                var actual=level.getBlockState(p); var wanted=state(original,i);
+                if ((fluid(actual)||reaction(actual)) && actual!=wanted && level.setBlock(p,wanted,2|16|32)) count++;
             }
             r.residue.clear();
         } finally { writing.set(false); }
@@ -288,7 +315,7 @@ public final class Terrain {
             r.edits.or(BitSet.valueOf(bytes(in)));
             if (!inside(x(k),z(k))) throw new IOException("Chunk outside WorldBox bounds");
             chunks.put(k,r);
-            Host.watch(k);
+            BridgeHost.watch(k);
         }
         // Recheck old local shore heights on demand, preserving player edits.
         if (in.read()!=WATER_REVISION) dirty.addAll(chunks.keySet());
