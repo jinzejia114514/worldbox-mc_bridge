@@ -40,7 +40,7 @@ public static class McLoginBody
         return Build(entityId, (byte)1);
     }
 
-    public static byte[] Build(int entityId, byte gameMode)
+    public static byte[] Build(int entityId, byte gameMode, int viewDistance = 20)
     {
         if (gameMode > 3) throw new ArgumentOutOfRangeException("gameMode");
         var b = new MemoryStream(64);
@@ -49,8 +49,8 @@ public static class McLoginBody
         McWire.WriteVarInt(b, 1);                      // array count
         McWire.WriteString(b, "minecraft:overworld");  // array element
         McWire.WriteVarInt(b, 20);                     // maxPlayers
-        McWire.WriteVarInt(b, 20);                     // viewDistance
-        McWire.WriteVarInt(b, 20);                     // simulationDistance
+        McWire.WriteVarInt(b, viewDistance);           // viewDistance
+        McWire.WriteVarInt(b, viewDistance);           // simulationDistance
         b.WriteByte(0);                                // reducedDebugInfo
         b.WriteByte(1);                                // enableRespawnScreen
         b.WriteByte(0);                                // doLimitedCrafting

@@ -22,6 +22,8 @@ namespace WbMcBridge.Mc
         volatile int viewDistance=5;
         string viewResult;
         internal static bool HasPlayers { get { return active?.players.Online == true; } }
+        internal static bool Ready => active != null && active.ready && !active.failed;
+        internal static bool Failed => active == null || active.failed;
         internal static int ViewDistance { get { return active==null ? 5 : active.viewDistance; } }
         internal static bool SetViewDistance(int chunks)
         {
@@ -58,7 +60,7 @@ namespace WbMcBridge.Mc
             if (loading || failed || stopping) return false;
             return players.Apply(maps.Current);
         }
-        static void FilterSave(SavedMap __instance)
+        internal static void FilterSave(SavedMap __instance)
         {
             if (__instance.actors_data!=null) __instance.actors_data.RemoveAll(a=>a!=null && McPlayerActor.IsAvatar(a.id));
         }
@@ -260,10 +262,7 @@ namespace WbMcBridge.Mc
             int generation=epoch, scale=McProjection.Current.Scale;
             string path=source;
             var dimensions=sent<0 ? maps.Snapshot() : null;
-            // WbSnapshot reuses these arrays after three frames. Materialize on the Unity thread.
-            var frame=new WbFrame { w=f.w,h=f.h,seq=f.seq,kinds=new List<string>(f.kinds),biomes=new List<string>(f.biomes),
-                tilesBytes=(byte[])f.tilesBytes.Clone(), heightsBytes=(byte[])f.heightsBytes.Clone(),
-                basesBytes=(byte[])f.basesBytes.Clone(),propsBytes=(byte[])f.propsBytes.Clone(),biomesBytes=(byte[])f.biomesBytes.Clone() };
+            var frame=TerrainSource.Copy(f);
             sent=f.seq; next=now+1f;
             Enqueue(()=> {
                 try { if (generation==epoch && !stopping) Sync(frame,scale,path,dimensions,generation); }

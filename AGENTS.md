@@ -4,10 +4,12 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 
 ## 怎么跑起来的
 
-- Java 服务端只走 NeoForge 21.1.265。关闭 WorldBox 后执行 `Server/prepare.ps1`，默认先用官方源，失败自动轮换镜像。`Server/neo/BridgeMod.java` 注册可选通道，`Host.java` 通过独立的游戏类加载层切档。详见 [Server/README.md](Server/README.md)。不要提交 `Server/runtime/`、`Server/run/`，也不要将服务端文件打入发布包。
+- Java 版有两种互斥模式。[BridgeSettings.cs](Code/BridgeSettings.cs) 读取 `bridge.json` 的 `JavaMode`，没有显式选择时按 `Server/runtime/host/Host.class` 与 `Server/runtime/neoforge.args` 是否齐全决定。内置开关保存后重启生效，当前视距可在线调整。
+- 轻量投影（`Lightweight`）只启动 [LightweightServer.cs](Code/Mc/LightweightServer.cs)，本机创造投影，换图断线，过滤临时化身，不操作三维度存档。两种模式共用 [TerrainSource.cs](Code/Mc/TerrainSource.cs) 的地形、出生点和单位投影，轻量服用 `PlayChunk`，生存服用 `Chunk`。
+- 生存服（`NeoForge`）使用 NeoForge 21.1.265。关闭 WorldBox 后执行 `Server/prepare.ps1`，默认先用官方源，失败自动轮换镜像。`Server/neo/BridgeMod.java` 注册可选通道，`Host.java` 通过独立的游戏类加载层切档。详见 [Server/README.md](Server/README.md)。不要提交 `Server/runtime/`、`Server/run/`，也不要将服务端文件打入发布包。
 
 - **Unity 主线程**：[Main.cs](Code/Main.cs) 约每 50 ms 驱动一次玩家化身与采集。[WbFrame.cs](Code/WbFrame.cs) 的 `WbSnapshot` 里是两条互不影响的采集线。地形线由脏格子增量更新；首载、地图尺寸变化或全脏时全扫，无脏格时约每 5 秒全图核对，发布时把材质、高度、段位、地物、群系数组拷进三槽轮转缓冲。单位线是 `TickActors()`，固定 20 Hz，**不看脏格子**：单位走路不写 tile、不会把格子标脏，两条必须分开跑。单位事件是最近 4 轮的滚动窗口，每条连接按 `WbEvent.gen` 去重，漏读一轮不会丢、读到重复轮不会重播。
-- **连接线程**：每条连接读 `WbFrame` 的纯数据，自己维护区块发送账本、实体和 DH 会话。地形 `seq` 变了就重算 `YGrid` / `WaterTop`，按区块哈希决定哪些近景区块要重发。轮转数组由主线程复用，不当作永久不变的快照；连接线程只读，不把 Unity 对象传过去。玩家操作经加锁的状态/队列回主线程结算。可选 `wbmc:view` 握手成功后，实体同步用 interaction 公告板；握手失败或没有贴图帧时保持现有原版实体映射。
+- **轻量服连接线程**：每条连接读 `WbFrame` 的纯数据，自己维护区块发送账本、实体和 DH 会话。地形 `seq` 变化时每 250 ms 最多复制一次，多个连接共享延迟计算的 `YGrid` / `WaterTop`，按区块哈希决定哪些近景区块要重发。轮转数组由主线程复用，不当作永久不变的快照；连接线程只读，不把 Unity 对象传过去。玩家操作经加锁的状态/队列回主线程结算。可选 `wbmc:view` 握手成功后，实体同步用 interaction 公告板；握手失败或没有贴图帧时保持现有原版实体映射。
 - **坐标**：一格 WorldBox = `4×4` 个 MC 方块。WorldBox 格子 `y` 向北，MC 的 `+z` 向南，帧行号是 `mapH - 1 - tileY`。帧、近景区块、DH 采样都已用这个行号，别再翻一次；MC 位置写回 WorldBox 时才反算。单位的 `current_position` 是已含格心偏移的小数坐标，`blockX = x * 4`，`blockZ = (mapH - y) * 4`。
 
 ## 改什么去哪里找
@@ -160,7 +162,7 @@ python ../_projects/tools/housenbt/check_all.py
 - 生成结构前进入 `../_projects/tools/housenbt/`。依赖 Python `nbtlib` / Pillow 和本地 `minecraft-data` 1.21.1。`python import_rs.py` 导人类件；其余三族分别跑 `python gen.py recipes._legacy_house_dwarf`（模块后缀换 `elf` 或 `orc`）；`python props_build.py` 生成耕地、篝火、风车、码头、畜栏和哨塔，哨塔也可单跑 `python _build_tower.py`。`import_props.py` 只用于复现教堂的导入来源。生成物先留在 `out/`，只挑本次确认的 NBT 装入资源目录；再回到仓库根目录运行 `python tools/emit_table.py` 和两项结构检查。`tools/` 里带的是查表生成器及其依赖（`emit_table.py` + `wbstruct/states.py`、`vanilla.py`），需要 Python `nbtlib` 和 1.21.1 的 `blocks.json`（默认找 `../_projects/tools/chunkcheck/node_modules`，可用环境变量 `WB_BLOCKS_JSON` 指定）。结构生成的其余脚本仍在本机 `../_projects/tools/housenbt/`；上限在 `wbstruct/check.py`；三族帐篷与兽人大屋是尺寸例外。
 - 改运行时代码后准备进游戏测源码版时，退出 WorldBox，清掉游戏目录 `worldbox_Data/StreamingAssets/mods/NML/CompiledMods/YG_WORLDBOX_MCBRIDGE.dll` 及同名 `.pdb`，再让 NML 编译。文档和离线工具修改不清缓存。看模组目录的 `mod.log`：`[dirty]` / `[perf]` 查采集，`[mc]` 查区块，`[player]` 查化身，`[dh]` 查远景；别留下临时日志和产物。
 - 查协议以 1.21.1 的 `GameProtocols` / 包的 `STREAM_CODEC` 为准，查 WorldBox 以当前 build API 为准；DH 以 [3.4.1 上游源码](https://gitlab.com/distant-horizons-team/distant-horizons/-/tree/3.4.1) 及其固定的核心子模块为准。开发机的 `INTERNALS.md` 是 [.gitignore](.gitignore) 忽略的本地实现笔记，不是仓库阅读前置。
-- 当前修改涉及的构建/离线检查：上文 `wbmc-dist` 编译；`dotnet run --project ../_projects/tools/structcheck/structcheck.csproj -- (Resolve-Path ./Resources/structures).Path`；对应修改的检查按上文选取。新增 `wb_*` 覆盖材质核对 `WbFrame.MaterialFrom → McChunkBody.BlockFor`；特殊地物核对 `PropCatalog.CodeOf(assetId, WbBuildingKind.Civ/...)` 与 `SpecialProp` 编号不重复。LiveView 的客户端源码 [Fabric/BridgeView.java](Fabric/BridgeView.java) 可在有 1.21.1 Fabric 配置时用 `./tools/build-fabric.ps1 -Profile 'Minecraft版本目录' -Jdk 'JDK21目录'` 编译，产物 `bin/wbmc-view-0.7.0.jar`；无该插件时服务端自动回退原版实体映射。模组日志新增 `[view]`、`[speed]`、`[fx]`、`[sound]` 标签。
+- 当前修改涉及的构建/离线检查：上文 `wbmc-dist` 编译；`dotnet run --project ../_projects/tools/structcheck/structcheck.csproj -- (Resolve-Path ./Resources/structures).Path`；对应修改的检查按上文选取。新增 `wb_*` 覆盖材质核对 `WbFrame.MaterialFrom → McChunkBody.BlockFor`；特殊地物核对 `PropCatalog.CodeOf(assetId, WbBuildingKind.Civ/...)` 与 `SpecialProp` 编号不重复。LiveView 的客户端源码 [Fabric/BridgeView.java](Fabric/BridgeView.java) 可在有 1.21.1 Fabric 配置时用 `./tools/build-fabric.ps1 -Profile 'Minecraft版本目录' -Jdk 'JDK21目录'` 编译，产物 `bin/wbmc-view-0.7.1.jar`；无该插件时服务端自动回退原版实体映射。模组日志新增 `[view]`、`[speed]`、`[fx]`、`[sound]` 标签。
 
 ## 发版打包
 

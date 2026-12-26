@@ -1,5 +1,5 @@
 using System;
-using System.Reflection;
+using HarmonyLib;
 using NeoModLoader.api;
 using UnityEngine;
 using WbMcBridge.Be;
@@ -35,8 +35,9 @@ namespace WbMcBridge
         private static float _nextStatAt;
         private static long _seq;
 
-        // 保留旧版公开接口；NeoForge 生存服不是 McServer，不能向它发送旧协议包。
-        public static McServer Server { get { return null; } }
+        public static McServer Server { get; private set; }
+        private static Harmony _lightHooks;
+        private static bool _loading;
 
         /// <summary>当前最新一帧（客户端发区块时用）</summary>
         public static WbFrame LatestFrame { get { return _latest; } }
@@ -81,10 +82,26 @@ namespace WbMcBridge
                 // 只在有 Java 客户端在线时生效，没人连的时候单位保持原速。
                 WbSpeedCap.Install();
 
-                // 旧 Java 协议服不再监听；基岩版和NeoForge 生存服共用结构库。
                 StructLibrary.Init(_modFolder);
-                _embeddedMinecraft = new WbMcBridge.Mc.EmbeddedMinecraftServer(_modFolder);
-                _embeddedMinecraft.Start();
+                Log("[main] Java mode = " + (BridgeSettings.Lightweight ? "Lightweight" : "NeoForge"));
+                if (BridgeSettings.Lightweight)
+                {
+                    try { StartLightweight(); }
+                    catch (Exception e)
+                    {
+                        Log("[light] startup failed: " + e);
+                        StopLightweight();
+                    }
+                }
+                else if (!BridgeSettings.Prepared)
+                {
+                    Log("[embedded] NeoForge unavailable. Run Server/prepare.ps1 or select Lightweight in MC settings.");
+                }
+                else
+                {
+                    _embeddedMinecraft = new Mc.EmbeddedMinecraftServer(_modFolder);
+                    _embeddedMinecraft.Start();
+                }
 
                 // 基岩版：UDP 19132，独立线程与会话表。
                 bool beOk = BeServer.Start(BeServer.DefaultPort, null);
@@ -99,11 +116,52 @@ namespace WbMcBridge
             }
         }
 
+        // Only observe primary map changes in lightweight mode. Never touch the survival sidecars.
+        private static void StartLightweight()
+        {
+            Server = new McServer(_modFolder);
+            _lightHooks = new Harmony("yg.worldbox.mcbridge.light");
+            _lightHooks.Patch(AccessTools.Method(typeof(SaveManager), "loadData", new[] { typeof(SavedMap), typeof(string) }),
+                prefix: new HarmonyMethod(typeof(Main), nameof(ChangingMap)));
+            _lightHooks.Patch(AccessTools.Method(typeof(MapBox), "generateNewMap", Type.EmptyTypes),
+                prefix: new HarmonyMethod(typeof(Main), nameof(ChangingMap)));
+            _lightHooks.Patch(AccessTools.Method(typeof(MapBox), "finishingUpLoading", Type.EmptyTypes),
+                postfix: new HarmonyMethod(typeof(Main), nameof(MapReady)));
+            _lightHooks.Patch(AccessTools.Method(typeof(SavedMap), "create", Type.EmptyTypes),
+                postfix: new HarmonyMethod(typeof(Mc.EmbeddedMinecraftServer), nameof(Mc.EmbeddedMinecraftServer.FilterSave)));
+            Application.quitting += StopLightweight;
+            Server.Start();
+        }
+
+        private static void ChangingMap()
+        {
+            _loading = true;
+            Server.ResetWorld();
+            _latest = null;
+            WbSnapshot.ResetForWorldChange();
+        }
+
+        private static void MapReady()
+        {
+            _loading = false;
+            DirtyTiles.MarkAll();
+        }
+
+        private static void StopLightweight()
+        {
+            Application.quitting -= StopLightweight;
+            _lightHooks?.UnpatchSelf();
+            _lightHooks = null;
+            Server?.Stop();
+            Server = null;
+        }
+
         /// <summary>启动中途失败：停掉已经起来的服务、撤掉已经装上的补丁，别留半截状态。</summary>
         private static void Rollback()
         {
             try
             {
+                StopLightweight();
                 if (_embeddedMinecraft != null) _embeddedMinecraft.Stop();
                 _embeddedMinecraft = null;
             }
@@ -181,6 +239,8 @@ namespace WbMcBridge
 
             try
             {
+                BridgeSettingsWindow.Tick(now);
+                if (Server != null && (_loading || SmoothLoader.isLoading())) return;
                 if (_embeddedMinecraft != null && _embeddedMinecraft.TickMaps(now)) return;
                 // Unity 主线程：消费客户端回传的玩家 32×32 贴图，再构建本帧的可见单位。
                 LiveView.Tick();
@@ -193,7 +253,7 @@ namespace WbMcBridge
                 }
 
                 // 内嵌服务端快照只含值；玩家化身和单位采集留在 Unity 主线程。
-                bool javaOnline = _embeddedMinecraft != null && _embeddedMinecraft.ApplyPlayers();
+                bool javaOnline = Server != null ? Server.ApplyPlayers() : _embeddedMinecraft?.ApplyPlayers() == true;
                 WbSnapshot.WantActors = javaOnline || BeServer.PlayersInGame > 0;
                 WbSpeedCap.Enabled = WbSnapshot.WantActors;
 
@@ -245,7 +305,8 @@ namespace WbMcBridge
                 frame.fireworks = WbSnapshot.LastFireworks;
                 frame.sounds = WbSnapshot.LastSounds;
                 _latest = frame;
-                if (_embeddedMinecraft != null) _embeddedMinecraft.Publish(frame, now);
+                Server?.Publish(frame, now);
+                _embeddedMinecraft?.Publish(frame, now);
 
                 // 统计不看地形有没有变：actorSamples 和 seq 的涨速对比，
                 // 就是「两条采集线是不是真的分开了」最直接的证据

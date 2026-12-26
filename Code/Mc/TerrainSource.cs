@@ -33,9 +33,29 @@ namespace WbMcBridge.Mc
             view.Update(output,frame,x,y,z,grid,f.w,f.h,scale,McServer.EntityRadiusBlocks,
                 McServer.EntityMaxCount,McPlayerActor.AvatarIdOf(view.Viewer),water);
         }
-        internal byte[] Settings()
+        internal static WbFrame Copy(WbFrame f)
         {
-            int sx=Bounds.Width/2,sz=Bounds.Depth/2,best=int.MaxValue;
+            // WbSnapshot reuses these arrays after three frames. Materialize on the Unity thread.
+            return new WbFrame { w=f.w,h=f.h,seq=f.seq,kinds=new List<string>(f.kinds),biomes=new List<string>(f.biomes),
+                tilesBytes=(byte[])f.tilesBytes.Clone(), heightsBytes=(byte[])f.heightsBytes.Clone(),
+                basesBytes=(byte[])f.basesBytes.Clone(),propsBytes=(byte[])f.propsBytes.Clone(),biomesBytes=(byte[])f.biomesBytes.Clone() };
+        }
+        internal byte[] PlayChunk(int x,int z)
+        {
+            return McChunkBody.Build(x,z,f.w,f.h,f.tilesBytes,kinds,grid,f.propsBytes,f.biomesBytes,biomes,scale,water);
+        }
+        internal long Hash(int x,int z)
+        {
+            return McChunkBody.ChunkContentHash(x,z,f.w,f.h,f.tilesBytes,f.basesBytes,f.propsBytes,f.biomesBytes,grid,water,scale,8);
+        }
+        internal int Ground(int x,int z)
+        {
+            return Math.Max(McChunkBody.ColumnWaterTop(water,f.w,f.h,x,z,scale),
+                McChunkBody.SurfaceAt(grid,f.w,f.h,x,z,scale,water))+1;
+        }
+        internal void Spawn(out int sx,out int sy,out int sz)
+        {
+            sx=Bounds.Width/2; sz=Bounds.Depth/2; int best=int.MaxValue;
             for (int z=1;z<f.h-1;z++) for (int x=1;x<f.w-1;x++) {
                 int distance=Math.Abs(x-f.w/2)+Math.Abs(z-f.h/2),i=z*f.w+x;
                 if (distance>=best || grid[i]<64 || grid[i]>150 || water[i]!=McChunkBody.NoWater) continue;
@@ -43,9 +63,11 @@ namespace WbMcBridge.Mc
                 if (kind=="lava" || kind=="water" || kind=="volcano" || f.propsBytes[i]!=0) continue;
                 best=distance; sx=x*scale+scale/2; sz=z*scale+scale/2;
             }
-            int sy=Math.Max(McChunkBody.ColumnWaterTop(water,f.w,f.h,sx,sz,scale),
-                McChunkBody.SurfaceAt(grid,f.w,f.h,sx,sz,scale,water))+1;
-            sy=Math.Max(McChunkBody.SeaLevel+1,sy);
+            sy=Math.Max(McChunkBody.SeaLevel+1,Ground(sx,sz));
+        }
+        internal byte[] Settings()
+        {
+            Spawn(out int sx,out int sy,out int sz);
             byte[] registration=McServer.ChannelRegistration();
             byte[] bytes=new byte[20+registration.Length];
             Buffer.BlockCopy(new[]{Bounds.Width,Bounds.Depth,sx,sy,sz},0,bytes,0,20);
@@ -54,8 +76,7 @@ namespace WbMcBridge.Mc
         }
         internal long Hash(int key)
         {
-            return McChunkBody.ChunkContentHash((key>>15)-16384,(key&32767)-16384,f.w,f.h,
-                f.tilesBytes,f.basesBytes,f.propsBytes,f.biomesBytes,grid,water,scale,8);
+            return Hash((key>>15)-16384,(key&32767)-16384);
         }
         internal byte[] Chunk(int key)
         {

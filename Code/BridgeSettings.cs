@@ -11,6 +11,33 @@ namespace WbMcBridge
         internal static readonly object SessionGate = new object();
         private static string FilePath => Path.Combine(Main.ModFolder, "bridge.json");
 
+        internal static bool Lightweight { get; private set; }
+        internal static bool NextLightweight { get; private set; }
+        internal static volatile int LightView = 8;
+        internal static bool Prepared
+        {
+            get
+            {
+                string root = Path.Combine(Main.ModFolder, "Server", "runtime");
+                return File.Exists(Path.Combine(root, "host", "Host.class")) &&
+                    File.Exists(Path.Combine(root, "neoforge.args"));
+            }
+        }
+
+        internal static void SaveServer(bool lightweight, int lightView)
+        {
+            if (lightView < 2 || lightView > 32) throw new ArgumentOutOfRangeException(nameof(lightView));
+            lock (SessionGate)
+            {
+                var doc = ReadDocument();
+                doc["JavaMode"] = lightweight ? "Lightweight" : "NeoForge";
+                doc["LightViewDistance"] = lightView;
+                SaveDocument(doc);
+                NextLightweight = lightweight;
+                LightView = lightView;
+            }
+        }
+
         private static JObject ReadDocument()
         {
             if (File.Exists(FilePath)) return JObject.Parse(File.ReadAllText(FilePath));
@@ -40,9 +67,16 @@ namespace WbMcBridge
 
         internal static void Load()
         {
+            Lightweight = NextLightweight = !Prepared;
+            LightView = 8;
             try
             {
                 JObject doc = ReadDocument();
+                string mode = (string)doc["JavaMode"];
+                if (mode == "Lightweight" || mode == "NeoForge")
+                    Lightweight = NextLightweight = mode == "Lightweight";
+                if (int.TryParse((string)doc["LightViewDistance"], out int distance))
+                    LightView = Math.Max(2, Math.Min(32, distance));
                 JToken p = doc["Projection"];
                 if (p != null) McProjection.Publish(new McProjection((int)p["Scale"], p["Levels"].ToObject<int[]>()));
                 JToken c = doc["Caves"];
@@ -63,7 +97,7 @@ namespace WbMcBridge
             var next = new McProjection(scale, levels);
             lock (SessionGate)
             {
-                if (Mc.EmbeddedMinecraftServer.HasPlayers || BeServer.SessionCount != 0) return "请先退出 MC 服务器，再点应用。";
+                if (Main.Server?.HasClients == true || Mc.EmbeddedMinecraftServer.HasPlayers || BeServer.SessionCount != 0) return "请先退出 MC 服务器，再点应用。";
                 if (SmoothLoader.isLoading()) return "世界加载中，请稍后再试。";
                 JObject doc = ReadDocument();
                 var projection = doc["Projection"] as JObject ?? new JObject();
@@ -72,6 +106,7 @@ namespace WbMcBridge
                 doc["Projection"] = projection;
                 SaveDocument(doc);
                 McProjection.Publish(next);
+                Main.Server?.InvalidateTerrain();
                 WbSnapshot.ForceRescan();
                 Main.Log("[settings] applied " + next.CacheKey);
                 return "已应用，可以连接 MC 了。";

@@ -2,8 +2,8 @@
 using System.IO;
 using System.Text;
 
-/// <summary>桥接参数与自定义通道编解码。Java 登录、世界和连接由内嵌 NeoForge 管理。</summary>
-public sealed class McServer
+/// <summary>两种模式共用桥接参数与通道编解码，轻量服的连接逻辑见 LightweightServer。</summary>
+public sealed partial class McServer
 {
     public const int Port = 25565;
     public const int ProtocolVersion = 767;
@@ -26,8 +26,6 @@ public sealed class McServer
     /// <summary>两次攻击请求的最短间隔（毫秒），客户端刷攻击包也不会超过这个频率。</summary>
     public const long PlayerAttackIntervalMs = 200;
 
-    private McServer() { }
-    public bool HasClients { get { return WbMcBridge.Mc.EmbeddedMinecraftServer.HasPlayers; } }
     internal const int PlayCustomPayload = 25;
 
     internal static void HandleCustomPayload(WbMcBridge.DhSession dh, MemoryStream body,

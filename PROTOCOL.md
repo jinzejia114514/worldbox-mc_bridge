@@ -2,7 +2,11 @@
 
 开发入口、坐标、地形和调试见 [AGENTS.md](AGENTS.md)；远景载荷另见 [PROTOCOL-DH.md](PROTOCOL-DH.md)。本页只记桥接实际使用的包和容易写错的字段。包号按 **状态 + 方向** 查；参照 1.21.1 的 `GameProtocols` / `ConfigurationProtocols` 注册顺序和各包的 `STREAM_CODEC`。`cb` 表示服务端发给客户端，`sb` 表示客户端发给服务端。编号为十进制。
 
-## 当前 NeoForge 内嵌服
+## 轻量投影
+
+[LightweightServer.cs](Code/Mc/LightweightServer.cs) 只监听回环地址。协议 767，不启用压缩。登录确认后回放 `Resources/registry_blob.bin`，在结束配置前登记可选通道。进入创造模式后发送边界、位置、视距和观察中心，区块从近到远每批最多 8 个。移动、调整视距或地形变化时更新每个玩家的区块账本。玩家位置、左键攻击、LiveView 和 DH 直接由 C# 处理。该模式不使用下文的 JNI 玩家事件和城镇交易。
+
+## NeoForge 内嵌服
 
 登录、配置、压缩和区块同步由 Minecraft 1.21.1 与 NeoForge 21.1.265 处理。[BridgeMod.java](Server/neo/BridgeMod.java) 是服务端 `wbmc.jar` 的入口。[WbmcChannels.java](Server/WbmcChannels.java) 注册三个可选双向通道，[WbmcPayload.java](Server/WbmcPayload.java) 保留原始载荷。[Mirrors.java](Server/Mirrors.java) 与 [EmbeddedPlayers.cs](Code/Mc/EmbeddedPlayers.cs) 在 JVM 和 C# 之间交换玩家事件与数据包。安装步骤见 [Server/README.md](Server/README.md)。
 
@@ -14,8 +18,8 @@ NeoForge 按字符串比较通道版本。通过 Connector 加载 Fabric 客户�
 
 [Mirrors.java](Server/Mirrors.java) 与 [PlayerActions.cs](Code/Mc/PlayerActions.cs) 通过 JNI 交换小端数据，操作码独立于网络通道。更新时须同时构建 Java 和 C# 两端。
 
-- 操作 7 返回玩家列表。每位玩家在名字之后追加 `i32 生命序号、f32 生命比例、f32 攻击力、i32 护甲、i32 击杀数、i32 模式、i64 当前商人单位 ID`。模式 0 为普通玩家，1 为创造，2 为旁观。事件记录为 `i32 目标、i64 值`。正负实体 ID 分别表示攻击和交互，值为生命序号。保留目标 0 和 2 分别表示普通成交和赔款成交，值为王国 ID。
-- 操作 11 向 Java 发送 `i32 连接 ID、i32 生命序号、u8 指令` 和指令数据。指令 1 到 6 依次为通知、打开交易、续期、士兵攻击、击杀奖励、图鉴。复活或切换维度后丢弃旧序号的指令。交易和士兵攻击携带目标三维坐标，由 Java 再检查距离与视线。
+- 操作 7 返回玩家列表。每位玩家在名字之后追加 `i32 生命序号、f32 生命比例、f32 攻击力、i32 护甲、i32 击杀数、i32 模式、i64 当前商人单位 ID`。模式 0 为普通玩家，1 为创造，2 为旁观。事件记录为 `i32 目标、i64 值`。正负实体 ID 分别表示攻击和交互，值为生命序号。保留目标 0 和 2 分别表示普通成交和赔款成交，值为王国 ID。目标 3 为补给成交，值是本次报价的一次性票号。
+- 操作 11 向 Java 发送 `i32 连接 ID、i32 生命序号、u8 指令` 和指令数据。指令 1 到 6 依次为通知、打开交易、续期、士兵攻击、击杀奖励、图鉴。复活或切换维度后丢弃旧序号的指令。指令 7、8 为带补给的开店和续期，在职业和价格档次后增加 `u8 货物、i64 票号`。击杀指令带非空 UTF-8 提示时附加悬赏奖励。交易和士兵攻击携带目标三维坐标，由 Java 再检查距离与视线。
 
 ## Play 包号速查
 
@@ -100,6 +104,9 @@ LiveView 客户端确认后，[McEntitySync.cs](Code/Mc/McEntitySync.cs) 会把�
 | cb | 5 | `i32 entityId`：该 interaction 单位受击，客户端公告板红色染色约 250ms |
 | cb | 6 | `i32 entityId`：该 interaction 单位死亡，客户端公告板播放倒地旋转/淡出动画；服务端保留实体约 1.5 秒后删除 |
 | cb | 7 | 王国图鉴，含 `u8 王国数`、37×37 字节领地图和对应的王国记录，最多 12 国 |
+| cb | 8 | 城镇告示，含 `u8 可参与、u8 货物、u16 现存量、u16 储备目标、i8 东向偏移、i8 南向偏移`，接城名、悬赏目标、发布国三个字符串 |
+
+[城镇告示](Code/TownBoard.cs) 与图鉴分包发送，沿用图鉴的小端编码和字符串格式。货物 0 到 3 分别表示无需求、面包、橡木原木和圆石。悬赏目标为空时忽略偏移。旧客户端可忽略操作 8。
 
 图鉴由 [KingdomRelations.cs](Code/KingdomRelations.cs) 在主世界 LiveView 确认后约每 500 ms 发送一次。[KingdomAtlas.java](Fabric/KingdomAtlas.java) 按小端读取。地图以玩家为中心，北朝上，按行从左到右排列。0 表示无主，1 到 12 对应王国记录序号，253 表示其他王国，254 表示界外，255 表示水域。
 
