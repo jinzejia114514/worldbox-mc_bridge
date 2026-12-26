@@ -27,10 +27,14 @@ public final class WbmcChannels {
         .map(ResourceLocation::parse).collect(Collectors.toUnmodifiableSet());
 
     public static void register(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("1").optional();
-        for (var id : channels)
+        // Forgified Fabric API registers Connector payloads as "1.0". NeoForge compares strings.
+        var view = event.registrar("1.0").optional();
+        var dh = event.registrar("1").optional();
+        for (var id : channels) {
+            var registrar = id.getNamespace().equals("wbmc") ? view : dh;
             registrar.commonBidirectional(new CustomPacketPayload.Type<WbmcPayload>(id),
                 WbmcPayload.codec(id), WbmcChannels::incoming);
+        }
     }
 
     static final class Peer {

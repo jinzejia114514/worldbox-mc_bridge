@@ -9,7 +9,7 @@
 ## 需要什么
 
 - WorldBox（带 NeoModLoader）
-- Java 服务端需要 Windows x64、64 位 JDK 21 和 Python 3.9+。安装脚本下载 NeoForge 21.1.216、Minecraft 服务端及依赖，下载失败自动尝试国内镜像。无需在启动器里单独安装服务端。
+- Java 服务端需要 Windows x64、64 位 JDK 21 和 Python 3.9+。安装脚本下载 NeoForge 21.1.265、Minecraft 服务端及依赖，下载失败自动尝试国内镜像。无需在启动器里单独安装服务端。
 - Minecraft Java 版 1.21.1（TCP 25565），或 Minecraft 基岩版 1.21.113.01 / 协议 844（UDP 19132）
 - Java 客户端可选安装同仓库的 Fabric 视图插件（`Fabric/`，Fabric API）；未安装时自动回退到原版实体映射
 - Java 服务端默认只监听本机，使用离线模式。本机玩家有 OP 权限，请勿向公网开放端口。

@@ -4,9 +4,9 @@
 
 ## 当前 NeoForge 内嵌服
 
-登录、配置、压缩和区块同步由 Minecraft 1.21.1 与 NeoForge 21.1.216 处理。[BridgeMod.java](Server/neo/BridgeMod.java) 是服务端 `wbmc.jar` 的入口。[WbmcChannels.java](Server/WbmcChannels.java) 注册三个可选双向通道，[WbmcPayload.java](Server/WbmcPayload.java) 保留原始载荷。[Mirrors.java](Server/Mirrors.java) 与 [EmbeddedPlayers.cs](Code/Mc/EmbeddedPlayers.cs) 在 JVM 和 C# 之间交换玩家事件与数据包。安装步骤见 [Server/README.md](Server/README.md)。
+登录、配置、压缩和区块同步由 Minecraft 1.21.1 与 NeoForge 21.1.265 处理。[BridgeMod.java](Server/neo/BridgeMod.java) 是服务端 `wbmc.jar` 的入口。[WbmcChannels.java](Server/WbmcChannels.java) 注册三个可选双向通道，[WbmcPayload.java](Server/WbmcPayload.java) 保留原始载荷。[Mirrors.java](Server/Mirrors.java) 与 [EmbeddedPlayers.cs](Code/Mc/EmbeddedPlayers.cs) 在 JVM 和 C# 之间交换玩家事件与数据包。安装步骤见 [Server/README.md](Server/README.md)。
 
-下文的手写登录流程和注册表回放记录旧版 C# 服务端。排查当前连接时以 NeoForge 日志和游戏编解码器为准。LiveView、声音和 DH 的载荷格式仍由桥接定义。
+NeoForge 按字符串比较通道版本。通过 Connector 加载 Fabric 客户端插件时，Forgified Fabric API 将 `wbmc:view` 和 `wbmc:sound` 注册为 `1.0`，服务端也使用 `1.0`。`distant_horizons:msg` 仍使用 `1`。可选通道允许对端未安装插件，但双方都注册时必须匹配版本。
 
 ## 旧版帧与连接流程
 

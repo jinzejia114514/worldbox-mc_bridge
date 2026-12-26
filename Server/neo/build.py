@@ -25,7 +25,9 @@ for line in lines[:entry]:
                    .replace("-DlibraryDirectory=libraries", "-DlibraryDirectory={neo}/libraries"))
 paths = [neo / f for line in lines if line.startswith(("-p ", "-DlegacyClassPath="))
          for f in line.replace("-p ", "-p=").split("=", 1)[1].split(";")]
-server = neo / "libraries/net/neoforged/neoforge/21.1.216/neoforge-21.1.216-server.jar"
+launch = [arg for line in lines[entry + 1:] for arg in line.split()]
+version = launch[launch.index("--fml.neoForgeVersion") + 1]
+server = neo / f"libraries/net/neoforged/neoforge/{version}/neoforge-{version}-server.jar"
 universal = server.with_name(server.name.replace("-server.jar", "-universal.jar"))
 mapped = neo / "libraries/net/minecraft/server/1.21.1-20240808.144430/server-1.21.1-20240808.144430-srg.jar"
 for path in [*paths, server, mapped, universal]:
@@ -47,7 +49,7 @@ def add_classes(archive, folder):
 base = neo / "server-base.jar"
 with tempfile.TemporaryDirectory(dir=runtime) as tmp:
     work = Path(tmp)
-    asm = [p for p in paths if p.name == "asm-9.8.jar"]
+    asm = [p for p in paths if p.match("org/ow2/asm/asm/*/*.jar")]
     # Keep patched Minecraft classes outside the export tree, even during compilation.
     source = args.export is not None or (root / "Prepare.java").is_file()
     bridge = work / "prebuilt" if source else root / "prebuilt"
@@ -76,16 +78,16 @@ with tempfile.TemporaryDirectory(dir=runtime) as tmp:
             raise SystemExit(0)
 
     # Production FML reloads its log4j2.xml. Redirect logs without editing the Maven cache.
-    loader = "net/neoforged/fancymodloader/loader/4.0.42/loader-4.0.42.jar"
+    loader_path, = [p for p in paths if p.match("net/neoforged/fancymodloader/loader/*/*.jar")]
+    loader = loader_path.relative_to(neo / "libraries").as_posix()
     embedded = neo / "embedded" / loader
     embedded.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(neo / "libraries" / loader) as src, zipfile.ZipFile(embedded, "w") as out:
+    with zipfile.ZipFile(loader_path) as src, zipfile.ZipFile(embedded, "w") as out:
         for item in src.infolist():
             if item.filename != "log4j2.xml":
                 out.writestr(item, src.read(item))
         out.write(root / "log4j2.xml", "log4j2.xml")
     options = [line.replace("libraries/" + loader, "embedded/" + loader) for line in options]
-    launch = [arg for line in lines[entry + 1:] for arg in line.split()]
     (neo / "launch.txt").write_text("\n".join(launch))
     (runtime / "neoforge.args").write_text("\n".join(options))
     shutil.copytree(bridge / "bridge", game, dirs_exist_ok=True)

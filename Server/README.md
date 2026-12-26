@@ -1,6 +1,6 @@
 # WorldBox 内嵌生存服 · 全图版
 
-Windows x64 / JDK 21 / Minecraft Java 1.21.1 / NeoForge 21.1.216。唯一的 Java 服务端由 NeoForge 加载，JVM、游戏线程和 25565 监听都在 `worldbox.exe` 内。基岩版仍走原实现，和 Java 生存世界不互通。
+Windows x64 / JDK 21 / Minecraft Java 1.21.1 / NeoForge 21.1.265。唯一的 Java 服务端由 NeoForge 加载，JVM、游戏线程和 25565 监听都在 `worldbox.exe` 内。基岩版仍走原实现，和 Java 生存世界不互通。
 
 ## 首次安装与更新
 

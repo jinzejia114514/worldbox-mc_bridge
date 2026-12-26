@@ -9,8 +9,8 @@ import subprocess
 from download import Downloader
 import zipfile
 
-VERSION = "21.1.216"
-INSTALLER = "b0fd91c4399da0092f022deb3fa4f591c4fe6aa88b77cefec769c1cb88e41714"
+VERSION = "21.1.265"
+INSTALLER = "a547ccc30a80a675d1c61d04b55d10c45c39a86971e09731482c50a24399d1a2"
 MAPS = "03f8985492bda0afc0898465341eb0acef35f570"
 BASE = "https://maven.neoforged.net/releases/"
 BMCL = "https://bmclapi2.bangbang93.com/"

@@ -2,6 +2,7 @@ package net.minecraft.server.network;
 
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Direction;
+import net.minecraft.network.ConnectionProtocol;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
@@ -14,6 +15,10 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.EndPortalFrameBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.neoforge.network.negotiation.NegotiableNetworkComponent;
+import net.neoforged.neoforge.network.negotiation.NetworkComponentNegotiator;
+import net.neoforged.neoforge.network.registration.NetworkRegistry;
+import net.neoforged.neoforge.network.registration.PayloadRegistration;
 import io.netty.buffer.Unpooled;
 import java.io.*;
 import java.util.concurrent.CompletableFuture;
@@ -25,6 +30,28 @@ import java.util.*;
 
 public final class ChannelCheck {
     private static void check(boolean ok) { if (!ok) throw new AssertionError(); }
+
+    @SuppressWarnings("unchecked")
+    private static void checkNegotiation() throws ReflectiveOperationException {
+        // Read the actual server registrations without loading client-only packet listeners.
+        var field = NetworkRegistry.class.getDeclaredField("PAYLOAD_REGISTRATIONS");
+        field.setAccessible(true);
+        var registrations = (Map<ConnectionProtocol, Map<ResourceLocation, PayloadRegistration<?>>>)field.get(null);
+        var view = new NegotiableNetworkComponent(ResourceLocation.parse("wbmc:view"), "1.0", Optional.empty(), true);
+        var sound = new NegotiableNetworkComponent(ResourceLocation.parse("wbmc:sound"), "1.0", Optional.empty(), true);
+        var dh = new NegotiableNetworkComponent(ResourceLocation.parse("distant_horizons:msg"), "1", Optional.empty(), true);
+        for (var phase : List.of(ConnectionProtocol.CONFIGURATION, ConnectionProtocol.PLAY)) {
+            var server = registrations.get(phase).values().stream()
+                .filter(c -> c.id().getNamespace().equals("wbmc") || c.id().equals(dh.id()))
+                .map(NegotiableNetworkComponent::new).toList();
+            check(server.size() == 3);
+            for (var client : List.of(List.<NegotiableNetworkComponent>of(), List.of(dh), List.of(view, sound, dh))) {
+                var result = NetworkComponentNegotiator.negotiate(server, client);
+                if (!result.success() || result.components().size() != client.size())
+                    throw new AssertionError(phase + " channel negotiation failed: " + result.failureReasons());
+            }
+        }
+    }
 
     private static WbmcPayload decode(String name, byte[] data) {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
@@ -55,6 +82,7 @@ public final class ChannelCheck {
         SharedConstants.tryDetectVersion();  // SharedConstants.tryDetectVersion
         Bootstrap.bootStrap();
         net.neoforged.neoforge.server.loading.ServerModLoader.load();
+        checkNegotiation();
         for (int id = 264; id <= 460; id += 28) {
             BlockState leaf = Block.stateById(id);
             check(Terrain.naturalLeaf(leaf) && leaf.getValue(LeavesBlock.DISTANCE) == 7);
