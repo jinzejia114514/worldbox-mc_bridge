@@ -207,7 +207,26 @@ public final class Realms {
 
     static void load(dvi chunk) {
         var dim=chunk.F().af();
-        if(dim==dcw.i || dim==dcw.j) refresh(chunk,new Key(dim==dcw.j,chunk.f().e,chunk.f().f));
+        if(dim!=dcw.i && dim!=dcw.j) return;
+        var key=new Key(dim==dcw.j,chunk.f().e,chunk.f().f);
+        if(key.end && (key.x==-1 || key.x==0) && (key.z==-1 || key.z==0))
+            repairEarlyExit(chunk,key);
+        refresh(chunk,key);
+    }
+
+    // Older bridge saves opened the fountain during the first fight. Only remove
+    // portal blocks in this chunk's part of the podium, never rebuild the arena.
+    private static void repairEarlyExit(dvi chunk,Key key) {
+        if(!(chunk.F() instanceof aqu level) || level.D()==null) return;
+        var fight=level.D().b();
+        if(fight.a() || fight.b() || fight.c()) return; // unscanned, dead or previously killed
+        var center=fight.f().orElse(null);
+        if(center==null || center.u()!=0 || center.w()!=0) return;
+        for(int x=-2;x<=2;x++) for(int z=-2;z<=2;z++) {
+            if((x>>4)!=key.x || (z>>4)!=key.z || x*x+z*z>6 || (x==0 && z==0)) continue;
+            var pos=new jd(x,center.v(),z);
+            if(chunk.a_(pos).b()==dga.fx) level.a(pos,dga.a.o(),2|16|32);
+        }
     }
 
     private static int refresh(dvi chunk,Key key) {

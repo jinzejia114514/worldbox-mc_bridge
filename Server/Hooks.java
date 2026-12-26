@@ -4,12 +4,12 @@ import jdk.internal.org.objectweb.asm.*;
 /** Version-locked 1.21.1 hooks. Fail the build if a target disappears. */
 final class Hooks implements Opcodes {
     static final Set<String> targets=Set.of("aru.class","ars.class","arr.class","ahd.class",
-        "aab.class","zn.class","dwb.class","dvi.class","dxb.class","net/minecraft/server/MinecraftServer.class");
+        "aab.class","zn.class","dwb.class","dvi.class","net/minecraft/server/MinecraftServer.class");
     static final Set<String> found=new HashSet<>();
     static int inbound, outbound;
     static void verify() {
         var missing=new TreeSet<>(Set.of("spawn","light","join","load","place","target","tick","id",
-            "configure","disconnect","incoming:arr.class","incoming:aru.class","border","exit",
+            "configure","disconnect","incoming:arr.class","incoming:aru.class","border",
             "gen:b","gen:d","gen:e","gen:f","gen:g","gen:h","gen:i","gen:l"));
         missing.removeAll(found);
         if (!missing.isEmpty() || inbound!=1 || outbound!=2)
@@ -85,12 +85,6 @@ final class Hooks implements Opcodes {
                         }
                     }
                     public void visitMethodInsn(int opcode,String owner,String method,String type,boolean itf) {
-                        // Only activate the initial fountain AFTER vanilla has checked for
-                        // a completed fight. Leave respawn rituals and dragon deaths alone.
-                        if (path.equals("dxb.class") && name.equals("j") && desc.equals("()V") &&
-                                owner.equals("dxb") && method.equals("a") && type.equals("(Z)V")) {
-                            visitInsn(POP); visitInsn(ICONST_1); found.add("exit");
-                        }
                         if (path.equals("aur.class") && desc.equals("(Laqv;Laqu;)V") &&
                                 owner.equals("net/minecraft/server/MinecraftServer") && method.equals("I") && type.equals("()Laqu;")) {
                             visitVarInsn(ALOAD,2);
