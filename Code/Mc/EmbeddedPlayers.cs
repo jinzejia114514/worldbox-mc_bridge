@@ -42,7 +42,7 @@ namespace WbMcBridge.Mc
 
         internal sealed class Position
         {
-            internal int Id, X, Z;
+            internal int Id, X, Z, Dimension;
             internal string Name;
         }
 
@@ -52,9 +52,11 @@ namespace WbMcBridge.Mc
         volatile Position[] positions = new Position[0];
         internal bool Online { get { return positions.Length > 0; } }
 
-        internal void Apply()
+        internal bool Apply(int dimension)
         {
             var copy = positions;
+            if (Array.Exists(copy, p => p.Dimension != dimension))
+                copy = Array.FindAll(copy, p => p.Dimension == dimension);
             seen.Clear();
             foreach (var p in copy)
             {
@@ -68,6 +70,7 @@ namespace WbMcBridge.Mc
                 return true;
             });
             WbSnapshot.JavaFoci = copy;
+            return copy.Length > 0;
         }
 
         internal void RemoveAvatars()
@@ -95,19 +98,21 @@ namespace WbMcBridge.Mc
             using (var r = new BinaryReader(input))
             {
                 int count = r.ReadInt32();
-                if (count < 0 || count > (length - 4) / 40) throw new InvalidDataException("Bad roster size");
+                if (count < 0 || count > (length - 4) / 45) throw new InvalidDataException("Bad roster size");
                 if (count == 0 && views.Count == 0) return;
                 var next = new Position[count];
                 var ids = new HashSet<int>();
                 for (int i = 0; i < count; i++)
                 {
                     int id = r.ReadInt32();
+                    int dimension = r.ReadInt32();
                     double x = r.ReadDouble(), y = r.ReadDouble(), z = r.ReadDouble();
                     int n = r.ReadInt32();
-                    if (!ids.Add(id) || n < 1 || n > 64 || n > length - input.Position)
+                    if (!ids.Add(id) || dimension < 0 || dimension > 2 || n < 1 || n > 64 || n > length - input.Position)
                         throw new InvalidDataException("Bad player record");
                     string name = Encoding.UTF8.GetString(r.ReadBytes(n));
-                    next[i] = src.Player(id, name, x, z);
+                    next[i] = dimension == 0 ? src.Player(id, name, x, z) :
+                        new Position { Id=id, Name=name, Dimension=dimension, X=(int)x, Z=(int)z };
                     View view;
                     if (!views.TryGetValue(id, out view))
                     {
@@ -133,34 +138,39 @@ namespace WbMcBridge.Mc
                     output.SetLength(0);
                     byte[] id = BitConverter.GetBytes(player.Id);
                     output.Write(id, 0, id.Length);
+                    output.WriteByte((byte)player.Dimension);
+                    bool main = player.Dimension == 0;
+                    bool paused = away || !main;
+                    if (paused && !view.Paused) view.Entities.Clear(main ? (Stream)output : Stream.Null);
+                    view.Paused = paused;
                     if (!view.Started)
                     {
                         McServer.SendViewHandshake(output);
                         view.Started = true;
                     }
-                    view.Dh.Refresh(src.Lod);
-                    view.Dh.SendHandshake();
+                    if (main) {
+                        view.Dh.Refresh(src.Lod);
+                        view.Dh.SendHandshake();
+                    }
 
                     int hits = r.ReadInt32(), messages = r.ReadInt32();
                     if (hits < 0 || hits > 32 || messages < 0 || messages > 256)
                         throw new InvalidDataException("Bad player event counts");
                     for (int i = 0; i < hits; i++) {
                         int target = r.ReadInt32();
-                        if (!away) view.Hit(target);
+                        if (!paused) view.Hit(target);
                     }
                     for (int i = 0; i < messages; i++)
                     {
                         int n = r.ReadInt32();
                         if (n <= 0 || n > length - input.Position) throw new InvalidDataException("Bad payload size");
                         using (var body = new MemoryStream(bytes, (int)input.Position, n, false))
-                            McServer.HandleCustomPayload(view.Dh, body, view.Entities);
+                            McServer.HandleCustomPayload(main ? view.Dh : null, body, view.Entities);
                         input.Position += n;
                     }
-                    if (away && !view.Paused) view.Entities.Clear(output);
-                    view.Paused = away;
-                    if (frame != null)
+                    if (main && frame != null)
                         src.Entities(view.Entities, output, frame, view.X, view.Y, view.Z);
-                    if (output.Length > id.Length) vm.Call(8, output.ToArray());
+                    if (output.Length > id.Length + 1) vm.Call(8, output.ToArray());
                 }
                 if (input.Position != length) throw new InvalidDataException("Trailing player data");
             }

@@ -6,7 +6,13 @@ import net.minecraft.server.MinecraftServer;
 
 /** Only the game thread sees vanilla players. The attached worker sees immutable positions and queues. */
 public final class Mirrors {
-    record Player(WbmcChannels.Peer peer, byte[] name, double x, double y, double z) {}
+    // Overworld positions are continuous MC coordinates for the entity mirror.
+    // Side maps use the exact terrain projection, including the End's curved ring.
+    record Player(WbmcChannels.Peer peer, byte[] name, int dimension, double x, double y, double z) {}
+    private static int dimension(aqv player) {
+        var key=player.A().af();
+        return key==dcw.h ? 0 : key==dcw.i ? 1 : key==dcw.j ? 2 : -1;
+    }
     private static volatile List<Player> online = List.of();
     private static wh<abu> protocol;
 
@@ -14,10 +20,16 @@ public final class Mirrors {
         if (server.ah() == null) return;
         var players = new ArrayList<Player>();
         for (aqv p : server.ah().t()) {
-            if (p.A() != server.I()) continue;
+            int dim = dimension(p);
             var peer = WbmcChannels.peer(p);
-            if (peer != null) players.add(new Player(peer, p.fX().getName().getBytes(StandardCharsets.UTF_8),
-                p.dt(), p.dv(), p.dz()));
+            if (peer == null || dim < 0) continue;
+            double x=p.dt(), z=p.dz();
+            if (dim != 0) {
+                int cell=Realms.cell(dim==2,(int)Math.floor(x),(int)Math.floor(z));
+                x=cell%Realms.N;
+                z=Realms.N-1-cell/Realms.N;
+            }
+            players.add(new Player(peer, p.fX().getName().getBytes(StandardCharsets.UTF_8), dim, x, p.dv(), z));
         }
         online = players;
     }
@@ -30,7 +42,7 @@ public final class Mirrors {
         var b = ByteBuffer.wrap(target).order(ByteOrder.LITTLE_ENDIAN);
         b.putInt(players.size());
         for (var p : players)
-            b.putInt(p.peer.id).putDouble(p.x).putDouble(p.y).putDouble(p.z).putInt(p.name.length).put(p.name);
+            b.putInt(p.peer.id).putInt(p.dimension).putDouble(p.x).putDouble(p.y).putDouble(p.z).putInt(p.name.length).put(p.name);
         int left = players.size();
         for (var p : players) {
             int limit = b.position() + b.remaining() / left--;
@@ -75,9 +87,10 @@ public final class Mirrors {
         var b = Unpooled.wrappedBuffer(batch);
         try {
             int id = b.readIntLE();
+            int dim = b.readUnsignedByte();
             for (aqv player : server.ah().t()) {
                 var peer = WbmcChannels.peer(player);
-                if (peer == null || peer.id != id || player.A() != server.I()) continue;
+                if (peer == null || peer.id != id || dimension(player) != dim) continue;
                 if (protocol == null) protocol = agh.b.a(wk.a(server.I().H_()));
                 while (b.isReadable()) {
                     var frame = b.readSlice(wq.a(b));

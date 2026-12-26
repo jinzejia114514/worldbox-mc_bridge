@@ -30,24 +30,75 @@ public final class Realms {
         return target.af()==dcw.j ? target : server.I();
     }
 
-    static int top(byte[] grid,boolean end,int x,int z) {
-        int u,v;
-        if(end) {
-            double r=Math.hypot(x,z);
-            if(r<=6) return 60; // pedestal for the fight's central return fountain
-            if(r>=125) return 0;
-            if(Math.abs(x-100)<=5 && Math.abs(z)<=5) return 48;
-            // Fit the donut to the vanilla spike circle (42) and arrival platform (100).
-            double t=r<42 ? r*.62/42 : r<100 ? .62+(r-42)*.18/58 : .8+(r-100)*.2/25;
-            u=(int)Math.round(64+64*x*t/r);
-            v=(int)Math.round(63+64*z*t/r);
-        } else {
-            u=(int)Math.floor(64+(x+.5-Host.width/16.0)*N/side);
-            v=(int)Math.floor(64+(z+.5-Host.depth/16.0)*N/side);
+    private static double axis(int block,int length) {
+        return N*.5+(block+.5-length/16.0)*N/side;
+    }
+    private static int clamp(int i) { return Math.max(0,Math.min(N-1,i)); }
+    static int cell(boolean end,int x,int z) {
+        if(!end) return clamp((int)Math.floor(axis(z,Host.depth)))*N+clamp((int)Math.floor(axis(x,Host.width)));
+        // Fit the donut to the vanilla spike circle (42) and arrival platform (100).
+        double r=Math.hypot(x,z);
+        if(r==0) return 63*N+64;
+        double t=r<42 ? r*.62/42 : r<100 ? .62+(r-42)*.18/58 : Math.min(1,.8+(r-100)*.2/25);
+        return clamp((int)Math.round(63+64*z*t/r))*N+clamp((int)Math.round(64+64*x*t/r));
+    }
+
+    // Build once per published map, never per chunk. Keep the original lava mask
+    // and cap the slope toward it so a one-cell lake cannot grow a vertical rim.
+    static final class Surface {
+        final byte[] grid;
+        final double[] land=new double[AREA];
+        Surface(byte[] grid) {
+            this.grid=grid;
+            double[] tmp=new double[AREA];
+            for(int i=0;i<AREA;i++)
+                land[i]=grid[i]==0 ? LAVA : LAVA+1+Math.max(0,Byte.toUnsignedInt(grid[i])-98)/3.0;
+            for(int pass=0;pass<3;pass++) {
+                for(int i=0;i<AREA;i++) {
+                    int x=i%N;
+                    tmp[i]=(land[x==0?i:i-1]+2*land[i]+land[x==N-1?i:i+1])*.25;
+                }
+                for(int i=0;i<AREA;i++)
+                    land[i]=grid[i]==0 ? LAVA : (tmp[i<N?i:i-N]+2*tmp[i]+tmp[i>=AREA-N?i:i+N])*.25;
+            }
+            // Two directional sweeps enforce a four-block limit on shared edges.
+            for(int i=0;i<AREA;i++) {
+                if(i%N!=0) land[i]=Math.min(land[i],land[i-1]+4);
+                if(i>=N) land[i]=Math.min(land[i],land[i-N]+4);
+            }
+            for(int i=AREA-1;i>=0;i--) {
+                if(i%N!=N-1) land[i]=Math.min(land[i],land[i+1]+4);
+                if(i<AREA-N) land[i]=Math.min(land[i],land[i+N]+4);
+            }
+            // The shore is halfway between centres. Interpolate toward a submerged
+            // bed there, while the actual lake stays flat at LAVA.
+            for(int i=0;i<AREA;i++) if(grid[i]==0) land[i]=LAVA-3;
         }
-        if(u<0 || u>=N || v<0 || v>=N) return end ? 0 : 88;
-        int h=Byte.toUnsignedInt(grid[(end ? AREA : 0)+v*N+u]);
-        if(h==0 && end) {
+        int nether(int x,int z) {
+            double u=axis(x,Host.width),v=axis(z,Host.depth);
+            if(u<0 || v<0 || u>=N || v>=N) return 88;
+            if(grid[(int)v*N+(int)u]==0) return 0;
+            // MC columns sample between tile centres, even across chunk edges.
+            u-=.5; v-=.5;
+            int a=(int)Math.floor(u),b=(int)Math.floor(v);
+            double fx=u-a,fz=v-b;
+            int left=clamp(a),right=clamp(a+1),north=clamp(b)*N,south=clamp(b+1)*N;
+            double hi=land[north+left]*(1-fx)+land[north+right]*fx;
+            double lo=land[south+left]*(1-fx)+land[south+right]*fx;
+            return Math.max(LAVA+1,(int)Math.round(hi*(1-fz)+lo*fz));
+        }
+    }
+    private static volatile Surface current;
+    static void initialize(byte[] data) { current=new Surface(data); }
+
+    static int top(Surface surface,boolean end,int x,int z) {
+        if(!end) return surface.nether(x,z);
+        double r=Math.hypot(x,z);
+        if(r<=6) return 60;
+        if(r>=125) return 0;
+        if(Math.abs(x-100)<=5 && Math.abs(z)<=5) return 48;
+        int h=Byte.toUnsignedInt(surface.grid[AREA+cell(true,x,z)]);
+        if(h==0) {
             // Give the ten vanilla spike footings a shore even on a broken ring.
             if(x>=88 && x<=100 && Math.abs(z)<=3) return 48;
             if(Math.abs(Math.hypot(x,z)-42)<=8) {
@@ -56,8 +107,7 @@ public final class Realms {
             }
         }
         if(h==0) return 0;
-        if(end) return 44+Math.min(12,Math.max(0,h-98)/7);
-        return LAVA+1+Math.max(0,h-98)/3;
+        return 44+Math.min(12,Math.max(0,h-98)/7);
     }
 
     static dtc block(boolean end,int top,int y) {
@@ -77,7 +127,7 @@ public final class Realms {
         var biome=level.H_().d(lu.aF).g(end ? ded.ah : ded.ac);
         for(int i=0;i<chunk.d().length;i++)
             chunk.b(i).a((x,y,z,sampler)->biome,null,bx>>2,i<<2,bz>>2);
-        byte[] grid=Host.dimensions;
+        Surface grid=current;
         byte[] heights=new byte[256];
         for(int i=0;i<256;i++) {
             int x=i&15,z=i>>4;
@@ -144,7 +194,7 @@ public final class Realms {
 
     static int update(MinecraftServer server,byte[] data) {
         if(data.length!=2*AREA) throw new IllegalArgumentException("Invalid dimension grids");
-        Host.dimensions=data;
+        initialize(data);
         int count=0;
         for(var key:columns.keySet()) {
             var level=server.a(key.end ? dcw.j : dcw.i);
@@ -166,7 +216,7 @@ public final class Realms {
         int changed=0;
         for(int i=0;i<256;i++) {
             int x=key.x*16+(i&15),z=key.z*16+(i>>4);
-            int from=before[i],to=top(Host.dimensions,key.end,x,z);
+            int from=before[i],to=top(current,key.end,x,z);
             if(from==to) continue;
             for(int y=key.end ? 30 : LAVA-6;y<=Math.max(LAVA,Math.max(from,to));y++) {
                 dtc old=block(key.end,from,y),next=block(key.end,to,y);

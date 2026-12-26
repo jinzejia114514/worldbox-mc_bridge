@@ -282,6 +282,7 @@ namespace WbMcBridge
                         if (e.Realm != null)
                         {
                             Main.Log("[player] " + e.Name + " 建立王国 id=" + e.Realm.id
+                                + " tile=" + e.TileX + "," + e.TileZ
                                 + " king=" + (e.Realm.king != null ? e.Realm.king.getName() : "null"));
                         }
                     }

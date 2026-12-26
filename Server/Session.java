@@ -15,6 +15,7 @@ public final class Session {
  private static void copy(Path from,Path to)throws IOException{try(var paths=Files.walk(from)){for(Path p:paths.toList()){Path d=to.resolve(from.relativize(p));if(Files.isSymbolicLink(p))throw new IOException("Unexpected link");if(Files.isDirectory(p))Files.createDirectories(d);else if(!p.getFileName().toString().equals("session.lock"))Files.copy(p,d);}}}
  private static void discard(Path dir)throws IOException{try(var paths=Files.walk(dir)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.delete(p);}}
  private static void open(String source)throws Exception {
+  Realms.initialize(Host.dimensions);
   work=Files.createTempDirectory(run,"session-");world=work.resolve("world");
   if(!source.isEmpty()){Path snapshot=Path.of(source).resolve("wbmc");if(Files.isRegularFile(snapshot.resolve("wb-base.gz"))) {
    copy(snapshot,world);

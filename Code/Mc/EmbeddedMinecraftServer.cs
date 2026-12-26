@@ -34,8 +34,7 @@ namespace WbMcBridge.Mc
         internal bool ApplyPlayers()
         {
             if (loading || failed || stopping) return false;
-            players.Apply();
-            return players.Online;
+            return players.Apply(maps.Current);
         }
         static void FilterSave(SavedMap __instance)
         {
@@ -105,6 +104,11 @@ namespace WbMcBridge.Mc
             }
             if(!maps.Ready) return true;
             if(!away) return false;
+            // Only the overworld publishes WbFrames. Side maps still need the
+            // Unity-thread avatar, skin and disconnect updates each frame.
+            LiveView.Tick();
+            ApplyPlayers();
+            McPlayerActor.Tick();
             if(now>=nextMap) {
                 nextMap=now+1;
                 if(maps.Sample()) SendMaps();
