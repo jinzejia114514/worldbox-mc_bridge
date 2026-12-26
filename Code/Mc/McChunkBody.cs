@@ -534,10 +534,27 @@ public static class McChunkBody
     /// <summary>某个世界方块坐标处的地表 y（整数，带抖动）</summary>
     public static int SurfaceAt(float[] yGrid, int mapW, int mapH, int wx, int wz, int scale)
     {
+        return SurfaceAt(yGrid, mapW, mapH, wx, wz, scale, null);
+    }
+
+    internal static int SurfaceAt(float[] yGrid, int mapW, int mapH, int wx, int wz, int scale, short[] waterTop)
+    {
         scale = Math.Max(1, scale);
         if (wx < 0 || wz < 0 || wx >= mapW * scale || wz >= mapH * scale) return McProjection.Current.DeepBed;
         if (yGrid == null) return McProjection.WaterLine + 1;
-        return QuantizeY(SurfaceFSample(yGrid, mapW, mapH, wx, wz, scale), wx, wz);
+        int y = QuantizeY(SurfaceFSample(yGrid, mapW, mapH, wx, wz, scale), wx, wz);
+        if (waterTop == null) return y;
+
+        // 水位按格算，地表逐方块插值。岸格中心高于水面时，边缘仍可能低于水面。
+        // 只补紧贴水体的那一列岸，跨区块也按相同的世界坐标采样。
+        int tx = wx / scale, tz = wz / scale;
+        if (WaterTopAt(waterTop, mapW, mapH, tx, tz) != NoWater) return y;
+        int dx = wx - tx * scale, dz = wz - tz * scale;
+        if (dx == 0) y = Math.Max(y, tx == 0 ? SeaLevel : WaterTopAt(waterTop, mapW, mapH, tx - 1, tz));
+        if (dx == scale - 1) y = Math.Max(y, tx == mapW - 1 ? SeaLevel : WaterTopAt(waterTop, mapW, mapH, tx + 1, tz));
+        if (dz == 0) y = Math.Max(y, tz == 0 ? SeaLevel : WaterTopAt(waterTop, mapW, mapH, tx, tz - 1));
+        if (dz == scale - 1) y = Math.Max(y, tz == mapH - 1 ? SeaLevel : WaterTopAt(waterTop, mapW, mapH, tx, tz + 1));
+        return y;
     }
 
     /// <summary>
@@ -780,29 +797,13 @@ public static class McChunkBody
     // ------------------------------------------------------------------
     // 水体
     //
-    // 「哪一列是水」由**像素格**决定（材质是 water / ice），不再拿高度猜：
-    // 干坑（pit_*）本来就不是水，高地上倒的水也不会因为地表高过海平面就消失。
-    //
-    // 每个水格再算一个水面 y（见 BuildWaterTop）：
-    //   1) 贴岸的水用「周围 8 格里陆地最低的地表 - 1」；够不到陆地、或者岸太低，
-    //      就一刀切回 SeaLevel —— 整片海和湖面全走这一条，海岸线一格不动；
-    //   2) 落差太大导致水面埋进地里的（四周全是水，岸够不着），
-    //      用周围**已经露出水面的**水格中最高的水面覆盖它，一圈圈往中心带；
-    //      已经露出水面的格子不会被改，所以连到外海时外海优先，海面永远是 SeaLevel。
-    // ------------------------------------------------------------------
+    // 水和冰是水源。孤立干坑保持干燥，岸边低坑可被海水填入。
 
     /// <summary>水面高度的哨兵：0 = 这一列没有水</summary>
     public const int NoWater = 0;
 
     /// <summary>水面从水边往外铺的最大距离（方块）</summary>
     public const int WaterSpreadBlocks = 16;
-
-    /// <summary>
-    /// 「海平面通吃」的作用半径（tile 格）。一片水里只要半径内有一格水位等于 SeaLevel，
-    /// 其它格就都压回 SeaLevel —— 水面不会因为旁边一堵岩壁就整片抬起来。
-    /// 3 格 = 12 方块：够覆盖「岩壁挡在中间」的岸边，又不至于把山腰独立的水塘连到山下。
-    /// </summary>
-    public const int SeaLevelReachTiles = 3;
 
     /// <summary>这种材质在像素格里是不是水（`WbSnapshot.Material()` 的产出）</summary>
     public static bool IsWaterKind(string kind)
@@ -827,445 +828,125 @@ public static class McChunkBody
         byte[] tileKindIdx, string[] kinds, float[] yGrid,
         int mapW, int mapH, short[] reuse, int blocksPerTile = 4)
     {
-        int n = mapW * mapH;
-        if (n <= 0)
+        if (mapW <= 0 || mapH <= 0)
         {
             return reuse;
         }
+        int n = checked(mapW * mapH);
         var top = (reuse != null && reuse.Length >= n) ? reuse : new short[n];
-        bool[] water = RentBools(ref _bufWater, n);
-        int[] surf = RentInts(ref _bufSurf, n);
-        for (int i = 0; i < n; i++)
-        {
-            top[i] = NoWater;
-            water[i] = false;
-            surf[i] = 0;
-        }
+        Array.Clear(top, 0, n);
         if (tileKindIdx == null || kinds == null || yGrid == null
             || tileKindIdx.Length < n || yGrid.Length < n)
         {
             return top;
         }
 
+        // 从最低的出水口向湖内推进。每个高度一条链表，复用同一个下标数组，
+        // 每格最多入队一次。地图边缘接补海，陆地和露出水面的脊线都可作岸。
+        const short source = -1, lava = -2;
+        int[] queue = RentInts(ref _bufWaterQueue, n);
+        int[] heads = RentInts(ref _bufWaterHeads, MinY + Height);
+        for (int y = SeaLevel; y < heads.Length; y++) heads[y] = -1;
+
         for (int i = 0; i < n; i++)
         {
-            surf[i] = (int)Math.Floor(yGrid[i]);
-            byte ki = tileKindIdx[i];
-            water[i] = ki < kinds.Length && IsWaterKind(kinds[ki]);
+            int kind = tileKindIdx[i];
+            if (kind < kinds.Length && IsWaterKind(kinds[kind]))
+            {
+                top[i] = source;
+            }
+            else if (kind < kinds.Length && kinds[kind] == "lava")
+            {
+                top[i] = lava;
+            }
+        }
+        for (int i = 0; i < n; i++)
+        {
+            int x = i % mapW;
+            bool water = top[i] == source;
+            if (water)
+            {
+                if (x != 0 && x != mapW - 1 && i >= mapW && i < n - mapW) continue;
+                top[i] = SeaLevel;
+            }
+            else if ((x == 0 || top[i - 1] != source) && (x == mapW - 1 || top[i + 1] != source)
+                  && (i < mapW || top[i - mapW] != source) && (i >= n - mapW || top[i + mapW] != source))
+            {
+                continue;
+            }
+            int spill = SpillLevel(yGrid[i], SeaLevel);
+            queue[i] = heads[spill];
+            heads[spill] = i;
         }
 
-        // 第一遍：贴岸的用邻居陆地最低高度；够不到陆地或岸太低就一刀切 SeaLevel
-        for (int z = 0; z < mapH; z++)
+        // 按水位从低到高访问。第一次到达时已经找到了最低出口。
+        // 共边的可见水面会取同一高度。若遇更高的河床，越过它才可能进入高湖。
+        for (int level = SeaLevel; level < heads.Length; level++)
         {
-            for (int x = 0; x < mapW; x++)
+            while (heads[level] >= 0)
             {
-                int i = (z * mapW) + x;
-                if (!water[i])
+                int i = heads[level], x = i % mapW;
+                heads[level] = queue[i];
+                for (int dir = 0; dir < 4; dir++)
                 {
-                    continue;
+                    int j = WaterNeighbor(i, x, dir, mapW, n);
+                    if (j < 0 || top[j] != source) continue;
+                    top[j] = (short)level;
+                    int spill = SpillLevel(yGrid[j], level);
+                    queue[j] = heads[spill];
+                    heads[spill] = j;
                 }
-                int shore = ShoreMin(water, surf, mapW, mapH, x, z);
-                top[i] = (shore != NoWater && shore - 1 > SeaLevel)
-                    ? (short)(shore - 1)
-                    : (short)SeaLevel;
             }
         }
 
-        // 第二遍：被埋掉的那批，用周围已经露出水面的水格的最高水面覆盖
-        SpreadSwallowedTop(water, surf, top, mapW, mapH);
-
-        // 第二遍半：**海平面通吃**。
-        // 一片水里只要有一格的水位就是 SeaLevel（说明它连着开阔水面），
-        // 半径内其它格的水位一律压回 SeaLevel。
-        // 不这么做的话，陡峭岩岸旁边那一格会被 3×3 里的岩壁顶抬起来，
-        // 整片水贴着岩壁立成一堵竖直水墙 —— 图里那种平顶蓝块。
-        ClampToSeaNearbyWater(water, top, mapW, mapH,
-            Math.Max(1, SeaLevelReachTiles));
-
-        // 第三遍：水面从水边往外铺 —— 见 SpreadOut
-        SpreadOut(water, surf, top, mapW, mapH,
-                  Math.Max(1, WaterSpreadBlocks / Math.Max(1, blocksPerTile)));
-
-        // 铺也铺不进去的（地面高过水面）按“碰到方块”处理：那是岸，不留水。
-        // 把水面抬到地表 +1 会在岸边挂出一排悬空的水格子。
+        // 高湖的最低岸已经高于湖面，只有海平面水体可能漫进岸边低坑。
+        // 多源广度优先搜索，每一层前进一格。不穿过高地、岩浆或对角缝隙。
+        int end = 0;
         for (int i = 0; i < n; i++)
         {
-            if (water[i] && top[i] <= surf[i])
+            if (top[i] > NoWater && yGrid[i] >= top[i]) top[i] = NoWater;
+            else if (top[i] == SeaLevel) queue[end++] = i;
+        }
+        int first = 0, reach = WaterSpreadBlocks / Math.Max(1, blocksPerTile);
+        for (int d = 0; d < reach && first < end; d++)
+        {
+            int stop = end;
+            while (first < stop)
             {
-                top[i] = NoWater;
+                int i = queue[first++], x = i % mapW;
+                for (int dir = 0; dir < 4; dir++)
+                {
+                    int j = WaterNeighbor(i, x, dir, mapW, n);
+                    if (j < 0 || top[j] != NoWater || yGrid[j] >= SeaLevel) continue;
+                    top[j] = SeaLevel;
+                    queue[end++] = j;
+                }
             }
         }
+        for (int i = 0; i < n; i++)
+            if (top[i] == lava) top[i] = NoWater;
         return top;
     }
 
-    /// <summary>
-    /// 水面往外铺：从已经露出水面的格子出发，往相邻「地面低于水面」的格子淌，
-    /// 淌到地面高过水面就停（碰到方块就停），最多淌 <paramref name="reachTiles"/> 格 tile。
-    ///
-    /// 铺的都是像素格里本来是陆地、但地形被平滑压到水面以下的坑 —— 海边的坑会被水填满，
-    /// 不会留一个干洞。超出距离的就不铺了。
-    /// </summary>
-    private static void SpreadOut(bool[] water, int[] surf, short[] top, int mapW, int mapH, int reachTiles)
+    // 水位最多到最低岸顶下方一个方块，不能低于已经经过的出口。
+    private static int SpillLevel(float bed, int level)
     {
-        int n = mapW * mapH;
-        int[] depth = RentInts(ref _bufDepth, n);
-        for (int i = 0; i < n; i++)
-        {
-            depth[i] = int.MaxValue;
-        }
+        return Math.Min(MinY + Height - 1, Math.Max(level, (int)Math.Floor(bed) - 1));
+    }
 
-        // 只从「紧挨着坑」的水格出发：整片外海一个种子都不产生，队列里只有真正要铺的那几格
-        var queue = new List<int>();
-        for (int z = 0; z < mapH; z++)
+    private static int WaterNeighbor(int i, int x, int dir, int w, int n)
+    {
+        switch (dir)
         {
-            for (int x = 0; x < mapW; x++)
-            {
-                int i = (z * mapW) + x;
-                if (!water[i] || top[i] <= surf[i])
-                {
-                    continue;
-                }
-                if (!HoleNextTo(water, surf, top, mapW, mapH, x, z, top[i]))
-                {
-                    continue;
-                }
-                depth[i] = 0;
-                queue.Add(i);
-            }
-        }
-        if (queue.Count == 0)
-        {
-            return;
-        }
-
-        int head = 0;
-        while (head < queue.Count)
-        {
-            int i = queue[head++];
-            int d = depth[i];
-            if (d >= reachTiles)
-            {
-                continue;
-            }
-            int x = i % mapW;
-            int z = i / mapW;
-            int level = top[i];
-            for (int dz = -1; dz <= 1; dz++)
-            {
-                int nz = z + dz;
-                if (nz < 0 || nz >= mapH)
-                {
-                    continue;
-                }
-                for (int dx = -1; dx <= 1; dx++)
-                {
-                    int nx = x + dx;
-                    if (nx < 0 || nx >= mapW || (dx == 0 && dz == 0))
-                    {
-                        continue;
-                    }
-                    int j = (nz * mapW) + nx;
-                    if (depth[j] <= d + 1)
-                    {
-                        continue;               // 已经有更近的路走过了
-                    }
-                    if (surf[j] >= level)
-                    {
-                        continue;               // 地面高过水面：碰到方块，停
-                    }
-                    if (water[j] && top[j] > surf[j])
-                    {
-                        continue;               // 已经是能露出水面的水格，别动它
-                    }
-                    depth[j] = d + 1;
-                    top[j] = (short)level;
-                    queue.Add(j);
-                }
-            }
+            case 0: return x > 0 ? i - 1 : -1;
+            case 1: return x + 1 < w ? i + 1 : -1;
+            case 2: return i >= w ? i - w : -1;
+            default: return i < n - w ? i + w : -1;
         }
     }
 
-    /// <summary>8 邻域里有没有该被这层水面填上的格子（陆地、且地面低于水面）</summary>
-    private static bool HoleNextTo(
-        bool[] water, int[] surf, short[] top, int mapW, int mapH, int x, int z, int level)
-    {
-        for (int dz = -1; dz <= 1; dz++)
-        {
-            int nz = z + dz;
-            if (nz < 0 || nz >= mapH)
-            {
-                continue;
-            }
-            for (int dx = -1; dx <= 1; dx++)
-            {
-                int nx = x + dx;
-                if (nx < 0 || nx >= mapW || (dx == 0 && dz == 0))
-                {
-                    continue;
-                }
-                int j = (nz * mapW) + nx;
-                if (water[j] && top[j] > surf[j])
-                {
-                    continue;                   // 已经是水，不算坑
-                }
-                if (surf[j] < level)
-                {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    /// <summary>8 邻域里有没有“被埋掉的水格”（像素是水、但水面埋在它自己地表以下）</summary>
-    private static bool BuriedWaterNextTo(
-        bool[] water, int[] surf, short[] top, int mapW, int mapH, int x, int z)
-    {
-        for (int dz = -1; dz <= 1; dz++)
-        {
-            int nz = z + dz;
-            if (nz < 0 || nz >= mapH)
-            {
-                continue;
-            }
-            for (int dx = -1; dx <= 1; dx++)
-            {
-                int nx = x + dx;
-                if (nx < 0 || nx >= mapW || (dx == 0 && dz == 0))
-                {
-                    continue;
-                }
-                int j = (nz * mapW) + nx;
-                if (water[j] && top[j] <= surf[j])
-                {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    /// <summary>
-    /// 海平面通吃：把「半径内有一格水位是 SeaLevel」的水格也压到 SeaLevel。
-    ///
-    /// 只在**降低**用，从不抬高；所以山顶那种四周都是高岸的封闭水塘完全不受影响
-    /// （它附近没有 SeaLevel 的水格）。连通的海、河口、贴着岩壁的那一列水面都会归到海平面。
-    /// </summary>
-    private static void ClampToSeaNearbyWater(bool[] water, short[] top, int mapW, int mapH, int reachTiles)
-    {
-        int n = mapW * mapH;
-        bool[] src = RentBools(ref _bufSea, n);
-        bool[] tmp = RentBools(ref _bufSeaTmp, n);
-        bool[] near = RentBools(ref _bufSeaNear, n);
-        for (int i = 0; i < n; i++)
-        {
-            src[i] = water[i] && top[i] == SeaLevel;
-            tmp[i] = false;
-            near[i] = false;
-        }
-
-        // 横向膨胀
-        for (int z = 0; z < mapH; z++)
-        {
-            int row = z * mapW;
-            for (int x = 0; x < mapW; x++)
-            {
-                if (!src[row + x])
-                {
-                    continue;
-                }
-                int lo = Math.Max(0, x - reachTiles);
-                int hi = Math.Min(mapW - 1, x + reachTiles);
-                for (int k = lo; k <= hi; k++)
-                {
-                    tmp[row + k] = true;
-                }
-            }
-        }
-        // 纵向膨胀
-        for (int z = 0; z < mapH; z++)
-        {
-            int row = z * mapW;
-            for (int x = 0; x < mapW; x++)
-            {
-                if (!tmp[row + x])
-                {
-                    continue;
-                }
-                int lo = Math.Max(0, z - reachTiles);
-                int hi = Math.Min(mapH - 1, z + reachTiles);
-                for (int k = lo; k <= hi; k++)
-                {
-                    near[(k * mapW) + x] = true;
-                }
-            }
-        }
-
-        for (int i = 0; i < n; i++)
-        {
-            if (near[i] && top[i] > SeaLevel)
-            {
-                top[i] = (short)SeaLevel;
-            }
-        }
-    }
-
-    /// <summary>3×3 邻域里陆地的最低地表（<see cref="NoWater"/> = 邻域里没有陆地）</summary>
-    private static int ShoreMin(bool[] water, int[] surf, int mapW, int mapH, int x, int z)
-    {
-        int best = NoWater;
-        for (int dz = -1; dz <= 1; dz++)
-        {
-            int nz = z + dz;
-            if (nz < 0 || nz >= mapH)
-            {
-                continue;
-            }
-            for (int dx = -1; dx <= 1; dx++)
-            {
-                int nx = x + dx;
-                if (nx < 0 || nx >= mapW || (dx == 0 && dz == 0))
-                {
-                    continue;
-                }
-                int j = (nz * mapW) + nx;
-                if (water[j])
-                {
-                    continue;
-                }
-                if (best == NoWater || surf[j] < best)
-                {
-                    best = surf[j];
-                }
-            }
-        }
-        return best;
-    }
-
-    /// <summary>
-    /// 把「已经露出水面的水面」灌进被埋掉的水格里。
-    /// 按水面从高到低处理（大顶堆），所以每个格子拿到的是**能连通到的最高水面**；
-    /// 已经有水的格子只当作水源，一个都不会被抬高或压低。
-    /// </summary>
-    private static void SpreadSwallowedTop(bool[] water, int[] surf, short[] top, int mapW, int mapH)
-    {
-        var heap = new List<long>();
-        for (int z = 0; z < mapH; z++)
-        {
-            for (int x = 0; x < mapW; x++)
-            {
-                int i = (z * mapW) + x;
-                if (!water[i] || top[i] <= surf[i])
-                {
-                    continue;
-                }
-                // 只收水边：外海内部一格都不进堆
-                if (!BuriedWaterNextTo(water, surf, top, mapW, mapH, x, z))
-                {
-                    continue;
-                }
-                HeapPush(heap, ((long)top[i] << 32) | (uint)i);
-            }
-        }
-        if (heap.Count == 0)
-        {
-            return;
-        }
-
-        while (heap.Count > 0)
-        {
-            long packed = HeapPop(heap);
-            int i = (int)(packed & 0xFFFFFFFFL);
-            int level = (int)(packed >> 32);
-            int x = i % mapW;
-            int z = i / mapW;
-            for (int dz = -1; dz <= 1; dz++)
-            {
-                int nz = z + dz;
-                if (nz < 0 || nz >= mapH)
-                {
-                    continue;
-                }
-                for (int dx = -1; dx <= 1; dx++)
-                {
-                    int nx = x + dx;
-                    if (nx < 0 || nx >= mapW || (dx == 0 && dz == 0))
-                    {
-                        continue;
-                    }
-                    int j = (nz * mapW) + nx;
-                    if (!water[j] || top[j] > surf[j] || top[j] >= level)
-                    {
-                        continue;       // 非水 / 已经露出水面 / 已经拿到更高的水面
-                    }
-                    top[j] = (short)level;
-                    HeapPush(heap, ((long)level << 32) | (uint)j);
-                }
-            }
-        }
-    }
-
-    private static void HeapPush(List<long> heap, long v)
-    {
-        heap.Add(v);
-        int i = heap.Count - 1;
-        while (i > 0)
-        {
-            int p = (i - 1) >> 1;
-            if (heap[p] >= heap[i])
-            {
-                break;
-            }
-            long t = heap[p];
-            heap[p] = heap[i];
-            heap[i] = t;
-            i = p;
-        }
-    }
-
-    private static long HeapPop(List<long> heap)
-    {
-        long root = heap[0];
-        int last = heap.Count - 1;
-        heap[0] = heap[last];
-        heap.RemoveAt(last);
-        int i = 0;
-        while (true)
-        {
-            int l = (i * 2) + 1;
-            if (l >= heap.Count)
-            {
-                break;
-            }
-            int r = l + 1;
-            int m = (r < heap.Count && heap[r] > heap[l]) ? r : l;
-            if (heap[i] >= heap[m])
-            {
-                break;
-            }
-            long t = heap[m];
-            heap[m] = heap[i];
-            heap[i] = t;
-            i = m;
-        }
-        return root;
-    }
-
-    [ThreadStatic] private static bool[] _bufWater;
-    [ThreadStatic] private static int[] _bufSurf;
-    [ThreadStatic] private static int[] _bufDepth;
-    [ThreadStatic] private static bool[] _bufSea;
-    [ThreadStatic] private static bool[] _bufSeaTmp;
-    [ThreadStatic] private static bool[] _bufSeaNear;
-
-    private static bool[] RentBools(ref bool[] buf, int n)
-    {
-        if (buf == null || buf.Length < n)
-        {
-            buf = new bool[n];
-        }
-        return buf;
-    }
+    [ThreadStatic] private static int[] _bufWaterQueue;
+    [ThreadStatic] private static int[] _bufWaterHeads;
 
     private static int[] RentInts(ref int[] buf, int n)
     {
@@ -1423,7 +1104,7 @@ public static class McChunkBody
                 int wz = cz * 16 + lz;
                 int col = lz * 16 + lx;
 
-                int surface = SurfaceAt(yGrid, mapW, mapH, wx, wz, scale);
+                int surface = SurfaceAt(yGrid, mapW, mapH, wx, wz, scale, waterTop);
                 bool padding = wx < 0 || wz < 0 || wx >= mapW * scale || wz >= mapH * scale;
                 surfaceY[col] = surface;
                 isPadding[col] = padding;
@@ -1450,8 +1131,7 @@ public static class McChunkBody
                     }
                 }
 
-                // 「哪一列是水」看像素格（BuildWaterTop 已经按像素材质算好水面）：
-                // 没有像素水的格子一律不灌水，干坑就是干坑。
+                // 水面表已包含海水能漫入的低坑。
                 // 老路径（没传水面表）退回「低于海平面就算水」。
                 int wTop = WaterTopAt(waterTop, mapW, mapH, tx, tz);
                 bool water;
@@ -2005,7 +1685,7 @@ public static class McChunkBody
             {
                 int wx = cx * 16 + lx;
                 int wz = cz * 16 + lz;
-                int top = SurfaceAt(yGrid, mapW, mapH, wx, wz, scale);
+                int top = SurfaceAt(yGrid, mapW, mapH, wx, wz, scale, waterTop);
                 int wTop = WaterTopAt(waterTop, mapW, mapH, FloorDiv(wx, scale), FloorDiv(wz, scale));
                 if (wTop != NoWater)
                 {

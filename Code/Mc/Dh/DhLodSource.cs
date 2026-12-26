@@ -355,7 +355,7 @@ namespace WbMcBridge
         {
             if (view.YGrid != null && view.YGrid.Length >= view.W * view.H)
             {
-                return McChunkBody.SurfaceAt(view.YGrid, view.W, view.H, wx, wz, BlocksPerTile);
+                return McChunkBody.SurfaceAt(view.YGrid, view.W, view.H, wx, wz, BlocksPerTile, view.WaterTop);
             }
 
             return McChunkBody.SurfaceAt(wx, wz, view.W, view.H, view.Heights, BlocksPerTile);

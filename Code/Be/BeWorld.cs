@@ -90,7 +90,7 @@ namespace WbMcBridge.Be
 
             internal int SurfaceAt(int x, int z)
             {
-                return McChunkBody.SurfaceAt(_heights, Width, Depth, x, z, Scale);
+                return McChunkBody.SurfaceAt(_heights, Width, Depth, x, z, Scale, _waterTop);
             }
 
             /// <summary>该世界坐标列的水面高度（0 = 没水）。诊断用。</summary>

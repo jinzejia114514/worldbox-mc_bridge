@@ -288,7 +288,8 @@ namespace WbMcBridge
                 return ServerKey;
             }
 
-            return ServerKey + "_" + _view.W + "x" + _view.H + "_" + McProjection.Current.CacheKey;
+            // 旧缓存按局部岸高生成，避免远景继续显示旧水墙。
+            return ServerKey + "_" + _view.W + "x" + _view.H + "_" + McProjection.Current.CacheKey + "_water2";
         }
 
         private static long NowUnixMs()
