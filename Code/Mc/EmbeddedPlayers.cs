@@ -5,7 +5,7 @@ using System.Text;
 
 namespace WbMcBridge.Mc
 {
-    internal sealed class EmbeddedPlayers
+    internal sealed partial class EmbeddedPlayers
     {
         // Per-connection state belongs to the JNI worker. Only Position[] crosses to Unity.
         sealed class View
@@ -30,20 +30,19 @@ namespace WbMcBridge.Mc
                 LiveView.RemoveViewer(Entities.Viewer);
             }
 
-            internal void Hit(int target)
-            {
-                long unit = Entities.UnitOf(target);
-                long now = WbClock.Ms;
-                if (unit <= 0 || now - LastHit < McServer.PlayerAttackIntervalMs) return;
-                LastHit = now;
-                McPlayerActor.RequestHit(Entities.Viewer, unit, McServer.PlayerAttackDamage);
-            }
         }
 
         internal sealed class Position
         {
             internal int Id, X, Z, Dimension;
             internal string Name;
+            internal int Life, Armor, Kills, Mode;
+            internal float Health, Attack;
+            internal long Merchant;
+            internal bool LiveView;
+            internal EmbeddedPlayers Owner;
+            internal bool Alive { get { return Health > 0; } }
+            internal float Damage { get { return Math.Max(1, Math.Min(100, 10 + Attack * 5)); } }
         }
 
         readonly Dictionary<int, View> views = new Dictionary<int, View>();
@@ -54,14 +53,22 @@ namespace WbMcBridge.Mc
 
         internal bool Apply(int dimension)
         {
-            var copy = positions;
+            Position[] copy;
+            Action[] pending = null;
+            lock (rosterLock)
+            {
+                copy = positions;
+                if (dimension == 0 && actions.Count > 0) pending = actions.ToArray();
+                actions.Clear();
+            }
             if (Array.Exists(copy, p => p.Dimension != dimension))
                 copy = Array.FindAll(copy, p => p.Dimension == dimension);
             seen.Clear();
             foreach (var p in copy)
             {
+                if (!p.Alive) continue;
                 seen.Add(p.Id);
-                McPlayerActor.Set(p.Id, p.Name, p.X, p.Z, true);
+                McPlayerActor.SetJava(p);
                 avatars.Add(p.Id);
             }
             avatars.RemoveWhere(id => {
@@ -69,12 +76,15 @@ namespace WbMcBridge.Mc
                 McPlayerActor.Remove(id);
                 return true;
             });
+            if (pending != null) foreach (var action in pending) action();
             WbSnapshot.JavaFoci = copy;
             return copy.Length > 0;
         }
 
         internal void RemoveAvatars()
         {
+            lock (rosterLock) actions.Clear();
+            commands.Clear();
             foreach (int id in avatars) McPlayerActor.Remove(id);
             avatars.Clear();
             WbSnapshot.JavaFoci = null;
@@ -83,7 +93,12 @@ namespace WbMcBridge.Mc
 
         internal void Close()
         {
-            positions = new Position[0];
+            lock (rosterLock)
+            {
+                actions.Clear();
+                positions = new Position[0];
+            }
+            commands.Clear();
             foreach (var view in views.Values) view.Close();
             views.Clear();
         }
@@ -98,7 +113,7 @@ namespace WbMcBridge.Mc
             using (var r = new BinaryReader(input))
             {
                 int count = r.ReadInt32();
-                if (count < 0 || count > (length - 4) / 45) throw new InvalidDataException("Bad roster size");
+                if (count < 0 || count > (length - 4) / 77) throw new InvalidDataException("Bad roster size");
                 if (count == 0 && views.Count == 0) return;
                 var next = new Position[count];
                 var ids = new HashSet<int>();
@@ -113,6 +128,15 @@ namespace WbMcBridge.Mc
                     string name = Encoding.UTF8.GetString(r.ReadBytes(n));
                     next[i] = dimension == 0 ? src.Player(id, name, x, z) :
                         new Position { Id=id, Name=name, Dimension=dimension, X=(int)x, Z=(int)z };
+                    var p = next[i];
+                    p.Owner = this;
+                    p.Life = r.ReadInt32();
+                    p.Health = r.ReadSingle();
+                    p.Attack = r.ReadSingle();
+                    p.Armor = r.ReadInt32();
+                    p.Kills = r.ReadInt32();
+                    p.Mode = r.ReadInt32();
+                    p.Merchant = r.ReadInt64();
                     View view;
                     if (!views.TryGetValue(id, out view))
                     {
@@ -123,7 +147,7 @@ namespace WbMcBridge.Mc
                     view.Y = y;
                     view.Z = z;
                 }
-                positions = next;
+
                 foreach (int id in new List<int>(views.Keys))
                 {
                     if (ids.Contains(id)) continue;
@@ -131,6 +155,7 @@ namespace WbMcBridge.Mc
                     views.Remove(id);
                     Main.Log("[embedded] player left " + id);
                 }
+                List<Action> pending = null;
                 foreach (var player in next)
                 {
                     var view = views[player.Id];
@@ -158,7 +183,14 @@ namespace WbMcBridge.Mc
                         throw new InvalidDataException("Bad player event counts");
                     for (int i = 0; i < hits; i++) {
                         int target = r.ReadInt32();
-                        if (!paused) view.Hit(target);
+                        long value = r.ReadInt64();
+                        if (!paused && player.Alive && player.Mode != 2)
+                        {
+                            var action = Receive(view, player, target, value);
+                            if (action == null) continue;
+                            if (pending == null) pending = new List<Action>();
+                            pending.Add(action);
+                        }
                     }
                     for (int i = 0; i < messages; i++)
                     {
@@ -168,11 +200,14 @@ namespace WbMcBridge.Mc
                             McServer.HandleCustomPayload(main ? view.Dh : null, body, view.Entities);
                         input.Position += n;
                     }
+                    player.LiveView = view.Entities.LiveViewActive;
                     if (main && frame != null)
                         src.Entities(view.Entities, output, frame, view.X, view.Y, view.Z);
                     if (output.Length > id.Length + 1) vm.Call(8, output.ToArray());
                 }
                 if (input.Position != length) throw new InvalidDataException("Trailing player data");
+                Publish(next, pending);
+                Dispatch(vm, next, away);
             }
         }
     }

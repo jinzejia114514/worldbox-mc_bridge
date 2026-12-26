@@ -28,6 +28,10 @@ namespace WbMcBridge
     internal static class WbAccess
     {
         private const BindingFlags Any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        private static readonly FieldInfo CityKingdom = typeof(City).GetField("kingdom", Any);
+        private static readonly FieldInfo UnitStats = typeof(BaseSimObject).GetField("stats", Any);
+        public static Kingdom Owner(City city) { return city == null ? null : CityKingdom?.GetValue(city) as Kingdom; }
+        public static BaseStats Stats(Actor actor) { return UnitStats?.GetValue(actor) as BaseStats; }
         private static int _wheatLevelWarned;
 
         private static readonly FieldInfo ActorDataField = typeof(Actor).GetField("data", Any);
@@ -55,7 +59,7 @@ namespace WbMcBridge
             new[] { typeof(string), typeof(float), typeof(bool) }, null);
 
         /// <summary>打一下：走 WorldBox 自己的受击流程（掉血、闪红、检查死亡）</summary>
-        public static bool GetHit(Actor a, float damage)
+        public static bool GetHit(Actor a, float damage, Actor attacker = null)
         {
             if (a == null || GetHitMethod == null)
             {
@@ -63,7 +67,7 @@ namespace WbMcBridge
             }
             try
             {
-                GetHitMethod.Invoke(a, new object[] { damage, true, AttackType.Weapon, null, true, false, true });
+                GetHitMethod.Invoke(a, new object[] { damage, true, AttackType.Weapon, attacker, true, false, true });
                 return true;
             }
             catch (Exception e)

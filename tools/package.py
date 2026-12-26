@@ -16,7 +16,7 @@ CLASSES = {
     "patch": {"Prepare", "Hooks"},
     "host": {"Host", "Verify"},
     "bridge/net/minecraft/server/network": {
-        "Session", "Terrain", "Realms", "Stronghold", "Mirrors", "BridgeHost",
+        "Session", "Terrain", "Realms", "Stronghold", "Mirrors", "Diplomacy", "BridgeHost",
         "WbmcPayload", "WbmcChannels", "ChannelCheck"
     }
 }

@@ -41,7 +41,21 @@ public final class WbmcChannels {
         final UUID uuid;
         final int id = next.incrementAndGet();
         final ArrayBlockingQueue<WbmcPayload> messages = new ArrayBlockingQueue<>(256);
-        final ArrayBlockingQueue<Integer> hits = new ArrayBlockingQueue<>(32);
+        final ArrayBlockingQueue<Mirrors.Action> actions = new ArrayBlockingQueue<>(32);
+        Diplomacy shop;
+        int lastUse = -100, life;
+        private ServerPlayer current;
+        private net.minecraft.world.level.Level currentLevel;
+        int life(ServerPlayer player) {
+            // Vanilla can retain the entity id across respawns.
+            if (current!=player || currentLevel!=player.level()) {
+                currentLevel=player.level();
+                current=player;
+                lastUse=-100;
+                life++;
+            }
+            return life;
+        }
         // DH needs both LevelInit and SessionConfig, in order. Never queue LOD or audio data.
         private final LinkedHashMap<String,ClientboundCustomPayloadPacket> pending = new LinkedHashMap<>();
         private int ticks;

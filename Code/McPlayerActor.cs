@@ -24,7 +24,7 @@ namespace WbMcBridge
     /// 每次上下线都留一个空王国。</item>
     /// </list>
     /// </summary>
-    public static class McPlayerActor
+    public static partial class McPlayerActor
     {
         /// <summary>人类单位的 actor asset id</summary>
         public const string HumanAssetId = "human";
@@ -40,6 +40,8 @@ namespace WbMcBridge
             public Kingdom Realm;
             public bool SpawnFailed;
             public bool RealmFailed;
+            public Mc.EmbeddedPlayers.Position Player;
+            public long NextHud, NextGuard, NextShop, Territory = long.MinValue;
 
             /// <summary>下一次补无敌状态的时间点（WbClock.Ms，单调毫秒）</summary>
             public long InvincibleAt;
@@ -256,6 +258,7 @@ namespace WbMcBridge
                     WbAccess.ForceSpawnOn(e.Unit, tile);
                 }
 
+                if (e.Player != null) MirrorVitals(e);
                 // 化身无敌：挂 WorldBox 自己的 "invincible" 状态。
                 // 状态是带计时的，到期就掉，所以隔几秒续一次；
                 // 生效点在 `Actor.canBeAttacked`：`!hasHealth() || is_invincible` 直接返回 false。
@@ -305,6 +308,8 @@ namespace WbMcBridge
                         e.Realm = null;
                     }
                 }
+                if (e.Player != null && e.Player.Dimension == 0)
+                    UpdateKingdom(world, e, tile);
             }
         }
 
@@ -407,7 +412,7 @@ namespace WbMcBridge
                 {
                     continue;
                 }
-                WbAccess.GetHit(target, hits[h].Damage);
+                if (!IsAvatar(hits[h].UnitId)) WbAccess.GetHit(target, hits[h].Damage);
             }
         }
 

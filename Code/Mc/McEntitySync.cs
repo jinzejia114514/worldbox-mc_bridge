@@ -1367,6 +1367,15 @@ public sealed class McEntitySync
         _lastEventRound = newest;
     }
 
+    internal bool Locate(long unit, out double x, out double y, out double z)
+    {
+        Spawned sp;
+        x = y = z = 0;
+        if (!_byUnit.TryGetValue(unit, out sp) || sp.DyingUntil != 0) return false;
+        x = sp.X; y = sp.Y; z = sp.Z;
+        return true;
+    }
+
     /// <summary>MC 实体 id → WorldBox 单位 id（玩家攻击要用）；查不到返回 -1</summary>
     public long UnitOf(int entityId)
     {

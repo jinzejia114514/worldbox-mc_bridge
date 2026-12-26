@@ -10,6 +10,13 @@ NeoForge 按字符串比较通道版本。通过 Connector 加载 Fabric 客户�
 
 [McWire.cs](Code/Mc/McWire.cs) 在 C# 与内嵌服之间使用 `VarInt 长度` + `VarInt 包 id` + `包体`。长度含包 id，不含自身。MC 字符串是 `VarInt 字节数 + UTF-8`，定长数值用大端。LiveView、声音和 DH 的载荷格式由桥接定义。
 
+### 内嵌服玩家事件
+
+[Mirrors.java](Server/Mirrors.java) 与 [PlayerActions.cs](Code/Mc/PlayerActions.cs) 通过 JNI 交换小端数据，操作码独立于网络通道。更新时须同时构建 Java 和 C# 两端。
+
+- 操作 7 返回玩家列表。每位玩家在名字之后追加 `i32 生命序号、f32 生命比例、f32 攻击力、i32 护甲、i32 击杀数、i32 模式、i64 当前商人单位 ID`。模式 0 为普通玩家，1 为创造，2 为旁观。事件记录为 `i32 目标、i64 值`。正负实体 ID 分别表示攻击和交互，值为生命序号。保留目标 0 和 2 分别表示普通成交和赔款成交，值为王国 ID。
+- 操作 11 向 Java 发送 `i32 连接 ID、i32 生命序号、u8 指令` 和指令数据。指令 1 到 6 依次为通知、打开交易、续期、士兵攻击、击杀奖励、图鉴。复活或切换维度后丢弃旧序号的指令。交易和士兵攻击携带目标三维坐标，由 Java 再检查距离与视线。
+
 ## Play 包号速查
 
 | cb 包 | id | sb 包 | id |
@@ -92,6 +99,11 @@ LiveView 客户端确认后，[McEntitySync.cs](Code/Mc/McEntitySync.cs) 会把�
 | cb | 1 | 仅保留给请求 MC 单位外观（当前版本没有 MC 独立物种，不发送） |
 | cb | 5 | `i32 entityId`：该 interaction 单位受击，客户端公告板红色染色约 250ms |
 | cb | 6 | `i32 entityId`：该 interaction 单位死亡，客户端公告板播放倒地旋转/淡出动画；服务端保留实体约 1.5 秒后删除 |
+| cb | 7 | 王国图鉴，含 `u8 王国数`、37×37 字节领地图和对应的王国记录，最多 12 国 |
+
+图鉴由 [KingdomRelations.cs](Code/KingdomRelations.cs) 在主世界 LiveView 确认后约每 500 ms 发送一次。[KingdomAtlas.java](Fabric/KingdomAtlas.java) 按小端读取。地图以玩家为中心，北朝上，按行从左到右排列。0 表示无主，1 到 12 对应王国记录序号，253 表示其他王国，254 表示界外，255 表示水域。
+
+每条记录依次为 `i64 王国 ID、i32 RGB、i8 声望、u8 状态、i32 人口、i32 城市数`，再接国名、君主、首都三个字符串，各用 `u8 字节数 + UTF-8`。状态低两位 0 到 3 分别表示中立、友好、敌对、交战，掩码 `0x04` 表示该国有敌国。
 
 interaction 不是 LivingEntity，收到普通 `damage_event` 不会触发受击反应；`wbmc:view` op 5 负责闪红，op 6 负责死亡倒地/淡出动画，服务端另外向同一客户端发 `sound_entity_effect`(cb 103) 播放 `minecraft:entity.generic.hurt`。普通原版实体则直接发 `damage_event`(cb 26，`sourceTypeId=minecraft:generic`，当前配置注册表 id 17)。
 

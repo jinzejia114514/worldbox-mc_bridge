@@ -55,6 +55,7 @@ public final class Session {
   if(op==1){open(new String(data,StandardCharsets.UTF_8));var start=new FutureTask<Integer>(() -> {Terrain.configure(server);return server.getPlayerList().getViewDistance();});server.execute(start);return start.get(30,TimeUnit.SECONDS);}
   if(op==4){if(server!=null){server.halt(false);server.getRunningThread().join(20000);if(server.getRunningThread().isAlive())throw new IOException("Server still stopping");}if(work!=null)discard(work);return 0;}
   if(op==7)return Mirrors.collect(data);
+  if(op==11){server.execute(()->Diplomacy.apply(server,data));return 0;}
   if(op==8){server.execute(()->Mirrors.deliver(server,data));return 0;}
   var task=new FutureTask<Integer>(() -> {
    if(op==10 && data.length==1)return viewDistance(Byte.toUnsignedInt(data[0]));

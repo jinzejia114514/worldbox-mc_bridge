@@ -24,7 +24,10 @@ import net.minecraft.server.MinecraftServer;
 public final class Mirrors {
     // Overworld positions are continuous MC coordinates for the entity mirror.
     // Side maps use the exact terrain projection, including the End's curved ring.
-    record Player(WbmcChannels.Peer peer, byte[] name, int dimension, double x, double y, double z) {}
+    // Mirrors >= 1,000,000: attack, negative: use. 0/2: trade/reparations (value = kingdom).
+    record Action(int target, long value) {}
+    record Vitals(int life, float health, float attack, int armor, int kills, int mode, long merchant) {}
+    record Player(WbmcChannels.Peer peer, byte[] name, int dimension, double x, double y, double z, Vitals vitals) {}
     private static int dimension(ServerPlayer player) {
         var key=player.serverLevel().dimension();
         return key==Level.OVERWORLD ? 0 : key==Level.NETHER ? 1 : key==Level.END ? 2 : -1;
@@ -46,32 +49,35 @@ public final class Mirrors {
                 x=cell%Realms.N;
                 z=Realms.N-1-cell/Realms.N;
             }
-            players.add(new Player(peer, p.getGameProfile().getName().getBytes(StandardCharsets.UTF_8), dim, x, p.getY(), z));
+            players.add(new Player(peer, p.getGameProfile().getName().getBytes(StandardCharsets.UTF_8), dim, x, p.getY(), z, Diplomacy.snapshot(p,peer,dim)));
         }
         online = players;
     }
 
     static int collect(byte[] target) { return collect(target, online); }
 
-    // Little endian: complete roster first, then per-player hits and MC payload bodies.
+    // Little endian: complete roster first, then per-player actions and MC payload bodies.
     // Divide the remaining space fairly. Leave a packet queued if it does not fit.
     static int collect(byte[] target, List<Player> players) {
         var b = ByteBuffer.wrap(target).order(ByteOrder.LITTLE_ENDIAN);
         b.putInt(players.size());
-        for (var p : players)
+        for (var p : players) {
             b.putInt(p.peer.id).putInt(p.dimension).putDouble(p.x).putDouble(p.y).putDouble(p.z).putInt(p.name.length).put(p.name);
+            var v=p.vitals;
+            b.putInt(v.life).putFloat(v.health).putFloat(v.attack).putInt(v.armor).putInt(v.kills).putInt(v.mode).putLong(v.merchant);
+        }
         int left = players.size();
         for (var p : players) {
             int limit = b.position() + b.remaining() / left--;
             int start = b.position(), hits = 0, messages = 0;
             b.putInt(0).putInt(0);
-            while (b.position() + 4 <= limit) {
-                Integer hit = p.peer.hits.poll();
+            while (hits < 32 && b.position() + 12 <= limit) {
+                Action hit = p.peer.actions.poll();
                 if (hit == null) break;
-                b.putInt(hit);
+                b.putInt(hit.target).putLong(hit.value);
                 hits++;
             }
-            for (WbmcPayload message; (message = p.peer.messages.peek()) != null;) {
+            for (WbmcPayload message; messages < 256 && (message = p.peer.messages.peek()) != null;) {
                 byte[] name = message.channel().toString().getBytes(StandardCharsets.UTF_8);
                 int n = 1 + name.length + message.bytes().length;
                 if (b.position() + 4 + n > limit) break;
@@ -88,13 +94,21 @@ public final class Mirrors {
 
     public static Entity target(ServerboundInteractPacket packet, ServerLevel level, ServerPlayer player) {
         Entity real = packet.getTarget(level);
-        if (real == null && level.dimension() == Level.OVERWORLD && !player.isSpectator() && packet.wbmcId() >= 1_000_000) {
+        if (real == null && level.dimension() == Level.OVERWORLD && player.isAlive() && !player.isSpectator() && packet.wbmcId() >= 1_000_000) {
             var peer = WbmcChannels.peer(player);
-            if (peer != null) packet.dispatch(new ServerboundInteractPacket.Handler() {
-                public void onInteraction(InteractionHand hand) {}
-                public void onInteraction(InteractionHand hand, Vec3 point) {}
-                public void onAttack() { peer.hits.offer(packet.wbmcId()); }
-            });
+            if (peer != null) {
+                int life=peer.life(player);
+                packet.dispatch(new ServerboundInteractPacket.Handler() {
+                    public void onInteraction(InteractionHand hand) {
+                        // Vanilla sends INTERACT_AT then INTERACT and can retry with the other hand.
+                        if (hand!=InteractionHand.MAIN_HAND || player.tickCount-peer.lastUse<6 || peer.shop!=null) return;
+                        peer.lastUse=player.tickCount;
+                        peer.actions.offer(new Action(-packet.wbmcId(),life));
+                    }
+                    public void onInteraction(InteractionHand hand, Vec3 point) { onInteraction(hand); }
+                    public void onAttack() { peer.actions.offer(new Action(packet.wbmcId(),life)); }
+                });
+            }
         }
         return real;
     }

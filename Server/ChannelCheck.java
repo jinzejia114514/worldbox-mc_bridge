@@ -122,28 +122,37 @@ public final class ChannelCheck {
         first.messages.add(decode("distant_horizons:msg", sample));
         first.messages.add(decode("wbmc:view", new byte[]{0}));
         second.messages.add(decode("wbmc:view", new byte[4099]));
-        second.hits.add(1000001);
+        second.actions.add(new Mirrors.Action(1000001,12));
+        second.actions.add(new Mirrors.Action(-1000001,12));
+        second.actions.add(new Mirrors.Action(0,9876543210L));
+        second.actions.add(new Mirrors.Action(2,9876543210L));
         byte[] bytes = new byte[16384];
         check(Mirrors.collect(bytes) == 4 && ByteBuffer.wrap(bytes).getInt() == 0);
-        var players = List.of(new Mirrors.Player(first, new byte[]{65}, 1,0,1,2),
-                              new Mirrors.Player(second, new byte[]{66}, 2,3,4,5));
+        var stats = new Mirrors.Vitals(12,0.75f,7f,17,9,0,99);
+        var players = List.of(new Mirrors.Player(first, new byte[]{65}, 1,0,1,2,stats),
+                              new Mirrors.Player(second, new byte[]{66}, 2,3,4,5,stats));
         int size = Mirrors.collect(bytes, players);
         var b = ByteBuffer.wrap(bytes, 0, size).order(ByteOrder.LITTLE_ENDIAN);
         check(b.getInt() == 2 && b.getInt() == first.id && b.getInt()==1);
-        check(b.getInt(41)==second.id && b.getInt(45)==2);
-        b.position(78);
+        b.position(41);
+        check(b.getInt()==12 && b.getFloat()==0.75f && b.getFloat()==7f && b.getInt()==17 && b.getInt()==9 && b.getInt()==0 && b.getLong()==99);
+        check(b.getInt()==second.id && b.getInt()==2);
+        b.position(142);
         check(b.getInt() == 0 && b.getInt() == 2);
         body(b, "distant_horizons:msg", sample);
         body(b, "wbmc:view", new byte[]{0});
-        check(b.getInt() == 1 && b.getInt() == 1 && b.getInt() == 1000001);
+        check(b.getInt()==4 && b.getInt()==1 && b.getInt()==1000001 && b.getLong()==12);
+        check(b.getInt()==-1000001 && b.getLong()==12 && b.getInt()==0 && b.getLong()==9876543210L);
+        check(b.getInt()==2 && b.getLong()==9876543210L);
         body(b, "wbmc:view", new byte[4099]);
-        check(!b.hasRemaining() && Mirrors.collect(bytes, players) == 94);
+        check(!b.hasRemaining() && Mirrors.collect(bytes, players) == 158);
         first.messages.add(decode("wbmc:view", new byte[4099]));
         second.messages.add(decode("wbmc:view", new byte[]{0}));
-        Mirrors.collect(new byte[200], players);
+        Mirrors.collect(new byte[300], players);
         check(first.messages.size() == 1 && second.messages.isEmpty());
         Mirrors.collect(bytes, players);
         check(first.messages.isEmpty());
+        Diplomacy.checkOffers();
         checkDimensions();
         checkTerrainSave();
     }

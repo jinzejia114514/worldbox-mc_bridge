@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory(dir=runtime) as tmp:
     if source:
         cp = [game, base, mapped, universal, *paths]
         compile_to(bridge / "bridge", ["Session.java", "Terrain.java", "Realms.java", "Stronghold.java",
-                   "Mirrors.java", "BridgeHost.java", "WbmcPayload.java", "WbmcChannels.java", "ChannelCheck.java"], cp)
+                   "Mirrors.java", "Diplomacy.java", "BridgeHost.java", "WbmcPayload.java", "WbmcChannels.java", "ChannelCheck.java"], cp)
         compile_to(work / "mod", ["neo/BridgeMod.java"], [bridge / "bridge", *cp])
         with zipfile.ZipFile(bridge / "wbmc.jar", "w", zipfile.ZIP_DEFLATED) as out:
             out.write("neo/neoforge.mods.toml", "META-INF/neoforge.mods.toml")
