@@ -84,10 +84,9 @@ public final class ChannelCheck {
         Bootstrap.bootStrap();
         net.neoforged.neoforge.server.loading.ServerModLoader.load();
         checkNegotiation();
-        // Verify's 1024 x 1024 world spans chunks 0..63, plus an ocean apron
-        // and a one-chunk feature write radius on each side.
-        check(Terrain.projectsFeatures(32,32) && Terrain.projectsFeatures(-2,-2));
-        check(Terrain.projectsFeatures(65,65) && !Terrain.projectsFeatures(-3,0) && !Terrain.projectsFeatures(66,0));
+        // Only the map and its one-chunk margin acquire per-chunk save records.
+        check(Terrain.tracked(32,32) && Terrain.tracked(-1,-1) && Terrain.tracked(64,64));
+        check(!Terrain.tracked(-2,0) && !Terrain.tracked(0,65) && !Terrain.tracked(96,-32));
         check(Terrain.underground(Feature.ORE) && Terrain.underground(Feature.SCATTERED_ORE));
         check(!Terrain.underground(Feature.TREE) && !Terrain.underground(Feature.HUGE_RED_MUSHROOM));
         var axis = net.minecraft.world.level.block.RotatedPillarBlock.AXIS;

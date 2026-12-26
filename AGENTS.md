@@ -70,7 +70,7 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 
 ## 树种对照
 
-主世界的地表和洞穴由 C# 生成。[Terrain.project](Server/Terrain.java) 在 `CARVERS` 阶段写入区块，Y<0 的普通石头转成深板岩。[Hooks.java](Server/Hooks.java) 在 `applyBiomeDecoration` 中对投影区和相邻一圈的生成起点只放行 `ORE` 和 `SCATTERED_ORE`，沿用原版群系、种子和矿脉分布，避免树木和巨型蘑菇跨区块写回。保留高度图初始化、边界更新和光照。不要在光照阶段重新整块覆盖，否则会抹掉矿脉。
+主世界跳过原版的 `NOISE` 和 `SURFACE` 方块生成，保留 `BIOMES` 供矿脉选取群系。地表和洞穴由 C# 生成。[Terrain.project](Server/Terrain.java) 在 `CARVERS` 阶段写入区块，Y<0 的普通石头转成深板岩。[Hooks.java](Server/Hooks.java) 在主世界的 `applyBiomeDecoration` 中只允许投影区及其一圈缓冲区生成矿脉，仅放行 `ORE` 和 `SCATTERED_ORE`，沿用原版群系、种子和矿脉分布，避免树木和巨型蘑菇跨区块写回。保留高度图初始化、边界更新和光照。不要在光照阶段重新整块覆盖，否则会抹掉矿脉。主世界边界外更远的区块复用当前地图的深海模板，不走原版陆地生成，也不逐块记录到桥接存档。
 
 先按 `BuildingAsset.building_type` 区分树、果丛和小植物，再读资产 id；否则名字里有 `flower` 的小花会变成整株巨型花。精确表、别名和形状参数以 [PropCatalog.cs](Code/Mc/Props/PropCatalog.cs) 为准。
 

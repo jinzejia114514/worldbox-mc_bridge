@@ -14,7 +14,7 @@ final class Hooks implements Opcodes {
         "generateNoise","generateSurface","generateCarvers","generateFeatures","generateSpawn");
     static final Set<String> found=new HashSet<>();
     static void verify() {
-        var missing=new TreeSet<>(Set.of("spawn","project","feature","structures","join","load","place","target","tick","id",
+        var missing=new TreeSet<>(Set.of("spawn","generate","feature","structures","join","load","place","target","tick","id",
             "configure","disconnect","border"));
         generators.forEach(name -> missing.add("gen:"+name));
         missing.removeAll(found);
@@ -48,34 +48,17 @@ final class Hooks implements Opcodes {
                     }
                     public void visitCode() {
                         super.visitCode();
-                        // Skip vanilla structures, terrain, decorations and initial mobs in
-                        // our two dimensions. Keep vanilla chunk status, lighting and IO.
+                        // Preserve vanilla chunk status transitions, lighting and IO.
                         if (generate) {
                             Label vanilla=new Label();
-                            visitVarInsn(ALOAD,0);
-                            super.visitMethodInsn(INVOKESTATIC,NET+"Realms","custom","(Lnet/minecraft/world/level/chunk/status/WorldGenContext;)Z",false);
+                            visitVarInsn(ALOAD,0); visitVarInsn(ALOAD,3); visitLdcInsn(name);
+                            hook("generate","(Lnet/minecraft/world/level/chunk/status/WorldGenContext;Lnet/minecraft/world/level/chunk/ChunkAccess;Ljava/lang/String;)Z");
                             visitJumpInsn(IFEQ,vanilla);
-                            if (name.equals("generateFeatures")) {
-                                visitVarInsn(ALOAD,0); visitVarInsn(ALOAD,3);
-                                super.visitMethodInsn(INVOKESTATIC,NET+"Realms","generate","(Lnet/minecraft/world/level/chunk/status/WorldGenContext;Lnet/minecraft/world/level/chunk/ChunkAccess;)V",false);
-                            }
                             visitVarInsn(ALOAD,3);
                             super.visitMethodInsn(INVOKESTATIC,"java/util/concurrent/CompletableFuture","completedFuture",
                                 "(Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;",false);
                             visitInsn(ARETURN);
                             visitLabel(vanilla); visitFrame(F_SAME,0,null,0,null);
-                            if (name.equals("generateCarvers")) {
-                                // All nine chunks must have WB rock before the first ore vein can cross a border.
-                                Label carve=new Label();
-                                visitVarInsn(ALOAD,0); visitVarInsn(ALOAD,3);
-                                hook("project","(Lnet/minecraft/world/level/chunk/status/WorldGenContext;Lnet/minecraft/world/level/chunk/ChunkAccess;)Z");
-                                visitJumpInsn(IFEQ,carve);
-                                visitVarInsn(ALOAD,3);
-                                super.visitMethodInsn(INVOKESTATIC,"java/util/concurrent/CompletableFuture","completedFuture",
-                                    "(Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;",false);
-                                visitInsn(ARETURN);
-                                visitLabel(carve); visitFrame(F_SAME,0,null,0,null);
-                            }
                             found.add("gen:"+name);
                         }
                         if (configuration || disconnected) {
@@ -101,8 +84,8 @@ final class Hooks implements Opcodes {
                                 hook("feature","(L"+owner+";"+type.substring(1)); return;
                             }
                             if (owner.equals("net/minecraft/world/level/StructureManager") && method.equals("shouldGenerateStructures")) {
-                                visitVarInsn(ALOAD,1); visitVarInsn(ALOAD,2);
-                                hook("structures","(L"+owner+";Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkAccess;)Z"); return;
+                                visitVarInsn(ALOAD,1);
+                                hook("structures","(L"+owner+";Lnet/minecraft/world/level/WorldGenLevel;)Z"); return;
                             }
                         }
                         if (path.equals(PLAYERS) && name.equals("sendLevelInfo") &&

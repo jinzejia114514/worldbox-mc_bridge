@@ -15,7 +15,7 @@ import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
-import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.biome.FixedBiomeSource;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LeavesBlock;
@@ -24,7 +24,6 @@ import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ImposterProtoChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
-import net.minecraft.world.level.chunk.PalettedContainerRO;
 import net.minecraft.world.level.chunk.status.WorldGenContext;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.feature.Feature;
@@ -53,27 +52,20 @@ public final class Terrain {
     private static int x(int k) { return (k>>15)-16384; }
     private static int z(int k) { return (k&32767)-16384; }
     private static int key(ChunkAccess chunk) { return key(chunk.getPos().x,chunk.getPos().z); }
-    private static boolean inside(int x,int z) {
-        // One ocean apron beyond the border keeps vanilla cliffs and fluids off the coastline.
+    static boolean tracked(int x,int z) {
+        // Keep the historical one-chunk margin for live updates and saved records only.
         return (x+2)*32>width-side && (x-1)*32<width+side && (z+2)*32>depth-side && (z-1)*32<depth+side;
     }
-    // Features can write one chunk beyond their origin, including into the ocean apron.
-    static boolean projectsFeatures(int cx,int cz) {
-        for (int dx=-1;dx<=1;dx++) for (int dz=-1;dz<=1;dz++)
-            if (inside(cx+dx,cz+dz)) return true;
-        return false;
-    }
-    public static boolean structures(StructureManager manager,WorldGenLevel region,ChunkAccess chunk) {
-        return manager.shouldGenerateStructures() &&
-            !(region.getLevel().dimension()==Level.OVERWORLD && projectsFeatures(chunk.getPos().x,chunk.getPos().z));
+    public static boolean structures(StructureManager manager,WorldGenLevel region) {
+        return region.getLevel().dimension()!=Level.OVERWORLD && manager.shouldGenerateStructures();
     }
     static boolean underground(Feature<?> feature) {
         // Both types replace matching rock, including vanilla stone variants and modded ore deposits.
         return feature==Feature.ORE || feature==Feature.SCATTERED_ORE;
     }
     public static boolean feature(PlacedFeature placed,WorldGenLevel region,ChunkGenerator generator,RandomSource random,BlockPos origin) {
-        if (region.getLevel().dimension()==Level.OVERWORLD && projectsFeatures(origin.getX()>>4,origin.getZ()>>4)
-                && !underground(placed.feature().value().feature())) return false;
+        if (region.getLevel().dimension()==Level.OVERWORLD &&
+                (!tracked(origin.getX()>>4,origin.getZ()>>4) || !underground(placed.feature().value().feature()))) return false;
         return placed.placeWithBiomeCheck(region,generator,random,origin);
     }
     public static void spawn(ServerLevel level,ServerLevelData data,boolean bonus,boolean debug) {
@@ -120,23 +112,54 @@ public final class Terrain {
     }
     private static BlockPos pos(int key,int i) { return new BlockPos(x(key)*16+(i&15),(i>>8)-64,z(key)*16+((i>>4)&15)); }
 
-    // CARVERS precedes FEATURES. The native ore pass must see WB caves and rock, and its
-    // output must survive lighting. Keep the undressed WB baseline for incremental updates.
-    public static boolean project(WorldGenContext context,ChunkAccess access) {
-        if (context.level().dimension()!=Level.OVERWORLD || !inside(access.getPos().x,access.getPos().z)) return false;
-        int key=key(access);
-        if (chunks.containsKey(key)) return true;
-        byte[] raw=BridgeHost.terrain(x(key),z(key));
+    private static Holder<Biome> deepOcean(WorldGenContext context) {
+        return context.level().registryAccess().registryOrThrow(Registries.BIOME).getHolderOrThrow(Biomes.DEEP_OCEAN);
+    }
+
+    // The border restricts players, not chunk requests. Outside the live map, skip
+    // vanilla land generation but retain the FEATURES heightmap and border tick setup.
+    public static boolean generate(WorldGenContext context,ChunkAccess chunk,String stage) {
+        if (Realms.custom(context)) {
+            if (stage.equals("generateFeatures")) Realms.generate(context,chunk);
+            return true;
+        }
+        if (context.level().dimension()!=Level.OVERWORLD) return false;
+        // CARVERS supplies all blocks. Keep BIOMES for ore selection and FEATURES
+        // for ore placement, but never fill or dress terrain that will be replaced.
+        if (stage.equals("generateNoise") || stage.equals("generateSurface")) return true;
+        boolean live=tracked(chunk.getPos().x,chunk.getPos().z);
+        if (!live && stage.equals("generateBiomes")) {
+            // A fixed biome alone still produces hills with overworld noise settings.
+            chunk.fillBiomesFromNoise(new FixedBiomeSource(deepOcean(context)),null);
+            return true;
+        }
+        if (stage.equals("generateCarvers")) {
+            project(context,chunk,live);
+            return true;
+        }
+        return !live && !stage.equals("generateFeatures");
+    }
+
+    // A fully padded chunk has no caves or props. Sample it once per world so the
+    // whole ocean follows the configured C# seabed without tracking distant chunks.
+    private static final class OpenSea {
+        static final byte[] template=BridgeHost.terrain(-2,-2);
+    }
+
+    // Project before FEATURES so ores replace rock without filling WB caves.
+    private static void project(WorldGenContext context,ChunkAccess access,boolean live) {
+        if (live && chunks.containsKey(key(access))) return;
+        byte[] raw=live ? BridgeHost.terrain(access.getPos().x,access.getPos().z) : OpenSea.template;
         var cells=states(raw);
         ChunkAccess chunk=access instanceof ImposterProtoChunk wrapped ? wrapped.getWrapped() : access;
         for (BlockPos p : new ArrayList<>(chunk.getBlockEntitiesPos())) chunk.removeBlockEntity(p);
         Arrays.fill(chunk.getPostProcessing(),null);
         int bx=chunk.getPos().x*16, bz=chunk.getPos().z*16;
-        boolean ocean=bx<0 || bz<0 || bx+16>width || bz+16>depth;
-        var deep=context.level().registryAccess().registryOrThrow(Registries.BIOME).getHolderOrThrow(Biomes.DEEP_OCEAN);
+        // Only tracked chunks can straddle the map edge and need mixed biomes.
+        var deep=live && (bx<0 || bz<0 || bx+16>width || bz+16>depth) ? deepOcean(context) : null;
         for (int s=0;s<24;s++) {
             var section=chunk.getSection(s);
-            if (ocean) {
+            if (deep!=null) {
                 var prev=section.getBiomes();
                 section.fillBiomesFromNoise((qx,qy,qz,sampler)-> qx*4<0 || qz*4<0 || qx*4>=width || qz*4>=depth
                     ? deep : prev.get(qx&3,qy&3,qz&3), null,bx>>2,(s-4)<<2,bz>>2);
@@ -147,15 +170,16 @@ public final class Terrain {
                 if (section.getBlockState(lx,ly,lz)!=wanted) section.setBlockState(lx,ly,lz,wanted,false);
             }
         }
-        Record record=new Record(pack(raw));
-        if(Stronghold.intersects(bx,bz)) {
-            Stronghold.build(chunk,null);
-            record.stronghold=true;
+        if (live) {
+            Record record=new Record(pack(raw));
+            if (Stronghold.intersects(bx,bz)) {
+                Stronghold.build(chunk,null);
+                record.stronghold=true;
+            }
+            chunks.put(key(access),record);
         }
         Heightmap.primeHeightmaps(chunk,EnumSet.of(Heightmap.Types.WORLD_SURFACE_WG,Heightmap.Types.OCEAN_FLOOR_WG));
         chunk.setLightCorrect(false); chunk.setUnsaved(true);
-        chunks.put(key,record);
-        return true;
     }
     // Do not start a new lava-water reaction halfway through a terrain transaction.
     public static void place(BlockState block,Level level,BlockPos pos,BlockState old,boolean piston,LevelChunk chunk) {
@@ -205,6 +229,7 @@ public final class Terrain {
     // Called on successful vanilla changes. Record only flow/solidification, not buckets, builds or commands.
     public static void block(BlockState old,LevelChunk chunk,BlockPos pos,BlockState now) {
         if (old==null || writing.get() || chunk.getLevel().dimension()!=Level.OVERWORLD) return;
+        if (!tracked(chunk.getPos().x,chunk.getPos().z)) return;
         Record r=chunks.get(key(chunk));
         if (r==null) return;
         int i=((pos.getY()+64)<<8)|((pos.getZ()&15)<<4)|(pos.getX()&15);
@@ -223,6 +248,7 @@ public final class Terrain {
     }
     public static void load(LevelChunk chunk) {
         if (chunk.getLevel().dimension()!=Level.OVERWORLD) { Realms.load(chunk); return; }
+        if (!tracked(chunk.getPos().x,chunk.getPos().z)) return;
         int key=key(chunk); Record r=chunks.get(key);
         if (r==null) return;
         if(!r.stronghold && Stronghold.intersects(x(key)*16,z(key)*16)) {
@@ -344,7 +370,7 @@ public final class Terrain {
             if (in.readBoolean()) dirty.add(k);
             if (in.readBoolean()) cleanup.add(k);
             r.edits.or(BitSet.valueOf(bytes(in)));
-            if (!inside(x(k),z(k))) throw new IOException("Chunk outside WorldBox bounds");
+            if (!tracked(x(k),z(k))) throw new IOException("Chunk outside WorldBox bounds");
             chunks.put(k,r);
             BridgeHost.watch(k);
         }
