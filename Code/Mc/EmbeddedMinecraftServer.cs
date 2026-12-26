@@ -25,9 +25,18 @@ namespace WbMcBridge.Mc
         bool loading, warned;
         // Below are worker-only, including the immutable copy currently being processed.
         bool opened;
-        int originX, originZ;
-        float[] grid;
-        short[] water;
+        readonly TerrainFeed feed=new TerrainFeed();
+        readonly EmbeddedPlayers players=new EmbeddedPlayers();
+        internal bool ApplyPlayers()
+        {
+            if (loading || failed || stopping) return false;
+            players.Apply();
+            return players.Online;
+        }
+        static void FilterSave(SavedMap __instance)
+        {
+            if (__instance.actors_data!=null) __instance.actors_data.RemoveAll(a=>a!=null && McPlayerActor.IsAvatar(a.id));
+        }
         int pending;
 
         internal EmbeddedMinecraftServer(string mod) { root=Path.GetFullPath(Path.Combine(mod,"Server")); }
@@ -42,6 +51,8 @@ namespace WbMcBridge.Mc
                 postfix:new HarmonyMethod(typeof(EmbeddedMinecraftServer),nameof(Finish)));
             hooks.Patch(AccessTools.Method(typeof(Toolbox),"MoveSafely",new[]{typeof(string),typeof(string)}),
                 postfix:new HarmonyMethod(typeof(EmbeddedMinecraftServer),nameof(Moved)));
+            hooks.Patch(AccessTools.Method(typeof(SavedMap),"create",Type.EmptyTypes),
+                postfix:new HarmonyMethod(typeof(EmbeddedMinecraftServer),nameof(FilterSave)));
             Application.quitting+=Stop;
             Application.wantsToQuit+=ConfirmQuit;
             worker=new Thread(Run,4*1024*1024){IsBackground=true,Name="WBMC embedded"};
@@ -52,6 +63,7 @@ namespace WbMcBridge.Mc
         static void Finish() { active.loading=false; DirtyTiles.MarkAll(); }
         void Switch(string path)
         {
+            players.RemoveAvatars();
             epoch++; loading=true; source=path; saved=!string.IsNullOrEmpty(path); warned=false;
             sent=-1; next=0;
             Enqueue(Close);
@@ -91,12 +103,14 @@ namespace WbMcBridge.Mc
             if (stopping) return;
             Application.quitting-=Stop; Application.wantsToQuit-=ConfirmQuit;
             hooks.UnpatchSelf(); active=null;
+            players.RemoveAvatars();
             stopping=true; wake.Set();
             if (worker!=null && worker.IsAlive && !worker.Join(30000)) Main.Log("[embedded] stop timed out");
         }
         void Enqueue(Action job) { lock(jobs) jobs.Enqueue(job); wake.Set(); }
         void Close()
         {
+            players.Close();
             if (!opened) return;
             jvm.Call(4,""); opened=false; Main.Log("[embedded] session closed");
         }
@@ -104,17 +118,23 @@ namespace WbMcBridge.Mc
         {
             try {
                 jvm.Load(root);
+                feed.Start(jvm);
                 Main.Log("[embedded] JVM loaded, PID="+System.Diagnostics.Process.GetCurrentProcess().Id);
                 while (true) {
                     Action job;
                     lock (jobs) job=jobs.Count==0 ? null : jobs.Dequeue();
                     if (job!=null) job();
                     else if (stopping) break;
-                    else wake.WaitOne();
+                    else if (!opened) wake.WaitOne();
+                    else if (!wake.WaitOne(players.Online ? McServer.EntityTickMs : 150)) {
+                        try { players.Pulse(jvm,feed.Current); }
+                        catch (Exception e) { Main.Log("[embedded] entity sync failed: "+e); players.Close(); }
+                    }
                 }
             } catch (Exception e) { failed=true; Main.Log("[embedded] failed: "+e); }
             finally {
                 try { Close(); } catch (Exception e) { Main.Log("[embedded] stop failed: "+e); }
+                feed.Stop();
                 jvm.Dispose();
             }
         }
@@ -136,38 +156,18 @@ namespace WbMcBridge.Mc
         }
         void Sync(WbFrame f,int scale,string path)
         {
-            int w=f.w,h=f.h;
-            var kinds=f.kinds.ToArray(); var biomes=f.biomes.ToArray();
-            grid=McChunkBody.BuildYGrid(f.heightsBytes,f.basesBytes,w,h,grid);
-            water=McChunkBody.BuildWaterTop(f.tilesBytes,kinds,grid,w,h,water,scale);
-            bool first=!opened;
-            if (first) {
+            var terrain=new TerrainSource(f,scale);
+            if (!opened) {
+                feed.Reset(terrain);
+                jvm.Call(6,terrain.Settings());
                 opened=true;
-                int restored=jvm.Call(1,path);
-                if (restored!=0) { originX=(restored-1)>>16; originZ=(restored-1)&65535; }
-                else {
-                    int best=int.MaxValue;
-                    originX=Math.Max(0,w*scale/32-1); originZ=Math.Max(0,h*scale/32-1);
-                    for (int z=1;z<h-1;z++) for (int x=1;x<w-1;x++) {
-                        int distance=Math.Abs(x-w/2)+Math.Abs(z-h/2);
-                        if (distance>=best || grid[z*w+x]<64 || grid[z*w+x]>150) continue;
-                        int cx=(x*scale+8)/16-1,cz=(z*scale+8)/16-1;
-                        if (cx<0 || cz<0 || (cx+2)*16>w*scale || (cz+2)*16>h*scale) continue;
-                        best=distance; originX=cx; originZ=cz;
-                    }
-                }
+                jvm.Call(1,path);
+                var bounds=terrain.Bounds;
+                Main.Log("[embedded] ready :25565 map="+bounds.Width+"x"+bounds.Depth+" side="+bounds.Side+" seq="+f.seq);
+                return;
             }
-            int sx=originX*16+16, sz=originZ*16+16;
-            int sy=McChunkBody.SurfaceAt(grid,w,h,sx,sz,scale)+1;
-            int writes=0;
-            var bytes=new byte[20+McChunkBody.SectionCount*8192];
-            for (int z=originZ;z<originZ+2;z++) for (int x=originX;x<originX+2;x++) {
-                var sections=McChunkBody.BuildSections(x,z,w,h,f.tilesBytes,kinds,grid,f.propsBytes,f.biomesBytes,biomes,scale,water);
-                Buffer.BlockCopy(new[]{x,z,sx,sy,sz},0,bytes,0,20);
-                for (int i=0;i<sections.Length;i++) Buffer.BlockCopy(sections[i].Blocks,0,bytes,20+i*8192,8192);
-                writes+=jvm.Call(2,bytes);
-            }
-            if (first || writes!=0) Main.Log("[embedded] "+(first?"ready :25565 ":"")+"seq="+f.seq+" spawn="+sx+","+sy+","+sz+" changed="+writes);
+            var changed=feed.Update(terrain);
+            if (changed.Length!=0) jvm.Call(2,changed);
         }
     }
 }

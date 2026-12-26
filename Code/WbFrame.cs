@@ -259,6 +259,15 @@ public static class WbSnapshot
     public static List<WbSound> LastSounds { get { return _lastSounds; } }
 
     /// <summary>服务端告诉我们要采哪一带的单位（WorldBox 格子坐标）</summary>
+    internal static WbMcBridge.Mc.EmbeddedPlayers.Position[] JavaFoci;
+    private static bool NearViewer(float x,float z,int radius,bool bedrock)
+    {
+        var players=JavaFoci;
+        if (players!=null) foreach (var p in players)
+            if (Math.Abs(x-p.X)<=radius && Math.Abs(z-p.Z)<=radius) return true;
+        return bedrock &&
+               Math.Abs(x-FocusTileX)<=radius && Math.Abs(z-FocusTileZ)<=radius;
+    }
     public static int FocusTileX = -1;
     public static int FocusTileZ = -1;
 
@@ -1098,7 +1107,10 @@ public static class WbSnapshot
         var kingdomUnits = new Dictionary<int, int>();
 
         var units = world.units != null ? world.units.getSimpleList() : null;
-        bool filter = FocusTileX >= 0 && FocusTileZ >= 0;
+        bool bedrock = FocusTileX>=0 && FocusTileZ>=0 && WbMcBridge.Be.BeServer.PlayersInGame>0;
+        int viewers = (JavaFoci==null ? 0 : JavaFoci.Length) + (bedrock ? 1 : 0);
+        bool filter = viewers>0;
+        int limit = ActorLimit * Math.Max(1,viewers);
         int r = Math.Max(8, FocusRadiusTiles);
         if (units != null)
         {
@@ -1109,16 +1121,18 @@ public static class WbSnapshot
                 {
                     continue;
                 }
+                if (McPlayerActor.IsAvatar(ad.id)) continue;
                 WorldTile at = actor.current_tile;
                 if (at != null && filter)
                 {
                     // 先按距离筛，再取名（getName 会造字符串，是这里最贵的调用）
-                    if (Math.Abs(at.x - FocusTileX) > r || Math.Abs(at.y - FocusTileZ) > r)
+                    if (!NearViewer(at.x,at.y,r,bedrock))
                     {
                         continue;
                     }
                 }
-                if (actors.Count >= ActorLimit)
+                if (McPlayerActor.IsAvatar(ad.id)) continue;
+                if (actors.Count >= limit)
                 {
                     break;
                 }
@@ -1164,6 +1178,7 @@ public static class WbSnapshot
                 int prevHp;
                 bool hadPrev = _prevHp.TryGetValue(ad.id, out prevHp);
                 bool dead = dto.hp <= 0 || !dto.alive;
+                _seen.Add(ad.id);
                 if (dead)
                 {
                     if (!hadPrev || prevHp > 0)
@@ -1176,7 +1191,6 @@ public static class WbSnapshot
                     continue;           // 尸体不再当成活着的单位同步
                 }
 
-                _seen.Add(ad.id);
                 // 只在有 LiveView 客户端在线时读取可访问贴图；否则这一调用很快返回。
                 LiveView.FillActor(dto, actor);
                 if (hadPrev && dto.hp < prevHp)
@@ -1214,7 +1228,7 @@ public static class WbSnapshot
                 {
                     float px = _prevX[kv.Key];
                     float py = _prevY[kv.Key];
-                    if (Math.Abs(px - FocusTileX) > r - 1 || Math.Abs(py - FocusTileZ) > r - 1)
+                    if (!NearViewer(px,py,r-1,bedrock))
                     {
                         continue;       // 贴边的：当它走出了视野
                     }

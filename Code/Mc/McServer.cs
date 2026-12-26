@@ -106,7 +106,7 @@ public sealed class McServer
     //   play cb：chunk_batch_finished=12、chunk_batch_start=13、**custom_payload=25**、
     //            keep_alive=38、level_chunk_with_light=39（和 PROTOCOL.md 那张表一致）
     //   configuration：sb custom_payload=2、cb custom_payload=1
-    const int PlayCustomPayload = 25;           // clientbound play
+    internal const int PlayCustomPayload = 25;           // clientbound play
     const int SbPlayCustomPayload = 18;         // serverbound play
     /// <summary>serverbound play `use_entity`：玩家左键/右键实体（攻击就是 action=1）</summary>
     const int SbPlayUseEntity = 22;
@@ -602,10 +602,7 @@ public sealed class McServer
             // LiveView 是可选客户端插件：无插件的原版客户端对这一通道不应答，
             // 服务端保持 _liveViewActive=false，实体继续走 EntityMap 的原版生物回退。
             sess.Entities.Viewer = sess.SelfId;
-            SendCustomPayload(s, PlayCustomPayload, "minecraft:register",
-                WbMcBridge.DhWire.RegisterPayload(
-                    WbMcBridge.LiveView.Channel + "\0" + WbCreatureSounds.Channel));
-            SendCustomPayload(s, PlayCustomPayload, WbMcBridge.LiveView.Channel, new byte[] { 4, 6 });
+            SendViewHandshake(s);
 
             // ---- 主循环：收客户端包；地形一变（seq 变）立刻推更新的区块 ----
             // 10 ms 一轮：帧序号一变就处理，WorldBox 里一改 MC 里约 0.1~0.3 秒跟上。
@@ -1287,7 +1284,7 @@ public sealed class McServer
     /// 处理一条 `custom_payload`：通道是 `distant_horizons:msg` 就交给 DH 会话，
     /// 其它通道（brand / register / 其它模组）一律忽略。
     /// </summary>
-    private static void HandleCustomPayload(WbMcBridge.DhSession dh, MemoryStream body,
+    internal static void HandleCustomPayload(WbMcBridge.DhSession dh, MemoryStream body,
         McEntitySync entities = null)
     {
         string channel;
@@ -1377,13 +1374,26 @@ public sealed class McServer
     /// 走的是该连接自己的流和现有的发送路径（McWire.Send），单包 ≤1 MiB 由 DhWire.Split 保证。
     /// 通道名不一定是 DH：`minecraft:register` 也走这里（见 DhSession.SendRegister）。
     /// </summary>
-    private static void SendCustomPayload(NetworkStream s, int packetId, string channel, byte[] payload)
+    internal static void SendCustomPayload(Stream s, int packetId, string channel, byte[] payload)
     {
         McWire.Send(s, McWire.Frame(packetId, b =>
         {
             McWire.WriteString(b, channel);
             b.Write(payload, 0, payload.Length);
         }));
+    }
+
+    internal static byte[] ChannelRegistration()
+    {
+        return WbMcBridge.DhWire.RegisterPayload(WbMcBridge.DhWire.Channel + "\0" +
+            WbMcBridge.LiveView.Channel + "\0" + WbCreatureSounds.Channel);
+    }
+
+    internal static void SendViewHandshake(Stream s)
+    {
+        SendCustomPayload(s, PlayCustomPayload, "minecraft:register",
+            WbMcBridge.DhWire.RegisterPayload(WbMcBridge.LiveView.Channel + "\0" + WbCreatureSounds.Channel));
+        SendCustomPayload(s, PlayCustomPayload, WbMcBridge.LiveView.Channel, new byte[] { 4, 6 });
     }
 
     /// <summary>
@@ -1403,9 +1413,7 @@ public sealed class McServer
         byte[] register = McWire.Frame(ConfigCustomPayload, b =>
         {
             McWire.WriteString(b, "minecraft:register");
-            byte[] payload = WbMcBridge.DhWire.RegisterPayload(
-                WbMcBridge.DhWire.Channel + "\0" + WbMcBridge.LiveView.Channel + "\0" +
-                WbCreatureSounds.Channel);
+            byte[] payload = ChannelRegistration();
             b.Write(payload, 0, payload.Length);
         });
 

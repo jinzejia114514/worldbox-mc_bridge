@@ -77,7 +77,9 @@ class Prepare implements Opcodes {
                                 if (path.matches("META-INF/(MANIFEST.MF|.*[.](SF|RSA))")) continue;
                                 out.putNextEntry(new ZipEntry(path));
                                 if (path.equals("net/minecraft/server/Main.class")) out.write(mainClass(in.readAllBytes()));
-                                else if (path.equals("aur.class")) out.write(playerList(in.readAllBytes()));
+                                else if (path.equals("aur.class")) out.write(Hooks.adapt(path, playerList(in.readAllBytes())));
+                                else if (Hooks.targets.contains(path))
+                                    out.write(Hooks.adapt(path,in.readAllBytes()));
                                 else in.transferTo(out);
                                 out.closeEntry();
                             }
@@ -86,6 +88,7 @@ class Prepare implements Opcodes {
                 }
             }
         }
+        Hooks.verify();
         if (captures != 1) throw new IOException("Missing server entry");
     }
 }

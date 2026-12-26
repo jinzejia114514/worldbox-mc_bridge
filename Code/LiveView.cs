@@ -38,7 +38,6 @@ namespace WbMcBridge
 
         private static readonly object Gate = new object();
         private static readonly ConcurrentQueue<Incoming> Inbox = new ConcurrentQueue<Incoming>();
-        private static readonly ConcurrentQueue<int> RemoveViewers = new ConcurrentQueue<int>();
 
         private static readonly Dictionary<int, PlayerIcon> PlayerIcons = new Dictionary<int, PlayerIcon>();
         private static readonly Dictionary<Actor, int> ActorViewers =
@@ -91,12 +90,12 @@ namespace WbMcBridge
             }
         }
 
-        /// <summary>连接线程可调用：在主线程下一次 Tick 时释放该玩家的贴图与绑定。</summary>
+        /// <summary>断线和图片按同一队列处理，避免迟到的待处理帧在清理后重新创建贴图。</summary>
         public static void RemoveViewer(int viewerId)
         {
             if (viewerId > 0)
             {
-                RemoveViewers.Enqueue(viewerId);
+                Inbox.Enqueue(new Incoming { Viewer = viewerId, Pixels = null });
             }
         }
 
@@ -202,7 +201,6 @@ namespace WbMcBridge
                 _hasPublishedIcons = false;
             }
             Inbox.Clear();
-            while (RemoveViewers.TryDequeue(out _)) { }
         }
 
         private static void Patch(Harmony harmony, string name, Type[] args, string postfixName)
@@ -274,13 +272,14 @@ namespace WbMcBridge
         public static void Tick()
         {
             _remaining = 3;
-            while (RemoveViewers.TryDequeue(out int gone))
-            {
-                RemoveViewerNow(gone);
-            }
             int processed = 0;
             while (processed < 3 && Inbox.TryDequeue(out Incoming message))
             {
+                if (message.Pixels == null)
+                {
+                    RemoveViewerNow(message.Viewer);
+                    continue;
+                }
                 processed++;
                 ApplyPlayerImage(message);
             }
@@ -310,11 +309,11 @@ namespace WbMcBridge
             }
             if (icon != null)
             {
+                // 玩家覆盖贴图在 Capture 中直接返回，不进入头部合成缓存。
+                if (icon.Sprite != null) Frames.Remove(icon.Sprite);
                 if (icon.Sprite != null) UnityEngine.Object.Destroy(icon.Sprite);
                 if (icon.Texture != null) UnityEngine.Object.Destroy(icon.Texture);
             }
-            Frames.Clear();
-            Composed.Clear();
         }
 
         private static void ApplyPlayerImage(Incoming message)
@@ -353,8 +352,7 @@ namespace WbMcBridge
                     icon.Texture.SetPixels32(small);
                     icon.Texture.Apply(false, false);
                     // 贴图对象本身没变，Capture 的 Sprite 缓存要失效后才会把新皮肤传给其他玩家。
-                    Frames.Clear();
-                    Composed.Clear();
+                    if (icon.Sprite != null) Frames.Remove(icon.Sprite);
                 }
                 return;
             }

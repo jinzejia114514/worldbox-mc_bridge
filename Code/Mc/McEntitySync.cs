@@ -1,12 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 
 /// <summary>
-/// 把 WorldBox 的单位同步成玩家附近的 MC 生物（当前统一用兔子 + 头顶命名牌）。
+/// 把 WorldBox 的单位同步成玩家附近的 MC 生物（按资产映射外观和命名牌）。
 ///
 /// 每个连接一个实例。只同步玩家附近一定范围内、活着的单位，
 /// 数量有上限；单位死亡或走远就 remove_entities，走回来会重新生成。
@@ -229,7 +228,7 @@ public sealed class McEntitySync
     }
 
     /// <summary>清空（换图/退出时把已生成的生物都去掉）</summary>
-    public void Clear(NetworkStream s)
+    public void Clear(Stream s)
     {
         if (_liveViewActive)
         {
@@ -287,7 +286,7 @@ public sealed class McEntitySync
     /// 那是玩家本人，不能再变成一只兔子出现在他自己眼前。</para>
     /// </summary>
     public void Update(
-        NetworkStream s, WbFrame frame,
+        Stream s, WbFrame frame,
         double px, double py, double pz,
         float[] yGrid, int mapW, int mapH, int blocksPerTile,
         double radiusBlocks, int maxEntities, long selfUnitId, short[] waterTop = null)
@@ -312,7 +311,7 @@ public sealed class McEntitySync
     /// 职业和真实幼年状态；普通模式、其他种族保持原有外观。</para>
     /// </summary>
     public void Update(
-        NetworkStream s, WbFrame frame, IReadOnlyList<WbActor> actors,
+        Stream s, WbFrame frame, IReadOnlyList<WbActor> actors,
         double px, double py, double pz,
         float[] yGrid, int mapW, int mapH, int blocksPerTile,
         double radiusBlocks, int maxEntities, long selfUnitId, short[] waterTop = null)
@@ -328,7 +327,7 @@ public sealed class McEntitySync
     /// 用来启用人形人类的职业与真实幼年外观；其余入口不改变外观。
     /// </summary>
     private void UpdateCore(
-        NetworkStream s, WbFrame frame, IReadOnlyList<WbActor> actors,
+        Stream s, WbFrame frame, IReadOnlyList<WbActor> actors,
         double px, double py, double pz,
         float[] yGrid, int mapW, int mapH, int blocksPerTile,
         double radiusBlocks, int maxEntities, long selfUnitId,
@@ -669,7 +668,7 @@ public sealed class McEntitySync
     /// 同步 WorldBox 投射物和爆炸的视觉表现：每个采样快照只发一次附近粒子，
     /// 不把这些效果变成可交互实体，也不改变 WorldBox 的伤害结算。
     /// </summary>
-    private void ProcessEffects(NetworkStream s, WbFrame frame,
+    private void ProcessEffects(Stream s, WbFrame frame,
         double px, double py, double pz,
         float[] yGrid, int mapW, int mapH, int blocksPerTile,
         double radiusBlocks, double radiusSq)
@@ -746,7 +745,7 @@ public sealed class McEntitySync
     }
 
     /// <summary>烟花是独立事件：只发 Minecraft 烟花粒子，不当作 TNT 或爆炸处理。</summary>
-    private void ProcessFireworks(NetworkStream s, WbFrame frame,
+    private void ProcessFireworks(Stream s, WbFrame frame,
         double px, double pz, float[] yGrid, int mapW, int mapH, int blocksPerTile, double radiusBlocks)
     {
         List<WbFirework> list = frame != null ? frame.fireworks : null;
@@ -786,7 +785,7 @@ public sealed class McEntitySync
     /// 一条由白色烟雾粒子组成的旋转漏斗，形状参考天境的机遇旋风（Whirlwind）。
     /// 每 50 ms 采一次，粒子位置按当前时间旋转；只发粒子，不创建服务端实体。
     /// </summary>
-    private void ProcessTornadoes(NetworkStream s, WbFrame frame,
+    private void ProcessTornadoes(Stream s, WbFrame frame,
         double px, double pz, float[] yGrid, int mapW, int mapH, int blocksPerTile, double radiusBlocks)
     {
         List<WbTornado> list = frame != null ? frame.tornadoes : null;
@@ -977,7 +976,7 @@ public sealed class McEntitySync
         RemoveStaleTornadoEntities(s, gen);
     }
 
-    private void RemoveStaleTornadoEntities(NetworkStream s, long gen)
+    private void RemoveStaleTornadoEntities(Stream s, long gen)
     {
         if (_tornadoEntities.Count == 0)
         {
@@ -1008,7 +1007,7 @@ public sealed class McEntitySync
     }
 
     /// <summary>爆炸后 500 ms 继续喷少量烟和余烬，避免只在首帧出现一个很小的爆点。</summary>
-    private void ProcessBlastLinger(NetworkStream s)
+    private void ProcessBlastLinger(Stream s)
     {
         if (_lingering.Count == 0)
         {
@@ -1047,7 +1046,7 @@ public sealed class McEntitySync
         }
     }
 
-    private void ProcessCreatureSounds(NetworkStream s, WbFrame frame,
+    private void ProcessCreatureSounds(Stream s, WbFrame frame,
         double px, double py, double pz,
         float[] yGrid, int mapW, int mapH, int blocksPerTile, double radiusSq)
     {
@@ -1109,7 +1108,7 @@ public sealed class McEntitySync
     /// 新流按起始坐标做距离筛选，并屏蔽来源单位正是该玩家自己的化身；
     /// 已接受的流持续转发到自然结束。
     /// </summary>
-    private void ProcessAudioStreams(NetworkStream s, double px, double py, double pz,
+    private void ProcessAudioStreams(Stream s, double px, double py, double pz,
         float[] yGrid, int mapW, int mapH, int blocksPerTile, double radiusSq, long selfUnitId)
     {
         if (!_liveViewActive)
@@ -1189,7 +1188,7 @@ public sealed class McEntitySync
         }
     }
 
-    private static void SendAudioStart(NetworkStream s, int streamId, int sampleRate)
+    private static void SendAudioStart(Stream s, int streamId, int sampleRate)
     {
         McWire.Send(s, McWire.Frame(LiveCustomPayloadPacket, b =>
         {
@@ -1200,7 +1199,7 @@ public sealed class McEntitySync
         }));
     }
 
-    private static void SendAudioChunk(NetworkStream s, int streamId, byte[] pcm)
+    private static void SendAudioChunk(Stream s, int streamId, byte[] pcm)
     {
         McWire.Send(s, McWire.Frame(LiveCustomPayloadPacket, b =>
         {
@@ -1212,7 +1211,7 @@ public sealed class McEntitySync
         }));
     }
 
-    private static void SendAudioEnd(NetworkStream s, int streamId)
+    private static void SendAudioEnd(Stream s, int streamId)
     {
         McWire.Send(s, McWire.Frame(LiveCustomPayloadPacket, b =>
         {
@@ -1222,18 +1221,18 @@ public sealed class McEntitySync
         }));
     }
 
-    private static void Particle(NetworkStream s, double x, double y, double z, int type, int count)
+    private static void Particle(Stream s, double x, double y, double z, int type, int count)
     {
         Particle(s, x, y, z, type, count, 0.10f, 0.02f, false);
     }
 
-    private static void Particle(NetworkStream s, double x, double y, double z, int type, int count,
+    private static void Particle(Stream s, double x, double y, double z, int type, int count,
         float spread, float speed)
     {
         Particle(s, x, y, z, type, count, spread, speed, true);
     }
 
-    private static void Particle(NetworkStream s, double x, double y, double z, int type, int count,
+    private static void Particle(Stream s, double x, double y, double z, int type, int count,
         float spread, float speed, bool longDistance)
     {
         McWire.Send(s, McWire.Frame(41, b =>
@@ -1254,7 +1253,7 @@ public sealed class McEntitySync
     /// <summary>
     /// radius 是 Minecraft 方块半径。按半径发多个环/多个位置，不再只围绕爆炸中心发一包。
     /// </summary>
-    private static void ExplosionParticles(NetworkStream s, double x, double y, double z, float radius)
+    private static void ExplosionParticles(Stream s, double x, double y, double z, float radius)
     {
         float r = Math.Max(1f, radius);
         int bands = Math.Max(1, Math.Min(8, (int)Math.Ceiling(r / 12f)));
@@ -1306,14 +1305,14 @@ public sealed class McEntitySync
         }
     }
 
-    private static void FireworkParticles(NetworkStream s, double x, double y, double z)
+    private static void FireworkParticles(Stream s, double x, double y, double z)
     {
         Particle(s, x, y, z, 29, 24, 1.15f, 0.32f); // firework sparks
         Particle(s, x, y, z, 39, 1, 0.0f, 0.0f);    // flash
         Particle(s, x, y, z, 19, 14, 0.85f, 0.18f); // end_rod trails
     }
 
-    private static void Explosion(NetworkStream s, double x, double y, double z, float radius)
+    private static void Explosion(Stream s, double x, double y, double z, float radius)
     {
         McWire.Send(s, McWire.Frame(32, b =>
         {
@@ -1343,7 +1342,7 @@ public sealed class McEntitySync
     /// <c>_lastEventRound</c> 上，只处理更大的。不去重的话，同一发受击会在窗口的
     /// 每一轮里重播一次，单位会一直闪红。</para>
     /// </summary>
-    private void ConsumeEvents(NetworkStream s, WbFrame frame, long nowMs)
+    private void ConsumeEvents(Stream s, WbFrame frame, long nowMs)
     {
         List<WbEvent> events = frame != null ? frame.events : null;
         if (events == null || events.Count == 0)
@@ -1373,7 +1372,7 @@ public sealed class McEntitySync
                 // 服务端按 DyingUntil 延迟 remove_entities，等动画结束后再删。
                 if (ev.kind == 2)
                 {
-                    if (sp.DyingUntil > nowMs)
+                    if (sp.DyingUntil != 0)
                     {
                         continue;
                     }
@@ -1387,7 +1386,7 @@ public sealed class McEntitySync
             {
                 // 死亡：客户端收到 entity_status(3) 会播死亡音效并进入倒地姿态。
                 // 已经在死就别重复发，免得每次采样都重置一次死亡计时。
-                if (sp.DyingUntil > nowMs)
+                if (sp.DyingUntil != 0)
                 {
                     continue;
                 }
@@ -1397,7 +1396,7 @@ public sealed class McEntitySync
             }
             else
             {
-                if (sp.DyingUntil > nowMs)
+                if (sp.DyingUntil != 0)
                 {
                     continue;       // 尸体上不用再演受击
                 }
@@ -1425,7 +1424,7 @@ public sealed class McEntitySync
     {
         int wx = (int)Math.Floor(bx);
         int wz = (int)Math.Floor(bz);
-        double y = McChunkBody.SurfaceAt(yGrid, mapW, mapH, wx, wz, scale) + 1.0;
+        double y = McChunkBody.SurfaceAt(yGrid, mapW, mapH, wx, wz, scale, waterTop) + 1.0;
         int top = McChunkBody.WaterTopAt(waterTop, mapW, mapH, wx / scale, wz / scale);
         if (top != McChunkBody.NoWater)
         {
@@ -1445,7 +1444,7 @@ public sealed class McEntitySync
         width = Math.Max(0.4f, height * aspect * 0.68f);
     }
 
-    private static void SendViewFrame(NetworkStream s, int entityId, WbActor a)
+    private static void SendViewFrame(Stream s, int entityId, WbActor a)
     {
         if (a == null)
         {
@@ -1454,7 +1453,7 @@ public sealed class McEntitySync
         SendViewFrame(s, entityId, a.view, a.flip);
     }
 
-    private static void SendViewFrame(NetworkStream s, int entityId, byte[] view, bool flip)
+    private static void SendViewFrame(Stream s, int entityId, byte[] view, bool flip)
     {
         if (view == null || view.Length != WbMcBridge.LiveView.Bytes)
         {
@@ -1470,7 +1469,7 @@ public sealed class McEntitySync
         }));
     }
 
-    private static void UpdateLiveView(NetworkStream s, WbActor a, Spawned sp)
+    private static void UpdateLiveView(Stream s, WbActor a, Spawned sp)
     {
         if (a.view != null)
         {
@@ -1497,7 +1496,7 @@ public sealed class McEntitySync
     /// interaction 不是 LivingEntity，因此单独发 LiveView 闪红 op 5 和受伤音效实体包。
     /// 回血只发轻微粒子，不发受击包。
     /// </summary>
-    private static void UpdateHurtFeedback(NetworkStream s, WbActor a, Spawned sp)
+    private static void UpdateHurtFeedback(Stream s, WbActor a, Spawned sp)
     {
         if (sp == null || a == null)
         {
@@ -1528,7 +1527,7 @@ public sealed class McEntitySync
         sp.MaxHp = a.max_hp;
     }
 
-    private static void SendLiveHurtFlash(NetworkStream s, int entityId)
+    private static void SendLiveHurtFlash(Stream s, int entityId)
     {
         McWire.Send(s, McWire.Frame(LiveCustomPayloadPacket, b =>
         {
@@ -1538,7 +1537,7 @@ public sealed class McEntitySync
         }));
     }
 
-    private static void SendLiveDeath(NetworkStream s, int entityId)
+    private static void SendLiveDeath(Stream s, int entityId)
     {
         McWire.Send(s, McWire.Frame(LiveCustomPayloadPacket, b =>
         {
@@ -1552,7 +1551,7 @@ public sealed class McEntitySync
     /// RPG 人类村民的增量外观更新：只在职业或幼年状态真正变化时补发对应元数据，
     /// 不重生成实体、不改名称、不动位置/移动包。其他种族直接跳过。
     /// </summary>
-    private static void UpdateRpgHumanVillager(NetworkStream s, WbActor a, Spawned sp)
+    private static void UpdateRpgHumanVillager(Stream s, WbActor a, Spawned sp)
     {
         if (sp == null || sp.VillagerType < 0 || !EntityMap.IsHuman(a.race))
         {

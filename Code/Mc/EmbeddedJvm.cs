@@ -17,6 +17,7 @@ namespace WbMcBridge.Mc
         delegate IntPtr Method(IntPtr env, IntPtr type, string name, string signature);
         delegate IntPtr Bytes(IntPtr env, int length);
         delegate void Fill(IntPtr env, IntPtr array, int offset, int count, byte[] data);
+        delegate void ReadBytes(IntPtr env, IntPtr array, int offset, int count, [Out] byte[] data);
         delegate void Release(IntPtr env, IntPtr obj);
         delegate int Invoke(IntPtr env, IntPtr cls, IntPtr method, long[] args);
         delegate IntPtr Pending(IntPtr env);
@@ -68,6 +69,18 @@ namespace WbMcBridge.Mc
                 foreach (var ptr in pins) if (ptr!=IntPtr.Zero) Marshal.FreeHGlobal(ptr);
                 Marshal.FreeHGlobal(args.options);
             }
+            BindHost();
+        }
+        delegate int Attach(IntPtr vm,out IntPtr threadEnv,IntPtr args);
+        internal EmbeddedJvm AttachTerrainThread()
+        {
+            var thread=new EmbeddedJvm {vm=vm};
+            if (Slot<Attach>(vm,7)(vm,out thread.env,IntPtr.Zero)!=0) throw new InvalidOperationException("Attach terrain thread");
+            thread.BindHost();
+            return thread;
+        }
+        void BindHost()
+        {
             cls=Slot<Find>(env,6)(env,"Host"); Check("Host");
             method=Slot<Method>(env,113)(env,cls,"call","(I[B)I"); Check("Host.call");
         }
@@ -77,11 +90,16 @@ namespace WbMcBridge.Mc
             IntPtr bytes=Slot<Bytes>(env,176)(env,data.Length); Check("NewByteArray");
             try
             {
-                if (data.Length>0) Slot<Fill>(env,208)(env,bytes,0,data.Length,data);
+                if (op!=7 && data.Length>0) Slot<Fill>(env,208)(env,bytes,0,data.Length,data);
                 Check("SetByteArrayRegion");
                 int result=Slot<Invoke>(env,131)(env,cls,method,new long[]{op,bytes.ToInt64()});
                 Check("CallStaticIntMethodA");
                 if (result<0) throw new InvalidOperationException("Host operation "+op+" failed; see Server/run/host.log");
+                if (op==7 && result>0) {
+                    if (result>data.Length) throw new InvalidDataException("Player snapshot overflow");
+                    Slot<ReadBytes>(env,200)(env,bytes,0,result,data);
+                    Check("GetByteArrayRegion");
+                }
                 return result;
             }
             finally { Slot<Release>(env,23)(env,bytes); }

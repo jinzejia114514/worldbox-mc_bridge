@@ -308,6 +308,10 @@ namespace WbMcBridge
         }
 
         /// <summary>玩家下线：单位消失，空王国一并收掉</summary>
+        internal static void FlushRemoved()
+        {
+            if (MapBox.instance!=null) KillDoomed(MapBox.instance);
+        }
         private static void KillDoomed(MapBox world)
         {
             Entry[] gone;

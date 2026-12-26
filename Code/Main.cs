@@ -213,8 +213,9 @@ namespace WbMcBridge
                     return;
                 }
 
-                // 第一阶段原版服只接地形；旧单位采集和限速仅供基岩版使用。
-                WbSnapshot.WantActors = BeServer.PlayersInGame > 0;
+                // 原版服务端快照只含值；玩家化身和单位采集留在 Unity 主线程。
+                bool javaOnline = _embeddedMinecraft != null && _embeddedMinecraft.ApplyPlayers();
+                WbSnapshot.WantActors = javaOnline || BeServer.PlayersInGame > 0;
                 WbSpeedCap.Enabled = WbSnapshot.WantActors;
 
                 // MC 玩家在 WorldBox 里的人类化身（主线程）
