@@ -16,6 +16,10 @@ namespace WbMcBridge.Mc
         readonly AutoResetEvent wake = new AutoResetEvent(false);
         readonly EmbeddedJvm jvm = new EmbeddedJvm();
         static EmbeddedMinecraftServer active;
+        DimensionMaps maps;
+        volatile bool away;
+        volatile bool ready;
+        float nextMap;
         Thread worker;
         volatile bool stopping, failed, saved;
         volatile int epoch;
@@ -43,6 +47,7 @@ namespace WbMcBridge.Mc
         internal void Start()
         {
             active=this;
+            EndSky.Install(hooks);
             hooks.Patch(AccessTools.Method(typeof(SaveManager),"loadData",new[]{typeof(SavedMap),typeof(string)}),
                 prefix:new HarmonyMethod(typeof(EmbeddedMinecraftServer),nameof(Load)));
             hooks.Patch(AccessTools.Method(typeof(MapBox),"generateNewMap",Type.EmptyTypes),
@@ -53,16 +58,86 @@ namespace WbMcBridge.Mc
                 postfix:new HarmonyMethod(typeof(EmbeddedMinecraftServer),nameof(Moved)));
             hooks.Patch(AccessTools.Method(typeof(SavedMap),"create",Type.EmptyTypes),
                 postfix:new HarmonyMethod(typeof(EmbeddedMinecraftServer),nameof(FilterSave)));
+            hooks.Patch(AccessTools.Method(typeof(SaveManager),"saveMapData",new[]{typeof(string),typeof(bool)}),
+                prefix:new HarmonyMethod(typeof(EmbeddedMinecraftServer),nameof(Saving)));
+            hooks.Patch(AccessTools.Method(typeof(WorldBehaviourOcean),"updateOcean"),
+                prefix:new HarmonyMethod(typeof(EmbeddedMinecraftServer),nameof(AllowOcean)));
             Application.quitting+=Stop;
             Application.wantsToQuit+=ConfirmQuit;
             worker=new Thread(Run,4*1024*1024){IsBackground=true,Name="WBMC embedded"};
             worker.Start();
         }
-        static void Load(string __1) { active.Switch(__1); }
+        internal static bool InEnd { get { return active!=null && active.maps!=null && active.maps.IsEnd; } }
+        static bool AllowOcean() { return !InEnd; }
+        static bool Saving(string __0,bool __1,ref SavedMap __result)
+        {
+            var maps=active.maps;
+            if (maps==null || maps.Internal || maps.Current==0) return true;
+            __result=maps.SaveAway(__0,__1);
+            return false;
+        }
+        internal static void Travel(int index)
+        {
+            var a=active;
+            if(a==null || !a.ready || a.loading || a.maps==null || SmoothLoader.isLoading()) {
+                WorldTip.showNow("请等待 MC 桥接地图加载完成",false,"top"); return;
+            }
+            if(a.maps.Current==index) return;
+            try {
+                a.away=true;
+                a.players.RemoveAvatars();
+                a.maps.Travel(index);
+                if(!InEnd) EndSky.Restore();
+                a.SendMaps();
+            } catch(Exception e) {
+                a.away=a.maps.Current!=0;
+                Main.Log("[maps] switch failed: "+e);
+                WorldTip.showNow("地图切换失败，详见 mod.log",false,"top");
+            }
+        }
+        internal bool TickMaps(float now)
+        {
+            if(loading || SmoothLoader.isLoading() || MapBox.instance==null || MapBox.width<=0) return true;
+            if(maps==null) {
+                maps=new DimensionMaps(root);
+                try { maps.Open(source); }
+                catch(Exception e) { Main.Log("[maps] open failed: "+e); WorldTip.showNow("副地图读取失败，详见 mod.log",false,"top"); }
+            }
+            if(!maps.Ready) return true;
+            if(!away) return false;
+            if(now>=nextMap) {
+                nextMap=now+1;
+                if(maps.Sample()) SendMaps();
+            }
+            return true;
+        }
+        void SendMaps()
+        {
+            var snapshot=maps.Snapshot();
+            Enqueue(()=> { if(opened) jvm.Call(9,snapshot); });
+        }
+        static void Load(string __1)
+        {
+            if(active.maps!=null && active.maps.Transition) { active.loading=true; return; }
+            active.Switch(__1);
+        }
         static void Generate() { active.Switch(null); }
-        static void Finish() { active.loading=false; DirtyTiles.MarkAll(); }
+        static void Finish()
+        {
+            if(active.maps!=null && active.maps.Transition) {
+                active.maps.Finish();
+                active.away=active.maps.Current!=0;
+                active.next=0;
+            }
+            active.loading=false;
+            DirtyTiles.MarkAll();
+        }
         void Switch(string path)
         {
+            EndSky.Restore();
+            ready=false;
+            if(maps!=null) { maps.Dispose(); maps=null; }
+            away=false;
             players.RemoveAvatars();
             epoch++; loading=true; source=path; saved=!string.IsNullOrEmpty(path); warned=false;
             sent=-1; next=0;
@@ -75,8 +150,18 @@ namespace WbMcBridge.Mc
             if (name!="map.wbox" && name!="map.wbax") return;
             string folder=Path.GetDirectoryName(Path.GetFullPath(__1));
             if (folder.IndexOf("workshop_upload",StringComparison.OrdinalIgnoreCase)>=0) return;
-            if (active==null || active.loading || active.stopping || active.failed) return;
-            active.Save(folder);
+            if (active==null || active.loading || active.stopping) return;
+            if(active.maps!=null && active.maps.Internal) { active.maps.Moved(folder); return; }
+            if(active.maps==null || !active.maps.Ready) return;
+            try {
+                active.maps.SaveSides(folder);
+                if(active.failed) throw new IOException("Minecraft unavailable");
+                if(active.away) active.SendMaps();
+                active.Save(folder);
+            } catch(Exception e) {
+                Main.Log("[maps] save failed: "+e);
+                WorldTip.showNow("三图存档未完整保存，请查看 mod.log",false,"top");
+            }
         }
         void Save(string folder)
         {
@@ -103,9 +188,11 @@ namespace WbMcBridge.Mc
             if (stopping) return;
             Application.quitting-=Stop; Application.wantsToQuit-=ConfirmQuit;
             hooks.UnpatchSelf(); active=null;
+            EndSky.Restore();
             players.RemoveAvatars();
             stopping=true; wake.Set();
             if (worker!=null && worker.IsAlive && !worker.Join(30000)) Main.Log("[embedded] stop timed out");
+            if(maps!=null) maps.Dispose();
         }
         void Enqueue(Action job) { lock(jobs) jobs.Enqueue(job); wake.Set(); }
         void Close()
@@ -127,7 +214,7 @@ namespace WbMcBridge.Mc
                     else if (stopping) break;
                     else if (!opened) wake.WaitOne();
                     else if (!wake.WaitOne(players.Online ? McServer.EntityTickMs : 150)) {
-                        try { players.Pulse(jvm,feed.Current); }
+                        try { players.Pulse(jvm,feed.Current,away); }
                         catch (Exception e) { Main.Log("[embedded] entity sync failed: "+e); players.Close(); }
                     }
                 }
@@ -144,24 +231,27 @@ namespace WbMcBridge.Mc
                 Interlocked.CompareExchange(ref pending,1,0)!=0) return;
             int generation=epoch, scale=McProjection.Current.Scale;
             string path=source;
+            var dimensions=sent<0 ? maps.Snapshot() : null;
             // WbSnapshot reuses these arrays after three frames. Materialize on the Unity thread.
             var frame=new WbFrame { w=f.w,h=f.h,seq=f.seq,kinds=new List<string>(f.kinds),biomes=new List<string>(f.biomes),
                 tilesBytes=(byte[])f.tilesBytes.Clone(), heightsBytes=(byte[])f.heightsBytes.Clone(),
                 basesBytes=(byte[])f.basesBytes.Clone(),propsBytes=(byte[])f.propsBytes.Clone(),biomesBytes=(byte[])f.biomesBytes.Clone() };
             sent=f.seq; next=now+1f;
             Enqueue(()=> {
-                try { if (generation==epoch && !stopping) Sync(frame,scale,path); }
+                try { if (generation==epoch && !stopping) Sync(frame,scale,path,dimensions,generation); }
                 finally { Interlocked.Exchange(ref pending,0); }
             });
         }
-        void Sync(WbFrame f,int scale,string path)
+        void Sync(WbFrame f,int scale,string path,byte[] dimensions,int generation)
         {
             var terrain=new TerrainSource(f,scale);
             if (!opened) {
                 feed.Reset(terrain);
                 jvm.Call(6,terrain.Settings());
+                jvm.Call(9,dimensions);
                 opened=true;
                 jvm.Call(1,path);
+                ready=generation==epoch;
                 var bounds=terrain.Bounds;
                 Main.Log("[embedded] ready :25565 map="+bounds.Width+"x"+bounds.Depth+" side="+bounds.Side+" seq="+f.seq);
                 return;

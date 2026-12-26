@@ -191,6 +191,7 @@ namespace WbMcBridge
 
             try
             {
+                if (_embeddedMinecraft != null && _embeddedMinecraft.TickMaps(now)) return;
                 // Unity 主线程：消费客户端回传的玩家 32×32 贴图，再构建本帧的可见单位。
                 LiveView.Tick();
                 // 从 FMOD 混音线程的环形缓冲取 PCM，发布成 wbmc:sound 数据包。

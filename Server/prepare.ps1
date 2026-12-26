@@ -14,7 +14,7 @@ try {
     & "$Jdk/bin/javac.exe" -encoding UTF-8 -d runtime/host Host.java Verify.java
     if($LASTEXITCODE){throw 'Host compilation failed'}
     $libs=(Get-ChildItem runtime/libraries -Recurse -Filter '*.jar').FullName -join ';'
-    & "$Jdk/bin/javac.exe" -proc:none -encoding UTF-8 -classpath "runtime/host;runtime/local-1.21.1.jar;$libs" -d runtime/game Session.java Terrain.java Mirrors.java WbmcPayload.java WbmcChannels.java ChannelCheck.java
+    & "$Jdk/bin/javac.exe" -proc:none -encoding UTF-8 -classpath "runtime/host;runtime/local-1.21.1.jar;$libs" -d runtime/game Session.java Terrain.java Realms.java Stronghold.java Mirrors.java WbmcPayload.java WbmcChannels.java ChannelCheck.java
     if($LASTEXITCODE){throw 'Game adapter compilation failed'}
     & "$Jdk/bin/java.exe" -Xverify:all "-Dlog4j.configurationFile=$PSScriptRoot/log4j2.xml" "-Duser.dir=$PSScriptRoot/runtime/build" -cp "$PSScriptRoot/runtime/host" Verify
     if($LASTEXITCODE){throw 'Adapter verification failed'}

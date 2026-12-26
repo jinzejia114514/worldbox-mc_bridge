@@ -12,7 +12,7 @@ public final class Host {
     private static final PrintStream out = System.out, err = System.err;
     private static URLClassLoader loader;
     private static Method exchange;
-    public static volatile byte[] registration;
+    public static volatile byte[] registration, dimensions;
     private record Request(int key, java.util.concurrent.CompletableFuture<byte[]> result) {}
     private static final java.util.concurrent.BlockingQueue<Request> requests = new java.util.concurrent.LinkedBlockingQueue<>();
     public static volatile int width,depth,spawnX,spawnY,spawnZ;
@@ -41,6 +41,11 @@ public final class Host {
         var thread = Thread.currentThread();
         var original = thread.getContextClassLoader();
         try {
+            if (op == 9 && loader == null) {
+                if (data.length != 2*128*128) throw new IOException("Missing WorldBox dimension grids");
+                dimensions=data;
+                return 0;
+            }
             if (op == 6) {
                 var b=ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
                 width=b.getInt(); depth=b.getInt(); spawnX=b.getInt(); spawnY=b.getInt(); spawnZ=b.getInt();

@@ -31,6 +31,11 @@ public final class Terrain {
         var level=server.I();
         level.C_().c(width/2.0,depth/2.0);
         level.C_().a((double)side);
+        var end=server.a(dcw.j);
+        if(end!=null) {
+            end.C_().c(0,0);
+            end.C_().a(256.0);
+        }
     }
     public static void join(aur players,vt connection,aqv player) {
         if (connection.d() instanceof InetSocketAddress address && address.getAddress().isLoopbackAddress()
@@ -51,6 +56,7 @@ public final class Terrain {
     }
     private static final class Record {
         byte[] base, last;
+        boolean stronghold;
         final BitSet residue=new BitSet(), edits=new BitSet();
         Record(byte[] bytes) { base=last=bytes; }
     }
@@ -84,9 +90,14 @@ public final class Terrain {
                 if (section.a(lx,ly,lz)!=wanted) section.a(lx,ly,lz,wanted,false);
             }
         }
+        Record record=new Record(pack(raw));
+        if(Stronghold.intersects(bx,bz)) {
+            Stronghold.build(chunk,null);
+            record.stronghold=true;
+        }
         dyy.a(chunk,EnumSet.of(dyy.a.b,dyy.a.d,dyy.a.e,dyy.a.f));
         chunk.b(false); chunk.a(true);
-        chunks.put(key,new Record(pack(raw)));
+        chunks.put(key,record);
     }
     // Do not start a new lava-water reaction halfway through a terrain transaction.
     public static void place(dtc block,dcw level,jd pos,dtc old,boolean piston,dvi chunk) {
@@ -153,9 +164,14 @@ public final class Terrain {
         r.residue.set(i,natural && (fluid(now) || reaction(now)));
     }
     public static void load(dvi chunk) {
-        if (chunk.F().af()!=dcw.h) return;
+        if (chunk.F().af()!=dcw.h) { Realms.load(chunk); return; }
         int key=key(chunk); Record r=chunks.get(key);
         if (r==null) return;
+        if(!r.stronghold && Stronghold.intersects(x(key)*16,z(key)*16)) {
+            writing.set(true);
+            try { Stronghold.build(chunk,r.edits); r.stronghold=true; }
+            finally { writing.set(false); }
+        }
         if (dirty.remove(key)) refresh((aqu)chunk.F(),key,r);
         if (cleanup.remove(key)) clean((aqu)chunk.F(),key,r);
         scheduleCanopy(chunk,key,r);
@@ -205,7 +221,9 @@ public final class Terrain {
                     var wanted=state(after,i);
                     if (before.get(i)!=after.get(i) && (fluid(state(before,i)) || fluid(wanted))) waterChanged=true;
                     if (r.edits.get(i)) continue;
-                    var p=pos(k,i); var actual=level.a_(p);
+                    var p=pos(k,i);
+                    if(r.stronghold && Stronghold.protects(p.u(),p.v(),p.w())) continue;
+                    var actual=level.a_(p);
                     if (preserveLeaf(actual,state(before,i))) continue;
                     if (actual!=wanted && level.a(p,wanted,2|16|32)) {
                         count++;
@@ -231,7 +249,9 @@ public final class Terrain {
         try {
             for (int i=r.residue.nextSetBit(0); i>=0; i=r.residue.nextSetBit(i+1)) {
                 if (r.edits.get(i)) continue;
-                var p=pos(k,i); var actual=level.a_(p); var wanted=state(original,i);
+                var p=pos(k,i);
+                if(r.stronghold && Stronghold.protects(p.u(),p.v(),p.w())) continue;
+                var actual=level.a_(p); var wanted=state(original,i);
                 if ((fluid(actual)||reaction(actual)) && actual!=wanted && level.a(p,wanted,2|16|32)) count++;
             }
             r.residue.clear();
@@ -254,6 +274,7 @@ public final class Terrain {
         }
         // Optional trailer. Older readers stop after the last chunk.
         out.writeByte(WATER_REVISION);
+        for(var e:snapshot.entrySet()) if(e.getValue().stronghold) out.writeInt(e.getKey());
     }
     static void read(DataInputStream in) throws IOException {
         if (in.readInt()!=FORMAT || in.readInt()!=width || in.readInt()!=depth) throw new IOException("Requires a matching full-map save");
@@ -271,5 +292,11 @@ public final class Terrain {
         }
         // Recheck old local shore heights on demand, preserving player edits.
         if (in.read()!=WATER_REVISION) dirty.addAll(chunks.keySet());
+        for(int b;(b=in.read())>=0;) {
+            int key=(b<<24)|(in.readUnsignedByte()<<16)|in.readUnsignedShort();
+            Record r=chunks.get(key);
+            if(r==null || !Stronghold.intersects(x(key)*16,z(key)*16)) throw new IOException("Bad stronghold chunk");
+            r.stronghold=true;
+        }
     }
 }

@@ -15,7 +15,7 @@ namespace WbMcBridge.Mc
             internal readonly MemoryStream Output = new MemoryStream();
             internal long LastHit;
             internal double X, Y, Z;
-            internal bool Started;
+            internal bool Started, Paused;
 
             internal View(int id, string name)
             {
@@ -87,10 +87,10 @@ namespace WbMcBridge.Mc
 
         // Mirrors.collect always writes a count, even with no players. A payload is a
         // bounded slice of the same custom_payload body that the C# protocol server reads.
-        internal void Pulse(EmbeddedJvm vm, TerrainSource src)
+        internal void Pulse(EmbeddedJvm vm, TerrainSource src, bool away)
         {
             int length = vm.Call(7, bytes);
-            var frame = Main.LatestFrame;
+            var frame = away ? null : Main.LatestFrame;
             using (var input = new MemoryStream(bytes, 0, length, false))
             using (var r = new BinaryReader(input))
             {
@@ -144,7 +144,10 @@ namespace WbMcBridge.Mc
                     int hits = r.ReadInt32(), messages = r.ReadInt32();
                     if (hits < 0 || hits > 32 || messages < 0 || messages > 256)
                         throw new InvalidDataException("Bad player event counts");
-                    for (int i = 0; i < hits; i++) view.Hit(r.ReadInt32());
+                    for (int i = 0; i < hits; i++) {
+                        int target = r.ReadInt32();
+                        if (!away) view.Hit(target);
+                    }
                     for (int i = 0; i < messages; i++)
                     {
                         int n = r.ReadInt32();
@@ -153,6 +156,8 @@ namespace WbMcBridge.Mc
                             McServer.HandleCustomPayload(view.Dh, body, view.Entities);
                         input.Position += n;
                     }
+                    if (away && !view.Paused) view.Entities.Clear(output);
+                    view.Paused = away;
                     if (frame != null)
                         src.Entities(view.Entities, output, frame, view.X, view.Y, view.Z);
                     if (output.Length > id.Length) vm.Call(8, output.ToArray());

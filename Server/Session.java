@@ -17,7 +17,9 @@ public final class Session {
  private static void open(String source)throws Exception {
   work=Files.createTempDirectory(run,"session-");world=work.resolve("world");
   if(!source.isEmpty()){Path snapshot=Path.of(source).resolve("wbmc");if(Files.isRegularFile(snapshot.resolve("wb-base.gz"))) {
-   copy(snapshot,world);try(var in=new DataInputStream(new GZIPInputStream(Files.newInputStream(world.resolve("wb-base.gz"))))){Terrain.read(in);}
+   copy(snapshot,world);
+   Realms.read(world);
+   try(var in=new DataInputStream(new GZIPInputStream(Files.newInputStream(world.resolve("wb-base.gz"))))){Terrain.read(in);}
   }}
   net.minecraft.server.Main.main(new String[]{"--nogui","--universe",work.toString(),"--world","world"});
   if(server==null)throw new IOException("Server didn't start");long limit=System.nanoTime()+TimeUnit.SECONDS.toNanos(100);
@@ -26,6 +28,7 @@ public final class Session {
  private static void save(Path dir)throws Exception {
   server.b(true,true,true);Path next=Files.createTempDirectory(dir,".wbmc-"),old=dir.resolve("wbmc-old-"+UUID.randomUUID()),target=dir.resolve("wbmc");copy(world,next);
   try(var out=new DataOutputStream(new GZIPOutputStream(Files.newOutputStream(next.resolve("wb-base.gz"))))){Terrain.save(out);}
+  Realms.save(next);
   if(Files.exists(target)){Files.move(target,old);}
   try{Files.move(next,target);}catch(IOException e){if(Files.exists(old))Files.move(old,target);throw e;}
   if(Files.exists(old))discard(old);
@@ -35,7 +38,12 @@ public final class Session {
   if(op==4){if(server!=null){server.a(false);server.az().join(20000);if(server.az().isAlive())throw new IOException("Server still stopping");}if(work!=null)discard(work);return 0;}
   if(op==7)return Mirrors.collect(data);
   if(op==8){server.execute(()->Mirrors.deliver(server,data));return 0;}
-  var task=new FutureTask<Integer>(() -> {if(op==2)return Terrain.update(server.I(),data);if(op==3){save(Path.of(new String(data,StandardCharsets.UTF_8)));return 0;}throw new IOException("Unknown op "+op);});
+  var task=new FutureTask<Integer>(() -> {
+   if(op==9)return Realms.update(server,data);
+   if(op==2)return Terrain.update(server.I(),data);
+   if(op==3){save(Path.of(new String(data,StandardCharsets.UTF_8)));return 0;}
+   throw new IOException("Unknown op "+op);
+  });
   server.execute(task);return task.get(60,TimeUnit.SECONDS);
  }
 }

@@ -51,6 +51,20 @@ namespace WbMcBridge
             tip.textOnClick = Id;
             tip.textOnClickDescription = Id + "_tip";
             PowersTabExtension.AddPowerButton(tab, Group, button);
+            string[] names = { "主世界", "下界", "末地" };
+            string[] icons = { "continent", "box_world", "donut" };
+            for (int i = 0; i < names.Length; i++) {
+                int target = i;
+                string id = "wbmc_world_" + i;
+                LM.AddToCurrentLocale(id, "切换到" + names[i]);
+                LM.AddToCurrentLocale(id + "_tip", "在 WorldBox 中查看和编辑" + names[i] + "。保存游戏时三张地图一起保存。");
+                var icon = SpriteTextureLoader.getSprite("ui/new_world_templates_icons/template_" + icons[i]);
+                var travel = PowerButtonCreator.CreateSimpleButton(id, () => Mc.EmbeddedMinecraftServer.Travel(target), icon ?? TabIcon());
+                var help = travel.GetComponent<TipButton>() ?? travel.gameObject.AddComponent<TipButton>();
+                help.textOnClick = id;
+                help.textOnClickDescription = id + "_tip";
+                PowersTabExtension.AddPowerButton(tab, Group, travel);
+            }
             PowersTabExtension.UpdateLayout(tab);
             Main.Log("[settings] MC tab ready");
         }

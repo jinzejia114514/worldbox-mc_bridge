@@ -34,6 +34,8 @@ public final class ChannelCheck {
 
     public static void run() throws Exception {
         Host.width = Host.depth = 64;
+        // A saved world reads dimension grids before vanilla registers entity types.
+        Class.forName("Realms");
         ab.a();  // SharedConstants.tryDetectVersion
         akt.a(); // Bootstrap.bootStrap, needed by ClientboundCustomPayloadPacket
         for (int id = 264; id <= 460; id += 28) {
@@ -74,6 +76,34 @@ public final class ChannelCheck {
         Mirrors.collect(bytes, players);
         check(first.messages.isEmpty());
         checkTerrainSave();
+        checkDimensions();
+    }
+
+    private static void checkDimensions() {
+        byte[] grids=new byte[2*Realms.AREA];
+        check(Realms.top(grids,true,42,0)==44 && Realms.top(grids,true,100,0)==48);
+        check(Realms.top(grids,true,20,0)==0);
+        Arrays.fill(grids,Realms.AREA,grids.length,(byte)135);
+        check(Realms.top(grids,false,4,4)==0);
+        check(Realms.block(false,0,42).b()==dga.H);
+        check(Realms.block(false,0,0).b()==dga.F);
+        check(Realms.top(grids,true,0,0)==60);
+        check(Realms.top(grids,true,126,0)==0);
+        int top=Realms.top(grids,true,42,0);
+        check(Realms.block(true,top,top).b()==dga.I);
+        check(Realms.block(true,top,top-3).b()==dga.aV);
+        check(Realms.block(true,top,0).b()==dga.a);
+        for(int y=0;y<256;y++) check(Realms.block(true,0,y).b()==dga.a);
+        int frames=0;
+        for(int x=-21;x<=21;x++) for(int z=-14;z<=14;z++) {
+            check(Stronghold.protects(x+32,Stronghold.FLOOR+1,z+32));
+            var block=Stronghold.state(x,1,z);
+            if(block.b()==dga.fy) {
+                frames++;
+                check(block.c(din.b)==(x==2 ? ji.e : x==-2 ? ji.f : z==2 ? ji.c : ji.d));
+            }
+        }
+        check(frames==12 && !Stronghold.protects(32,64,32));
     }
 
     // Exercise unversioned and dry-river saves without opening a world.

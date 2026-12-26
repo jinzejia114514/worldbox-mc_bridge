@@ -10,14 +10,14 @@ public final class Verify {
             if (loader.loadClass("Host") != Host.class) throw new AssertionError("Detached Host");
             for (String name : new String[]{"net.minecraft.server.Main","net.minecraft.server.MinecraftServer",
                     "aur","ars","aru","arr","dwb","dvi","ahd","aab","zn","Session","Terrain",
-                    "WbmcChannels","WbmcPayload","Mirrors","Mirrors$1"}) {
+                    "WbmcChannels","WbmcPayload","Mirrors","Mirrors$1","Realms","Stronghold","dxb"}) {
                 Class<?> type = Class.forName(name, false, loader);
                 if (type.getClassLoader() != loader) throw new AssertionError(name);
                 type.getDeclaredMethods();
             }
             var out = System.out;
             loader.loadClass("ChannelCheck").getMethod("run").invoke(null);
-            out.println("PASS class verification, payload codecs, player batches, leaves and terrain save migration");
+            out.println("PASS class verification, payload codecs, player batches, leaves, terrain saves, dimensions and stronghold");
         }
     }
 }

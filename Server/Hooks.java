@@ -4,12 +4,13 @@ import jdk.internal.org.objectweb.asm.*;
 /** Version-locked 1.21.1 hooks. Fail the build if a target disappears. */
 final class Hooks implements Opcodes {
     static final Set<String> targets=Set.of("aru.class","ars.class","arr.class","ahd.class",
-        "aab.class","zn.class","dwb.class","dvi.class","net/minecraft/server/MinecraftServer.class");
+        "aab.class","zn.class","dwb.class","dvi.class","dxb.class","net/minecraft/server/MinecraftServer.class");
     static final Set<String> found=new HashSet<>();
     static int inbound, outbound;
     static void verify() {
         var missing=new TreeSet<>(Set.of("spawn","light","join","load","place","target","tick","id",
-            "configure","disconnect","incoming:arr.class","incoming:aru.class"));
+            "configure","disconnect","incoming:arr.class","incoming:aru.class","border","exit",
+            "gen:b","gen:d","gen:e","gen:f","gen:g","gen:h","gen:i","gen:l"));
         missing.removeAll(found);
         if (!missing.isEmpty() || inbound!=1 || outbound!=2)
             throw new IllegalStateException("Missing hooks "+missing+", payload codec sites "+inbound+"/"+outbound);
@@ -31,6 +32,8 @@ final class Hooks implements Opcodes {
                 boolean join=path.equals("aur.class") && name.equals("a") && desc.equals("(Lvt;Laqv;Larj;)V");
                 boolean configuration=path.equals("ars.class") && name.equals("l") && desc.equals("()V");
                 boolean light=path.equals("dwb.class") && name.equals("j") && desc.startsWith("(Ldwe;Ldwc;Lazi;Lduy;");
+                boolean generate=path.equals("dwb.class") && "bdefghil".contains(name) &&
+                    desc.equals("(Ldwe;Ldwc;Lazi;Lduy;)Ljava/util/concurrent/CompletableFuture;");
                 boolean load=path.equals("dvi.class") && name.equals("H") && desc.equals("()V");
                 boolean block=path.equals("dvi.class") && name.equals("a") && desc.equals("(Ljd;Ldtc;Z)Ldtc;");
                 // Configuration inherits arr's handler. The play listener overrides it without calling super.
@@ -44,6 +47,24 @@ final class Hooks implements Opcodes {
                     }
                     public void visitCode() {
                         super.visitCode();
+                        // Skip vanilla structures, terrain, decorations and initial mobs in
+                        // our two dimensions. Keep vanilla chunk status, lighting and IO.
+                        if (generate) {
+                            Label vanilla=new Label();
+                            visitVarInsn(ALOAD,0);
+                            super.visitMethodInsn(INVOKESTATIC,"Realms","custom","(Ldwe;)Z",false);
+                            visitJumpInsn(IFEQ,vanilla);
+                            if (name.equals("i")) {
+                                visitVarInsn(ALOAD,0); visitVarInsn(ALOAD,3);
+                                super.visitMethodInsn(INVOKESTATIC,"Realms","generate","(Ldwe;Lduy;)V",false);
+                            }
+                            visitVarInsn(ALOAD,3);
+                            super.visitMethodInsn(INVOKESTATIC,"java/util/concurrent/CompletableFuture","completedFuture",
+                                "(Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;",false);
+                            visitInsn(ARETURN);
+                            visitLabel(vanilla); visitFrame(F_SAME,0,null,0,null);
+                            found.add("gen:"+name);
+                        }
                         if (configuration || incoming || disconnected) {
                             String method=configuration ? "configure" : incoming ? "incoming" : "disconnect";
                             visitVarInsn(ALOAD,0);
@@ -64,6 +85,18 @@ final class Hooks implements Opcodes {
                         }
                     }
                     public void visitMethodInsn(int opcode,String owner,String method,String type,boolean itf) {
+                        // Only activate the initial fountain AFTER vanilla has checked for
+                        // a completed fight. Leave respawn rituals and dragon deaths alone.
+                        if (path.equals("dxb.class") && name.equals("j") && desc.equals("()V") &&
+                                owner.equals("dxb") && method.equals("a") && type.equals("(Z)V")) {
+                            visitInsn(POP); visitInsn(ICONST_1); found.add("exit");
+                        }
+                        if (path.equals("aur.class") && desc.equals("(Laqv;Laqu;)V") &&
+                                owner.equals("net/minecraft/server/MinecraftServer") && method.equals("I") && type.equals("()Laqu;")) {
+                            visitVarInsn(ALOAD,2);
+                            super.visitMethodInsn(INVOKESTATIC,"Realms","border","(Lnet/minecraft/server/MinecraftServer;Laqu;)Laqu;",false);
+                            found.add("border"); return;
+                        }
                         if ((path.equals("aab.class") || path.equals("zn.class")) && opcode==INVOKESTATIC &&
                                 owner.equals("aak") && method.equals("a") && type.equals("(Lakr;I)Lyx;")) {
                             if (path.equals("aab.class")) inbound++; else outbound++;
