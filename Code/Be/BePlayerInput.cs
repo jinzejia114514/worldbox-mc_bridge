@@ -220,7 +220,7 @@ namespace WbMcBridge.Be
                 WbMcBridge.McPlayerActor.Set(session.PlayerActorId, session.PlayerName, tileX, tileZ, true);
             }
             // 没有 Java 客户端时，单位采集以基岩玩家的位置为焦点
-            if (WbMcBridge.Main.Server == null || !WbMcBridge.Main.Server.HasClients)
+            if (!WbMcBridge.Mc.EmbeddedMinecraftServer.HasPlayers)
             {
                 WbSnapshot.FocusTileX = tileX;
                 WbSnapshot.FocusTileZ = tileZ;

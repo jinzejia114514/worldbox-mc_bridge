@@ -32,3 +32,5 @@ __pycache__/
 /mod.log.1
 /rpg.json
 /rpg.json.bak
+/bridge.json
+/bridge.json.tmp

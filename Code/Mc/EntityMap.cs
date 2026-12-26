@@ -93,7 +93,7 @@ public static class EntityMap
     // ------------------------------------------------------------------
     // 村民职业（1.21.1 / 协议 767，VILLAGER_PROFESSION 注册顺序）
     // 与 ../_projects/ferrumc/assets/data/registries.json 的 protocol_id 一致。
-    // 职业只影响外观，不参与 WorldBox RPG 的委托/交易资格判断。
+    // 职业仅用于未启用 LiveView 时的人类村民外观。
     // ------------------------------------------------------------------
 
     /// <summary>村民职业：无业（绿袍）</summary>
@@ -262,16 +262,9 @@ public static class EntityMap
     /// </summary>
     public static bool IsHuman(string assetId)
     {
-        if (string.IsNullOrEmpty(assetId))
-        {
-            return false;
-        }
-        string id = assetId.Trim().ToLowerInvariant();
-        if (id.StartsWith("civ_", StringComparison.Ordinal))
-        {
-            id = id.Substring(4);
-        }
-        return id == "human";
+        string id = assetId?.Trim();
+        return string.Equals(id, "human", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(id, "civ_human", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

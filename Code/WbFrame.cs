@@ -19,9 +19,6 @@ public class WbFrame
     /// <summary>帧序号：地形真的变了才 +1</summary>
     public long seq;
 
-    /// <summary>产生这份快照的 WorldBox 装载代次；同尺寸换图/重载也会变化。</summary>
-    public long worldEpoch;
-
     public int w;
     public int h;
     public bool paused;
@@ -131,9 +128,7 @@ public class WbActor
     /// <summary>WorldBox 的离地高度（格），用于飞行/跳跃单位的碰撞箱定位。</summary>
     public float altitude;
 
-    /// <summary>
-    /// 仅 RPG 独立视野在 Unity 主线程按 <c>Actor.isBaby()</c> 填入；普通模式采集保持默认值，
-    /// 不改变原有创造/全局同步的外观。</summary>
+    /// <summary>人类村民的幼年外观，由 Unity 主线程采集。</summary>
     public bool baby;
 
     /// <summary>LiveView 采到的 WorldBox 单位 32×32 主贴图；null 表示该连接回退到原版实体映射。</summary>
@@ -1168,6 +1163,7 @@ public static class WbSnapshot
                     alive = actor.isAlive(),
                     altitude = actor.position_height,
                 };
+                dto.baby = EntityMap.IsHuman(dto.race) && actor.isBaby();
                 if (actor.citizen_job != null)
                 {
                     dto.job = actor.citizen_job.id;

@@ -66,7 +66,7 @@ namespace WbMcBridge
             }
         }
 
-        /// <summary>单位 id 是否属于当前受保护的创造/旁观玩家化身（不含 RPG 生存化身）。</summary>
+        /// <summary>单位 id 是否属于当前受保护的创造/旁观玩家化身。</summary>
         public static bool IsAvatar(long unitId)
         {
             if (unitId <= 0L)
@@ -404,11 +404,6 @@ namespace WbMcBridge
                     continue;
                 }
                 if (!WithinReach(hits[h].ConnId, target))
-                {
-                    continue;
-                }
-                // RPG 化身只由 RPG 战斗路径结算；旧 Java/基岩共用固定伤害不能打到它们。
-                if (WbMcBridge.Rpg.RpgAvatar.TryGetAlive(target, out _))
                 {
                     continue;
                 }

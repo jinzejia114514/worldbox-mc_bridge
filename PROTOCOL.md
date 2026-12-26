@@ -8,32 +8,7 @@
 
 NeoForge 按字符串比较通道版本。通过 Connector 加载 Fabric 客户端插件时，Forgified Fabric API 将 `wbmc:view` 和 `wbmc:sound` 注册为 `1.0`，服务端也使用 `1.0`。`distant_horizons:msg` 仍使用 `1`。可选通道允许对端未安装插件，但双方都注册时必须匹配版本。
 
-## 旧版帧与连接流程
-
-帧由 [McWire.cs](Code/Mc/McWire.cs) 写成 `VarInt 长度` + `VarInt 包 id` + `包体`；长度含包 id，不含自身。本桥接为离线登录，不做 Mojang 会话认证、加密或压缩。MC 字符串是 `VarInt 字节数 + UTF-8`；定长数值用大端。
-
-```text
-handshake sb(0) → status(1) 或 login(2)
-status: sb request(0) → cb response(0)，另有 ping/pong(1)
-login:  sb hello(0) → cb game_profile(2) → sb login_acknowledged(3)
-configuration:
-  cb select_known_packs(14) → registry_data(7) × 9 → update_tags(13)
-  → custom_payload(1)：minecraft:register，登记 DH + wbmc:view 通道
-  → cb finish_configuration(3)；等 sb finish_configuration(3)
-play:
-  cb login(43) → abilities/commands（RPG）
-  → game_event(34，事件 13：等待区块)
-  → set_chunk_cache_center(84) → set_chunk_cache_radius(85)
-  → initialize_border(37) → player_position(64)
-  → chunk_batch_start(13) → level_chunk_with_light(39) × N → chunk_batch_finished(12)
-  → 再发 player_position(64)，再补发出生点周围 3×3 区块（地图内）
-  → custom_payload(25)：minecraft:register(wbmc:view) + wbmc:view 握手 [4,6]
-```
-
-- [registry_blob.bin](Resources/registry_blob.bin) 当前为 **73,384 字节、12 帧**，包号为 `14, 7×9, 13, 3`。运行时 [McServer.cs](Code/Mc/McServer.cs) 原样回放这些帧，只在最后一帧前插入 DH 登记。`update_tags` 缺失会让原版依赖标签的流体渲染或攀爬失效。刷新标签用 [add_vanilla_tags.py](tools/add_vanilla_tags.py)；它只保留内置注册表或条目顺序一致的动态注册表标签，运行会改写资源，检查 blob 时只读即可。
-- Play `login` 的 `SpawnInfo` 由 [McLoginBody.cs](Code/Mc/McLoginBody.cs) 写入。这里 `gamemode=1`（创造模式），维度类型 id 为 `0`，1.21.1 的包没有 `seaLevel` 字段。该游戏模式不代表桥接接了完整的创造模式操作。
-- 首次坐标要在区块前送达；移动跨区块时也必须先发新中心再发区块。客户端缓存半径为 `max(2, viewDistance) + 3`，其外的包会被丢弃并出现 `Ignoring chunk since it's not in the view range`。服务端若已记作发过，回头不会立即补发。
-- 之后约每 2–3 秒发一次 `keep_alive`；地形变了按哈希重发已发送区块。`player_position` 的相对标志是 `u8`，当前全零（绝对坐标）；后面才是 `VarInt teleportId`。
+[McWire.cs](Code/Mc/McWire.cs) 在 C# 与内嵌服之间使用 `VarInt 长度` + `VarInt 包 id` + `包体`。长度含包 id，不含自身。MC 字符串是 `VarInt 字节数 + UTF-8`，定长数值用大端。LiveView、声音和 DH 的载荷格式由桥接定义。
 
 ## Play 包号速查
 
@@ -118,7 +93,7 @@ LiveView 客户端确认后，[McEntitySync.cs](Code/Mc/McEntitySync.cs) 会把�
 | cb | 5 | `i32 entityId`：该 interaction 单位受击，客户端公告板红色染色约 250ms |
 | cb | 6 | `i32 entityId`：该 interaction 单位死亡，客户端公告板播放倒地旋转/淡出动画；服务端保留实体约 1.5 秒后删除 |
 
-interaction 不是 LivingEntity，收到普通 `damage_event` 不会触发受击反应；`wbmc:view` op 5 负责闪红，op 6 负责死亡倒地/淡出动画，服务端另外向同一客户端发 `sound_entity_effect`(cb 103) 播放 `minecraft:entity.generic.hurt`。普通原版实体和 RPG 自己则直接发 `damage_event`(cb 26，`sourceTypeId=minecraft:generic`，当前配置注册表 id 17)。
+interaction 不是 LivingEntity，收到普通 `damage_event` 不会触发受击反应；`wbmc:view` op 5 负责闪红，op 6 负责死亡倒地/淡出动画，服务端另外向同一客户端发 `sound_entity_effect`(cb 103) 播放 `minecraft:entity.generic.hurt`。普通原版实体则直接发 `damage_event`(cb 26，`sourceTypeId=minecraft:generic`，当前配置注册表 id 17)。
 
 ## 生物声音通道（`wbmc:sound`）
 
@@ -145,11 +120,9 @@ u8 kind=3  End:   i32 streamId
 - [WbFrame.cs](Code/WbFrame.cs) 的 `WbSnapshot.TickActors` 在单位采样轮次读取 `MapBox.projectiles.list`，最多发布 512 个 `WbShot { x, y, h, particle }`；[WbProjectileEvents.cs](Code/WbProjectileEvents.cs) 只在火球、等离子球、炮弹等投射物 `targetReached` 后排队记录 `WbBlast`，不修改伤害/地形。
 - [McEntitySync.cs](Code/Mc/McEntitySync.cs) 按连接玩家位置过滤，投射物发 `level_particles`（cb 41，最多 64 个/快照），爆炸发 `explode`（cb 32，最多 16 个/快照，power 上限 8，不附带方块破坏列表）。每个连接只比较列表引用，不重复发送同一采样。
 
-## 受击反馈与成书
+## 受击反馈
 
 - 实体 HP 下降：普通实体发 `damage_event`(cb 26) 包体：`VarInt entityId`、`VarInt damageTypeId=17`、`VarInt sourceCauseId+1=0`、`VarInt sourceDirectId+1=0`、`bool sourcePositionPresent=0`。客户端 LivingEntity 路径会设置 `hurtTime=10` 并播放受伤音效；interaction 走 `wbmc:view` op 5 + `sound_entity_effect`(cb 103，direct sound holder、SoundSource=7/PLAYERS、entityId、volume=1、pitch=1、seed=0)。
-- RPG 玩家自己受伤时由状态投影比较前后血量，下降时给 `sess.SelfId` 发同一 `damage_event`，客户端会显示本地受伤泛红/音效。
-- 指南成书组件 `written_book_content`(id 34) 内容为 Filterable title、author、generation=0、pages(Component NBT + 可选过滤内容)、resolved=true。客户端不会自行打开 written book，服务端必须在主手 `use_item`(sb 57) 或 `use_item_on`(sb 56) 收到后发 `open_book`(cb 50)：仅一个 `VarInt hand`。
 
 ## 区块包体
 

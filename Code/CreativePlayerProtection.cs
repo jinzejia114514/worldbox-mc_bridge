@@ -4,8 +4,8 @@ using HarmonyLib;
 using WbMcBridge;
 
 /// <summary>
-/// 旧版 Java 创造模式和基岩版的玩家化身（McPlayerActor）继续保留无敌状态，同时不让
-/// WorldBox 的单位把它们选作攻击目标。RPG 生存化身走 RpgAvatar，不在本过滤范围内。
+/// Java 和基岩版的玩家化身（McPlayerActor）保留无敌状态，同时不让
+/// WorldBox 的单位把它们选作攻击目标。
 /// </summary>
 internal static class CreativePlayerProtection
 {

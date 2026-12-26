@@ -280,8 +280,8 @@ public sealed class McEntitySync
     }
 
     /// <summary>
-    /// 旧模式入口：按 <paramref name="frame"/>.actors（全局采集列表）同步，并消费全局
-    /// <paramref name="frame"/>.events 播受击/死亡动画；保持旧创造/全局焦点行为的原样。
+    /// 按 <paramref name="frame"/>.actors（全局采集列表）同步，并消费全局
+    /// <paramref name="frame"/>.events 播受击/死亡动画。
     /// <para><paramref name="selfUnitId"/> 是发起同步那个玩家自己的化身单位 id：
     /// 那是玩家本人，不能再变成一只兔子出现在他自己眼前。</para>
     /// </summary>
@@ -294,45 +294,7 @@ public sealed class McEntitySync
         // 列表引用先抓成局部变量：主线程每 50 ms 就换一份新的单位表，
         // 边遍历边读 frame.actors 会拿到两份不同的表，越界或者漏读。
         // 换表本身是整份替换、发布后不再改，抓到这个引用就是稳定快照。
-        IReadOnlyList<WbActor> list = frame != null ? frame.actors : null;
-        UpdateCore(s, frame, list, px, py, pz, yGrid, mapW, mapH, blocksPerTile,
-            radiusBlocks, maxEntities, selfUnitId, true, false, waterTop);
-    }
-
-    /// <summary>
-    /// RPG 入口：按调用方给出的显式不可变单位列表同步（如每位玩家独立的
-    /// <c>RpgPlayerView.Actors</c>），半径/上限照常筛选。
-    /// <para>**不读取也不消费** <paramref name="frame"/>.events：RPG 的死亡真值不来自全局
-    /// WbEvent（全局焦点/截断会让远处玩家的事件缺失）。列表里消失的单位只 remove 实体，
-    /// 不发 entity_status 也不进入死亡等待，死亡动画由 RPG 层按本体确认的死亡另行处理。</para>
-    /// <para><paramref name="frame"/> 仅为调用约定保留，可传 null；<paramref name="selfUnitId"/>
-    /// 仍排除玩家自己的化身。</para>
-    /// <para>只有这条 RPG 路径会给人形人类（<c>human</c>/<c>civ_human</c>）套用原版平原村民的
-    /// 职业和真实幼年状态；普通模式、其他种族保持原有外观。</para>
-    /// </summary>
-    public void Update(
-        Stream s, WbFrame frame, IReadOnlyList<WbActor> actors,
-        double px, double py, double pz,
-        float[] yGrid, int mapW, int mapH, int blocksPerTile,
-        double radiusBlocks, int maxEntities, long selfUnitId, short[] waterTop = null)
-    {
-        UpdateCore(s, frame, actors, px, py, pz, yGrid, mapW, mapH, blocksPerTile,
-            radiusBlocks, maxEntities, selfUnitId, false, true, waterTop);
-    }
-
-    /// <summary>
-    /// 同步核心：列表可能是全局列表（<paramref name="consumeGlobalEvents"/> = true，保持旧行为）
-    /// 或玩家独立快照（false，不碰全局事件窗口）。两条路径共用同一套 spawn/move/remove 逻辑。
-    /// <paramref name="rpgHumanAppearance"/> 只有玩家独立 RPG 快照入口传 true，
-    /// 用来启用人形人类的职业与真实幼年外观；其余入口不改变外观。
-    /// </summary>
-    private void UpdateCore(
-        Stream s, WbFrame frame, IReadOnlyList<WbActor> actors,
-        double px, double py, double pz,
-        float[] yGrid, int mapW, int mapH, int blocksPerTile,
-        double radiusBlocks, int maxEntities, long selfUnitId,
-        bool consumeGlobalEvents, bool rpgHumanAppearance, short[] waterTop)
-    {
+        IReadOnlyList<WbActor> actors = frame?.actors;
         if (actors == null || yGrid == null)
         {
             return;
@@ -399,12 +361,9 @@ public sealed class McEntitySync
         }
 
         // 受击 / 死亡：**必须排在删除之前**，否则「这一帧发现它死了」会先被下面的删除逻辑
-        // 把实体 remove 掉，死亡动画还没开始就没了。RPG 显式列表路径不消费全局事件。
+        // 把实体 remove 掉，死亡动画还没开始就没了。
         long nowMs = WbMcBridge.WbClock.Ms;
-        if (consumeGlobalEvents)
-        {
-            ConsumeEvents(s, frame, nowMs);
-        }
+        ConsumeEvents(s, frame, nowMs);
 
         // 消失的：死亡 / 走远 / 从帧里掉了
         List<int> removed = null;
@@ -458,13 +417,13 @@ public sealed class McEntitySync
                 look.VillagerType = -1;
                 look.Baby = false;
             }
-            bool rpgHumanVillager = !live && rpgHumanAppearance && EntityMap.IsHuman(a.race);
-            int profession = rpgHumanVillager
+            bool humanVillager = !live && EntityMap.IsHuman(a.race);
+            int profession = humanVillager
                 ? EntityMap.VillagerProfessionFor(a.id, a.job)
                 : EntityMap.VillagerProfessionNone;
-            if (rpgHumanVillager)
+            if (humanVillager)
             {
-                // RPG 快照的 baby 已在 Unity 主线程从 Actor.isBaby() 采集，连接线程只读纯数据。
+                // 快照的 baby 已在 Unity 主线程从 Actor.isBaby() 采集，连接线程只读纯数据。
                 look.Baby = a.baby;
             }
             float liveHeight = 0f, liveWidth = 0f;
@@ -539,10 +498,10 @@ public sealed class McEntitySync
             {
                 UpdateLiveView(s, a, sp);
             }
-            else if (rpgHumanAppearance)
+            else
             {
                 // 必须在移动分支的 continue 前做：站着不动的单位也可能长大或换职业。
-                UpdateRpgHumanVillager(s, a, sp);
+                UpdateHumanVillager(s, a, sp);
             }
             UpdateHurtFeedback(s, a, sp);
             double bx = a.x * blocksPerTile;
@@ -1548,10 +1507,10 @@ public sealed class McEntitySync
     }
 
     /// <summary>
-    /// RPG 人类村民的增量外观更新：只在职业或幼年状态真正变化时补发对应元数据，
+    /// 人类村民的增量外观更新：只在职业或幼年状态真正变化时补发对应元数据，
     /// 不重生成实体、不改名称、不动位置/移动包。其他种族直接跳过。
     /// </summary>
-    private static void UpdateRpgHumanVillager(Stream s, WbActor a, Spawned sp)
+    private static void UpdateHumanVillager(Stream s, WbActor a, Spawned sp)
     {
         if (sp == null || sp.VillagerType < 0 || !EntityMap.IsHuman(a.race))
         {

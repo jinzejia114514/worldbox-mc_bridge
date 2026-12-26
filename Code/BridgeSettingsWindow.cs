@@ -4,7 +4,6 @@ using NeoModLoader.General;
 using NeoModLoader.General.UI.Tab;
 using UnityEngine;
 using UnityEngine.UI;
-using WbMcBridge.Rpg;
 
 namespace WbMcBridge
 {
@@ -14,7 +13,7 @@ namespace WbMcBridge
         private const string Id = "wbmc_projection", Group = "wbmc_controls";
         private static ScrollWindow _window;
         private static RectTransform _panel;
-        private static Text _preview, _message, _mode;
+        private static Text _preview, _message;
         private const int ViewRow = 10;
         private static readonly Text[] Values = new Text[ViewRow + 1];
         private static int _view;
@@ -25,13 +24,12 @@ namespace WbMcBridge
         private static readonly Color Gold = new Color32(255, 216, 130, 255);
         private static int _scale;
         private static int[] _levels;
-        private static bool _rpg;
 
         internal static void Install()
         {
             if (_window != null) return;
             LM.AddToCurrentLocale(Id, "MC 桥接设置");
-            LM.AddToCurrentLocale(Id + "_tip", "调整 Java 服务端视距、世界倍率、九档海拔和 Java RPG 模式");
+            LM.AddToCurrentLocale(Id + "_tip", "调整 Java 服务端视距、世界倍率和九档海拔");
             LM.AddToCurrentLocale("wbmc_tab", "MC 桥接");
             _window = WindowCreator.CreateEmptyWindow(Id, Id, "ui/icons/iconOptions");
             _window.transform_scrollRect.gameObject.SetActive(false);
@@ -39,10 +37,9 @@ namespace WbMcBridge
             _panel.gameObject.AddComponent<Image>().color = Ink;
             Row(0, "边长倍率", 120, Gold);
             _preview = Label(_panel, "", 0, 103, 230, 15, 9, Color.white);
-            _mode = ButtonAt("", 0, 84, 218, 19, Teal, () => { _rpg = !_rpg; Refresh(); });
-            Row(ViewRow, "服务端视距", 64, Gold);
+            Row(ViewRow, "服务端视距", 81, Gold);
             for (int i = 0; i < McProjection.Names.Length; i++)
-                Row(i + 1, McProjection.Names[i], 46 - i * 17, i < 3 ? new Color32(129, 213, 255, 255) : new Color32(166, 232, 173, 255));
+                Row(i + 1, McProjection.Names[i], 60 - i * 18, i < 3 ? new Color32(129, 213, 255, 255) : new Color32(166, 232, 173, 255));
             _message = Label(_panel, "", 0, -101, 228, 15, 9, Gold);
             ButtonAt("重置地形", -57, -121, 104, 19, Blue, () => { SetTerrain(McProjection.Default); Refresh(); });
             ButtonAt("保存并应用", 57, -121, 104, 19, Teal, Save);
@@ -136,7 +133,6 @@ namespace WbMcBridge
             SetTerrain(McProjection.Current);
             _view = Mc.EmbeddedMinecraftServer.ViewDistance;
             _viewEdited = false;
-            _rpg = RpgRuntime.Active;
             Refresh();
             ScrollWindow.showWindow(Id);
         }
@@ -159,8 +155,6 @@ namespace WbMcBridge
             Values[0].text = _scale + "×";
             Values[ViewRow].text = _view + " 区块";
             for (int i = 0; i < _levels.Length; i++) Values[i + 1].text = _levels[i].ToString();
-            _mode.text = _rpg ? "Java RPG   开启   ·   点击切换为创造" : "Java 创造   ·   点击开启 RPG";
-            _mode.transform.parent.GetComponent<Image>().color = _rpg ? Teal : Blue;
             var map = new McWorldBounds(MapBox.width, MapBox.height, _scale);
             _preview.text = "地图 " + map.Width + " × " + map.Depth + "   |   边界 " + map.Side + " × " + map.Side;
             _message.text = "视距 2–32 区块，可在线调整。改地形请先离线";
@@ -171,10 +165,10 @@ namespace WbMcBridge
             try
             {
                 var current = McProjection.Current;
-                bool terrain = _rpg != RpgRuntime.Active || _scale != current.Scale ||
+                bool terrain = _scale != current.Scale ||
                     !System.Linq.Enumerable.SequenceEqual(_levels, current.CopyLevels());
                 if (terrain)
-                    _message.text = BridgeSettings.Apply(_scale, _levels, _rpg);
+                    _message.text = BridgeSettings.Apply(_scale, _levels);
                 if (_viewEdited)
                 {
                     if (Mc.EmbeddedMinecraftServer.SetViewDistance(_view))

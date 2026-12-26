@@ -21,6 +21,7 @@ namespace WbMcBridge.Mc
         volatile bool ready;
         volatile int viewDistance=5;
         string viewResult;
+        internal static bool HasPlayers { get { return active?.players.Online == true; } }
         internal static int ViewDistance { get { return active==null ? 5 : active.viewDistance; } }
         internal static bool SetViewDistance(int chunks)
         {

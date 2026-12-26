@@ -2,7 +2,7 @@ using System;
 
 /// <summary>
 /// 洞穴生成配置（不可变快照，可安全跨线程读取）。
-/// 对应 <c>rpg.json</c> 中的 <c>Caves</c> 字段。
+/// 对应 <c>bridge.json</c> 中的 <c>Caves</c> 字段。
 /// </summary>
 internal sealed class McCaveSettings
 {

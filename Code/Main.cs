@@ -3,7 +3,6 @@ using System.Reflection;
 using NeoModLoader.api;
 using UnityEngine;
 using WbMcBridge.Be;
-using WbMcBridge.Rpg;
 
 namespace WbMcBridge
 {
@@ -36,7 +35,7 @@ namespace WbMcBridge
         private static float _nextStatAt;
         private static long _seq;
 
-        // 保留旧版公开接口；原版生存服不是 McServer，不能向它发送旧协议包。
+        // 保留旧版公开接口；NeoForge 生存服不是 McServer，不能向它发送旧协议包。
         public static McServer Server { get { return null; } }
 
         /// <summary>当前最新一帧（客户端发区块时用）</summary>
@@ -77,13 +76,12 @@ namespace WbMcBridge
                 WbCreatureSounds.Install();
                 LiveView.Install();
                 CreativePlayerProtection.Install();
-                RpgRuntime.Install(_modFolder);
 
                 // 临时手段：把 WorldBox 的单位速度压下来（一格 = MC 四格，原速在 MC 里就是闪现）。
                 // 只在有 Java 客户端在线时生效，没人连的时候单位保持原速。
                 WbSpeedCap.Install();
 
-                // 旧 Java 协议服不再监听；基岩版和原版生存服共用结构库。
+                // 旧 Java 协议服不再监听；基岩版和NeoForge 生存服共用结构库。
                 StructLibrary.Init(_modFolder);
                 _embeddedMinecraft = new WbMcBridge.Mc.EmbeddedMinecraftServer(_modFolder);
                 _embeddedMinecraft.Start();
@@ -120,14 +118,6 @@ namespace WbMcBridge
             catch (Exception e)
             {
                 Log("[main] rollback bedrock: " + e.Message);
-            }
-            try
-            {
-                RpgRuntime.Uninstall();
-            }
-            catch (Exception e)
-            {
-                Log("[main] rollback rpg: " + e.Message);
             }
             try
             {
@@ -196,25 +186,13 @@ namespace WbMcBridge
                 LiveView.Tick();
                 // 从 FMOD 混音线程的环形缓冲取 PCM，发布成 wbmc:sound 数据包。
                 WbAudioStreams.Pump();
-                if (RpgRuntime.Installed)
-                {
-                    RpgRuntime.TickMainThread();
-                }
-
-                // RPG 世界装载中不发布旧地形/旧单位帧；等 clearWorld+finishingUpLoading
-                // 证据和 SmoothLoader 结束后的新帧再开放登录。
-                if (RpgRuntime.Active && (RpgRuntime.WorldLoading || SmoothLoader.isLoading()))
-                {
-                    _latest = null;
-                    return;
-                }
 
                 if (MapBox.instance == null || MapBox.width <= 0)
                 {
                     return;
                 }
 
-                // 原版服务端快照只含值；玩家化身和单位采集留在 Unity 主线程。
+                // 内嵌服务端快照只含值；玩家化身和单位采集留在 Unity 主线程。
                 bool javaOnline = _embeddedMinecraft != null && _embeddedMinecraft.ApplyPlayers();
                 WbSnapshot.WantActors = javaOnline || BeServer.PlayersInGame > 0;
                 WbSpeedCap.Enabled = WbSnapshot.WantActors;
@@ -248,7 +226,6 @@ namespace WbMcBridge
                         w = prev.w,
                         h = prev.h,
                         paused = prev.paused,
-                        worldEpoch = prev.worldEpoch,
                         kinds = prev.kinds,
                         biomes = prev.biomes,
                         tilesBytes = prev.tilesBytes,
@@ -267,9 +244,7 @@ namespace WbMcBridge
                 frame.tornadoes = WbSnapshot.LastTornadoes;
                 frame.fireworks = WbSnapshot.LastFireworks;
                 frame.sounds = WbSnapshot.LastSounds;
-                frame.worldEpoch = RpgRuntime.CurrentWorldEpoch;
                 _latest = frame;
-                RpgRuntime.OnFramePublished(frame.worldEpoch);
                 if (_embeddedMinecraft != null) _embeddedMinecraft.Publish(frame, now);
 
                 // 统计不看地形有没有变：actorSamples 和 seq 的涨速对比，
