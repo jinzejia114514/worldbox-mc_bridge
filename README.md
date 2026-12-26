@@ -2,28 +2,41 @@
 
 在 WorldBox 里玩 Minecraft。
 
-装上这个模组，启动 WorldBox 的同时它就会在本机开一个 Minecraft 服务器。用 Minecraft Java 版 1.21.1 连上 `127.0.0.1:25565`，或用基岩版 1.21.113.01（协议 844）连上 `127.0.0.1:19132`，即可进入以 WorldBox 地图为模板生成的、实时更新的世界。
+完成首次安装后，启动 WorldBox 并载入地图，即可连接本机服务器。Java 版 1.21.1 连接 `127.0.0.1:25565`，基岩版 1.21.113.01（协议 844）连接 `127.0.0.1:19132`。两个版本使用各自的服务端，地形都来自 WorldBox。
 
 ![封面](icon.png)
 
 ## 需要什么
 
 - WorldBox（带 NeoModLoader）
+- Java 服务端需要 Windows x64、64 位 JDK 21 和 Python 3.9+。安装脚本下载 NeoForge 21.1.216、Minecraft 服务端及依赖，下载失败自动尝试国内镜像。无需在启动器里单独安装服务端。
 - Minecraft Java 版 1.21.1（TCP 25565），或 Minecraft 基岩版 1.21.113.01 / 协议 844（UDP 19132）
 - Java 客户端可选安装同仓库的 Fabric 视图插件（`Fabric/`，Fabric API）；未安装时自动回退到原版实体映射
-- 游戏和 WorldBox 都开着；跨机连接时需要放行对应端口（25565/TCP、19132/UDP）
+- Java 服务端默认只监听本机，使用离线模式。本机玩家有 OP 权限，请勿向公网开放端口。
 
 ## 怎么装
 
-1. 下压缩包（Releases 里的 `KANAZAWA_WorldBoxMcBridge_*.zip`）
-2. 解压到 WorldBox 的 `worldbox_Data\StreamingAssets\mods\`，会得到一个 `WorldBoxMcBridge` 文件夹
-3. 启动 WorldBox
+1. 关闭 WorldBox。将带有 `Server/prepare.ps1` 的新版 `KANAZAWA_WorldBoxMcBridge_*.zip` 解压到游戏的 `worldbox_Data\StreamingAssets\mods\`，得到 `WorldBoxMcBridge` 文件夹。旧包如果缺少脚本，单独安装 NeoForge 也无法补齐桥接组件。
+2. **首次安装或更新 Java 服务端时，发布版和源码版都要执行这一步。** 在 `WorldBoxMcBridge\Server` 打开 PowerShell，运行 `.\prepare.ps1`。发布版自带预编译的桥接组件和 `wbmc.jar`，源码版由脚本编译。两者都会在本机准备服务端并自检。国内网络可用 `.\prepare.ps1 -Mirror`。
+3. 阅读 [Minecraft EULA](https://aka.ms/MinecraftEULA)。同意后，在 `Server/run/eula.txt` 写入 `eula=true`。配置与日志位置见[内嵌服说明](Server/README.md)。
+4. 启动 WorldBox 并载入世界。以后正常启动无需重跑脚本。
 
 模组加载成功的话，游戏日志里会有这么一行：
 
 ```
-[main] Minecraft server ready on 25565
+[embedded] ready :25565
 ```
+
+### 模组装在哪
+
+| 文件 | 安装位置 | 用途 |
+|---|---|---|
+| `wbmc.jar` | 脚本自动安装到 `Server/run/mods/`，请保留 | 服务端注册贴图、声音和 DH 通道 |
+| 其他 NeoForge 1.21.1 服务端模组及依赖 | 关闭 WorldBox 后放入 `Server/run/mods/` | 按需添加。内容模组可能还要求客户端安装匹配的 NeoForge 和模组 |
+| `wbmc-view-*.jar` 和 Fabric API | Fabric 客户端的 `mods/` | 可选的 LiveView 贴图和声音插件，单独提供 |
+| Distant Horizons 3.4.1 | 对应加载器的客户端 `mods/` | 可选远景，服务端已提供通信通道 |
+
+服务端模组与 WorldBox 共用进程。添加前请备份存档，只安装可信来源的模组。第三方模组兼容性需要逐个验证。
 
 ## 怎么玩
 
@@ -46,18 +59,20 @@ WorldBox 的投射物会在 Java 客户端显示为粒子轨迹；投射物命�
 Java 客户端默认使用原版实体映射显示 WorldBox 单位。想让 WorldBox 单位在 MC 里显示原来的像素外观，并把 MC 玩家皮肤显示回 WorldBox，可以额外安装同仓库的 Fabric 插件：
 
 1. 准备一个已启动过的 Minecraft 1.21.1 Fabric 配置（带 Fabric API）和 JDK 21。
-2. 在仓库根目录执行：
+2. 如果下载了单独提供的 `wbmc-view-*.jar`，直接进入第 3 步。需要自行编译时，在仓库根目录执行以下命令。
 
    ```powershell
    .\tools\build-fabric.ps1 -Profile 'Minecraft版本目录' -Jdk 'JDK21目录'
    ```
 
-3. 把生成的 `bin/wbmc-view-0.6.5.jar` 放进该配置的 `mods` 文件夹，连同 Fabric API。插件同时承载 `wbmc:sound` 通道：WorldBox 的生物叫声、攻击声、受击声和死亡声由服务端在运行时从 FMOD 事件抓取真实 PCM，经通道实时流到客户端，由客户端直接播放；不向 MC 模组写入任何 WorldBox 音频资源，也不是把事件映射成原版声音。未装插件时服务端改发原版 `sound_effect` 包兜底。
+3. 把下载的插件或编译生成的 `bin/wbmc-view-0.6.5.jar` 和 Fabric API 放进该配置的 `mods` 文件夹。插件同时承载 `wbmc:sound` 通道。服务端从 FMOD 事件实时采集 WorldBox 的生物叫声、攻击声、受击声和死亡声，将 PCM 数据发给客户端播放。插件不包含 WorldBox 音频资源。未装插件时服务端改发原版 `sound_effect` 包兜底。
 4. 重新连接本地 `127.0.0.1:25565`。服务端在 play 阶段发起 `wbmc:view` 握手，只有收到客户端确认后才为 WorldBox 单位改用 `interaction` 公告板实体；`interaction` 的宽度、高度和响应元数据按采集到的 WorldBox 贴图比例同步，客户端用它绘制公告板和命中箱。
 
 客户端没有安装插件、插件被禁用，或某个单位暂时没有取到贴图时，该会话/单位继续使用现有的原版实体映射（人类→村民等），不需要切换服务端配置。插件自身校对连接必须来自本机回环地址，非本地连接保持回退。
 
-## Java RPG
+## 旧版 Java RPG
+
+当前 NeoForge 内嵌生存服尚未接入旧 RPG。以下两节仅供旧版用户查阅。
 
 Java RPG 模式默认为关闭；关闭时保持原 Java 创造模式流程。
 
@@ -90,7 +105,7 @@ Java RPG 模式默认为关闭；关闭时保持原 Java 创造模式流程。
 
 ## 装 Distant Horizons 看远景
 
-正常情况下 Minecraft 只渲染你视野距离那么远。装了 Distant Horizons（简称 DH）之后，远处的地形也渲染出来——整张 WorldBox 地图都能一眼看到，不用跑图。
+装了 Distant Horizons（简称 DH）之后，客户端能显示正常视距以外的主世界地形。下界和末地目前只提供常规区块。
 
 **只装在 Minecraft 客户端，WorldBox 这边不用装、也不用设置。**
 

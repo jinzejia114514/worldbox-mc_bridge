@@ -1,12 +1,22 @@
 # WorldBox 内嵌生存服 · 全图版
 
-Windows x64 / JDK 21 / Minecraft Java 1.21.1。JVM、原版游戏线程和 25565 监听都在 `worldbox.exe` 内，无独立 `java.exe` 服务进程或内部 TCP 桥。旧 C# Java 服不再启动。基岩版仍走原实现，和 Java 生存世界不互通。
+Windows x64 / JDK 21 / Minecraft Java 1.21.1 / NeoForge 21.1.216。唯一的 Java 服务端由 NeoForge 加载，JVM、游戏线程和 25565 监听都在 `worldbox.exe` 内。基岩版仍走原实现，和 Java 生存世界不互通。
 
-## 本地准备
+## 首次安装与更新
 
-1. 安装 64 位 JDK 21，设置 `JAVA_HOME`，或使用默认的 `C:\Program Files\Java\jdk-21`。关闭 WorldBox。进入 `Server` 执行 `./prepare.ps1`。准备脚本下载并校验 Mojang 1.21.1 官方服务端，仅在本机生成运行包。脚本使用 `java` 和 `javac` 构建，不启动 Minecraft。
+发布版的 `Server/prebuilt/` 包含 `wbmc.jar`、宿主、桥接逻辑和适配工具。源码版会从 Java 源码构建这些组件。两种版本都要运行一次安装脚本，才能在本机生成内嵌服需要的文件。只在 Minecraft 启动器里安装 NeoForge 无法完成这一步。
+
+1. 安装 64 位 JDK 21 和 Python 3.9 以上版本，确保能执行 `python`。设置 `JAVA_HOME`，或使用默认的 `C:\Program Files\Java\jdk-21`。关闭 WorldBox，在 `Server` 目录打开 PowerShell，执行 `.\prepare.ps1`。脚本下载并校验服务端与依赖，在临时目录加载 NeoForge 和桥接模组做自检。自检不加载用户模组，不开服。
 2. 阅读 [Minecraft EULA](https://aka.ms/MinecraftEULA)，同意后自行在 `run/eula.txt` 填入 `eula=true`。运行配置首次从 `embedded.properties` 复制到 `run/embedded.properties`。保持 `max-tick-time=-1`，避免原版看门狗关闭宿主进程。
-3. 启动 WorldBox，等模组 `mod.log` 出现 `[embedded] ready :25565`，使用 Java 1.21.1 客户端连接 `127.0.0.1:25565`。换世界会断开玩家，需等下一条 ready 后重连。原版日志在 `run/embedded.log`，适配器错误在 `run/host.log`。
+3. 启动 WorldBox 并载入地图，等模组 `mod.log` 出现 `[embedded] ready :25565`，使用 Java 1.21.1 客户端连接 `127.0.0.1:25565`。换世界会断开玩家，需等下一条 ready 后重连。NeoForge 日志在 `run/embedded.log`，适配器错误在 `run/host.log`。
+
+更新时先关闭 WorldBox，解压新版后重新运行脚本。自检通过后，脚本将随包提供或从源码构建的 `wbmc.jar` 安装到 `run/mods/`。已有的其他模组、`run/embedded.properties` 和 `run/eula.txt` 会保留。平时启动无需重复安装。
+
+### 下载和模组
+
+- 默认复用校验通过的文件，缺失或损坏时先试官方源，再试 BMCLAPI。Maven 依赖还可回退到阿里云 Maven Central 镜像。超时、下载中断或摘要不符会尝试下一个源，失败后可直接重跑。可用 `./prepare.ps1 -Mirror` 优先走 BMCLAPI，或用 `./prepare.ps1 -LibraryCache 'D:\.minecraft\libraries'` 指定已有依赖。两项可同时使用。
+- `run/mods/wbmc.jar` 只供内嵌服使用，请保留。关闭 WorldBox 后，将可信的 1.21.1 NeoForge 服务端模组及其依赖放进 `run/mods/`，重启生效。模组与 WorldBox 共用进程，安装前请备份存档。新增方块、物品或协议的模组可能要求客户端安装对应版本。
+- 可选的 `wbmc-view-*.jar` 只装在 Fabric 客户端，需配合 Fabric API。Distant Horizons 3.4.1 也只装在客户端，按加载器选择版本。服务端已有 DH 和 LiveView 通道，避免安装重复占用这些通道的模组。
 
 ## 世界和权限
 
@@ -20,7 +30,7 @@ Windows x64 / JDK 21 / Minecraft Java 1.21.1。JVM、原版游戏线程和 25565
 
 ## 三张地图
 
-更新此版本后先关闭 WorldBox，重新运行 `Server/prepare.ps1`。等内嵌服就绪，即可在 WorldBox 的「MC 桥接」标签页选择主世界、下界或末地。切换前会临时保存当前地图。只有当前地图在 WorldBox 中模拟，查看副图时暂停主世界的单位镜像。切换视图不影响 MC 玩家所在的维度，玩家可以独立使用传送门。读取其他存档时需要重新连接。
+等内嵌服就绪，即可在 WorldBox 的「MC 桥接」标签页选择主世界、下界或末地。切换前会临时保存当前地图。只有当前地图在 WorldBox 中模拟，查看副图时暂停主世界的单位镜像。切换视图不影响 MC 玩家所在的维度，玩家可以独立使用传送门。读取其他存档时需要重新连接。
 
 - 主世界的末地要塞在地图中心，地板 Y=-24，传送门框 Y=-23。放入 12 颗末影之眼即可开启。地形同步和液体清理会跳过整个要塞，玩家仍能自行建造和拆除。
 - 下界以「盒中世界」预设生成 128×128 格的地狱群系和岩浆湖。MC 下界按原版 1:8 坐标定位中心，岩浆面 Y=42。非和平难度下，新区块会散布凋零、烈焰人、猪灵、疣猪兽和末影人。
@@ -36,4 +46,4 @@ WorldBox 落盘后异步保存原版玩家和各维度，并把快照写到该�
 
 ## 构建来源
 
-`Prepare.java` 只处理 SHA-1 为 `59353fb40c36d304f2035d51e7d6e6baa98dc05c` 的官方 1.21.1 服务端。`Session.java`、`Terrain.java` 和 `Hooks.java` 的原版符号仅适用该版本。`runtime/`、`run/` 均不纳入版本控制，不分发原版或修改后的游戏包。
+`neo/install.py` 固定安装器 SHA-256、Minecraft 官方服务端和映射 SHA-1，按安装器清单核对各依赖并运行服务端处理器。`neo/build.py` 使用项目的 Prepare 和 Hooks 在本机适配已映射的 NeoForge 服务端。安装日志在 `runtime/neo/processors.log`。源码版可执行 `python -B neo/test_download.py` 离线检查下载回退。`runtime/` 和 `run/` 不纳入版本控制，也不放进发布包。游戏服务端、安装器、依赖和玩家存档均不随包分发。

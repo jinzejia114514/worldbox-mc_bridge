@@ -4,6 +4,8 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 
 ## 怎么跑起来的
 
+- Java 服务端只走 NeoForge 21.1.216。关闭 WorldBox 后执行 `Server/prepare.ps1`，默认先用官方源，失败自动轮换镜像。`Server/neo/BridgeMod.java` 注册可选通道，`Host.java` 通过独立的游戏类加载层切档。详见 [Server/README.md](Server/README.md)。不要提交 `Server/runtime/`、`Server/run/`，也不要将服务端文件打入发布包。
+
 - **Unity 主线程**：[Main.cs](Code/Main.cs) 约每 50 ms 驱动一次玩家化身与采集。[WbFrame.cs](Code/WbFrame.cs) 的 `WbSnapshot` 里是两条互不影响的采集线。地形线由脏格子增量更新；首载、地图尺寸变化或全脏时全扫，无脏格时约每 5 秒全图核对，发布时把材质、高度、段位、地物、群系数组拷进三槽轮转缓冲。单位线是 `TickActors()`，固定 20 Hz，**不看脏格子**：单位走路不写 tile、不会把格子标脏，两条必须分开跑。单位事件是最近 4 轮的滚动窗口，每条连接按 `WbEvent.gen` 去重，漏读一轮不会丢、读到重复轮不会重播。
 - **连接线程**：每条连接读 `WbFrame` 的纯数据，自己维护区块发送账本、实体和 DH 会话。地形 `seq` 变了就重算 `YGrid` / `WaterTop`，按区块哈希决定哪些近景区块要重发。轮转数组由主线程复用，不当作永久不变的快照；连接线程只读，不把 Unity 对象传过去。玩家操作经加锁的状态/队列回主线程结算。可选 `wbmc:view` 握手成功后，实体同步用 interaction 公告板；握手失败或没有贴图帧时保持现有原版实体映射。
 - **坐标**：一格 WorldBox = `4×4` 个 MC 方块。WorldBox 格子 `y` 向北，MC 的 `+z` 向南，帧行号是 `mapH - 1 - tileY`。帧、近景区块、DH 采样都已用这个行号，别再翻一次；MC 位置写回 WorldBox 时才反算。单位的 `current_position` 是已含格心偏移的小数坐标，`blockX = x * 4`，`blockZ = (mapH - y) * 4`。
@@ -163,7 +165,15 @@ python ../_projects/tools/housenbt/check_all.py
 
 提交按主题拆分，写清做了什么、为什么；推送和发版只在明确要求时做。发版前先按[结构来源](#结构来源)核对第三方资源的分发许可和署名。
 
-1. 按指定版本更新 [mod.json](mod.json)。`wbmod-check` 校验源码，再运行 `dotnet build ../_projects/tools/wbmc-dist/wbmc-dist.csproj -c Release --no-incremental`。发布 DLL 用游戏自己的 Mono 引用编译，别用 `wbmod-check` 的 DLL 代替。
-2. 从 `../_projects/tools/wbmc-dist/bin/Release/` 取新生成的 `KANAZAWA_WORLDBOX_MCBRIDGE.dll` / `.pdb`，放进 `../_projects/dist-package/WorldBoxMcBridge/`，配 [mod.json](mod.json)、[icon.png](icon.png)、[LICENSE](LICENSE) 和完整的 [Resources](Resources)。只有存在实际用到的 `GameResources/` 时才带上；旧 `mc_player` 贴图已移除。发包时同步核对上面的第三方资源署名和许可说明。
-3. **只给暂存目录的 `mod.json` 加 `"modType": 1`**，文件用 UTF-8；仓库的源码版保持原样。输出到仓库自己的 `dist/KANAZAWA_WorldBoxMcBridge_<版本>.zip`（不放到 `mods/dist/`），压缩包内顶层目录为 `WorldBoxMcBridge/`。
-4. 检查压缩包根目录、版本、`modType`、注册表和结构文件数量，核对 DLL 来自本次构建。明确要求上传时再上传，并下载一次复核发布资产。发布说明用 UTF-8，不加 emoji。
+1. 按指定版本更新 [mod.json](mod.json)。关闭 WorldBox，运行 `.\Server\prepare.ps1` 准备编译依赖并自检。使用游戏自己的 Mono 引用构建发布 DLL，`wbmod-check` 的 DLL 仅供校验。在仓库根目录依次执行以下命令，前一步成功后再继续。
+
+   ```powershell
+   $targets = (Resolve-Path tools/UnityUI.targets).Path
+   dotnet build ../_projects/tools/wbmod-check/wbmod-check.csproj --no-incremental "-p:CustomAfterMicrosoftCommonTargets=$targets"
+   dotnet build ../_projects/tools/wbmc-dist/wbmc-dist.csproj -c Release --no-incremental "-p:CustomAfterMicrosoftCommonTargets=$targets"
+   python -B tools/package.py --preview
+   ```
+
+2. [package.py](tools/package.py) 从 `wbmc-dist/bin/Release/` 取 DLL 和 PDB，可用 `--dll-dir` 指定目录。脚本只在 ZIP 内给 `mod.json` 设置 `"modType": 1`，并带上图标、许可证、资源、内嵌服说明与安装脚本。新增资源时更新文件清单。可选客户端插件 `wbmc-view-*.jar` 单独提供。
+3. `neo/build.py --export` 将本项目新编译的类和 `wbmc.jar` 输出到独立临时目录，校验后装入 `Server/prebuilt/`。修改过的游戏类只在玩家本机生成。禁止复制 `Server/run/`、`Server/runtime/`、安装器、游戏服务端、第三方模组、存档或 EULA 记录到包中。
+4. 将预览包解压到空目录，按 [Server/README.md](Server/README.md) 运行安装自检。核对根目录、版本、DLL、注册表、结构数量和 `run/mods/wbmc.jar`。正式打包去掉 `--preview`，输出 `dist/KANAZAWA_WorldBoxMcBridge_<版本>.zip`，顶层为 `WorldBoxMcBridge/`。明确要求上传时再上传，并下载一次复核发布资产。发布说明用 UTF-8，不加 emoji。
