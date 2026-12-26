@@ -33,12 +33,22 @@ if (!$loader) {
 }
 if (!$loader) { throw 'fabric-loader jar was not found in the shared libraries directory.' }
 $cp = (@($game.FullName, $loader.FullName) + $mods.FullName + $paths) -join ';'
-$out = "$root/bin/fabric"
-New-Item -ItemType Directory -Path $out -Force | Out-Null
-& "$Jdk/bin/javac.exe" -encoding UTF-8 -proc:none --release 21 -cp $cp -d $out "$root/Fabric/BridgeView.java"
-if ($LASTEXITCODE -ne 0) { throw "Java compilation failed" }
-Copy-Item "$root/Fabric/fabric.mod.json" -Destination $out -Force
-$jar = "$root/bin/wbmc-view-0.6.5.jar"
-& "$Jdk/bin/jar.exe" --create --file $jar -C $out .
-if ($LASTEXITCODE -ne 0) { throw "jar failed" }
-Write-Output "Built $jar"
+# Isolate compiler output so removed nested classes cannot leak into a later jar.
+$bin = [IO.Path]::GetFullPath((Join-Path $root "bin"))
+$out = Join-Path $bin ("fabric-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $out | Out-Null
+try {
+    & "$Jdk/bin/javac.exe" -encoding UTF-8 -proc:none --release 21 -cp $cp -d $out "$root/Fabric/BridgeView.java" "$root/Fabric/KingdomAtlas.java"
+    if ($LASTEXITCODE -ne 0) { throw "Java compilation failed" }
+    Copy-Item "$root/Fabric/assets" -Destination $out -Recurse -Force
+    Copy-Item "$root/Fabric/fabric.mod.json" -Destination $out -Force
+    $jar = "$root/bin/wbmc-view-0.7.0.jar"
+    & "$Jdk/bin/jar.exe" --create --file $jar -C $out .
+    if ($LASTEXITCODE -ne 0) { throw "jar failed" }
+    Write-Output "Built $jar"
+} finally {
+    if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($out)) -eq $bin -and
+        [IO.Path]::GetFileName($out) -match '^fabric-[0-9a-f]{32}$') {
+        Remove-Item -LiteralPath $out -Recurse -Force
+    }
+}

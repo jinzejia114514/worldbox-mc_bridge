@@ -204,7 +204,9 @@ public final class BridgeView implements ClientModInitializer {
         return net!=null && net.method_48296().method_10755() instanceof InetSocketAddress a
             && a.getAddress()!=null && a.getAddress().isLoopbackAddress();
     }
+    private KingdomAtlas atlas;
     @Override public void onInitializeClient() {
+        atlas=new KingdomAtlas();
         PayloadTypeRegistry.playS2C().register(View.ID,View.CODEC);
         PayloadTypeRegistry.playC2S().register(View.ID,View.CODEC);
         PayloadTypeRegistry.playS2C().register(Snd.ID,Snd.CODEC);
@@ -223,7 +225,9 @@ public final class BridgeView implements ClientModInitializer {
             }
             if(!active || msg.data.length<5) return;
             ByteBuffer b=ByteBuffer.wrap(msg.data);
-            int op=b.get(), eid=b.getInt();
+            int op=b.get();
+            if(op==7) { atlas.receive(b); return; }
+            int eid=b.getInt();
             if(op==1 && b.remaining()==2 && pending.size()<96)
                 pending.add(new Request(eid,b.getShort()));
             if(op==3 && b.remaining()==BYTES+1 && frames.size()<1024)
@@ -238,7 +242,7 @@ public final class BridgeView implements ClientModInitializer {
             }
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler,mc)->{
-            active=false; pending.clear(); rendered=false;
+            active=false; atlas.clear(); pending.clear(); rendered=false;
             closeSounds();
             frames.values().forEach(Frame::close); frames.clear();
             if(target!=null){target.method_1238();target=null;}
@@ -246,6 +250,7 @@ public final class BridgeView implements ClientModInitializer {
         WorldRenderEvents.AFTER_ENTITIES.register(this::drawWorld);
         HudRenderCallback.EVENT.register((context,time)->{
             if(!active || client().field_1687==null || !local())return;
+            atlas.hud(context);
             if(client().field_1724!=null && (playerFrame++==0 || playerFrame==90 || playerFrame==360)){
                 try { sendView(context,new Request(0,(short)0),client().field_1724); }
                 catch(RuntimeException ex){LOG.error("[WBMC] Player view unavailable", ex);}

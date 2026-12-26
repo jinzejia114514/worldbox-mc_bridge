@@ -1,0 +1,273 @@
+package local.wbmc;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.minecraft.*;
+import org.lwjgl.glfw.GLFW;
+
+/** Client-only realm atlas. No commands or selectors are sent back to the server. */
+final class KingdomAtlas {
+    private static final int SIZE=37, GOLD=0xffffd986, IVORY=0xfffff4cf, MINT=0xff79ebcf, RED=0xffff8b78;
+    private static final class_2960 BOOK=texture("atlas"), MINI=texture("minimap"), SHIELD=texture("shield");
+    private static class_2960 texture(String file) {
+        return class_2960.method_60655("wbmc_view","textures/gui/"+file+".png");
+    }
+    private record Realm(long id,int rgb,int rep,int state,int population,int cities,String name,String king,String capital) {
+        int relation() { return state&3; }
+        int accent() { return switch(relation()){ case 1 -> MINT; case 2,3 -> RED; default -> GOLD; }; }
+        String standing() {
+            return switch(relation()){ case 1 -> "友好"; case 2 -> "敌对"; case 3 -> "交战"; default -> "中立"; };
+        }
+        String terms() {
+            return switch(relation()){
+                case 1 -> "每件少付 1 绿宝石";
+                case 2 -> "赔款 8 绿宝石  +25";
+                case 3 -> "交战期间停止贸易";
+                default -> "贸易声望  每单 +2";
+            };
+        }
+    }
+    private record Strip(int x,int y,int length,int cell,boolean vertical,boolean border) {}
+    private record Chart(byte[] cells,Realm[] realms,List<Strip> strips,long received) {
+        int cell(int x,int y) { return cells[y*SIZE+x]&255; }
+        Realm realm(int id) { return id>0 && id<=realms.length ? realms[id-1] : null; }
+        int home() { return cell(SIZE/2,SIZE/2); }
+        static String label(ByteBuffer b) {
+            int n=b.get()&255;
+            if(n>54 || n>b.remaining())throw new IllegalArgumentException();
+            byte[] value=new byte[n];
+            b.get(value);
+            return new String(value,StandardCharsets.UTF_8).replace("§","");
+        }
+        static Chart read(ByteBuffer b) {
+            b.order(ByteOrder.LITTLE_ENDIAN);
+            int count=b.get()&255;
+            if(count>12 || b.remaining()<SIZE*SIZE)return null;
+            var cells=new byte[SIZE*SIZE];
+            b.get(cells);
+            for(byte v:cells)if((v&255)>count && (v&255)<253)return null;
+            var realms=new Realm[count];
+            for(int i=0;i<count;i++) {
+                var r=new Realm(b.getLong(),b.getInt()&0xffffff,b.get(),b.get()&255,
+                        b.getInt(),b.getInt(),label(b),label(b),label(b));
+                if(r.state>7 || r.rep < -100 || r.rep>100)return null;
+                realms[i]=r;
+            }
+            if(b.hasRemaining())return null;
+            // Merge each flat row into runs once per update. Draw borders after all land.
+            List<Strip> fills=new ArrayList<>(), edges=new ArrayList<>();
+            for(int y=0;y<SIZE;y++) {
+                for(int x=0;x<SIZE;) {
+                    int i=y*SIZE+x, cell=cells[i]&255, end=x+1;
+                    while(end<SIZE && cells[y*SIZE+end]==cells[i])end++;
+                    fills.add(new Strip(x,y,end-x,cell,false,false));
+                    if(x>0)edges.add(new Strip(x,y,1,cell,true,true));
+                    x=end;
+                }
+                if(y>0)for(int x=0;x<SIZE;) {
+                    int start=x;
+                    while(x<SIZE && cells[y*SIZE+x]!=cells[(y-1)*SIZE+x])x++;
+                    if(x>start)edges.add(new Strip(start,y,x-start,0,false,true));
+                    else x++;
+                }
+            }
+            fills.addAll(edges);
+            return new Chart(cells,realms,fills,System.nanoTime());
+        }
+    }
+
+    private Chart chart;
+    private boolean mini=true;
+    private final class_304 key=KeyBindingHelper.registerKeyBinding(
+            new class_304("WorldBox 王国图鉴",GLFW.GLFW_KEY_K,"key.categories.misc"));
+
+    KingdomAtlas() {
+        ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            if(mc.field_1687==null || mc.field_1687.method_27983()!=class_1937.field_25179 ||
+               mc.field_1724==null || !mc.field_1724.method_5805() ||
+               (chart!=null && System.nanoTime()-chart.received>3000000000L)) chart=null;
+            if(chart==null && mc.field_1755 instanceof AtlasScreen) mc.method_1507(null);
+            while(key.method_1436()) if(chart!=null && mc.field_1755==null) mc.method_1507(new AtlasScreen());
+        });
+    }
+    void clear() { chart=null; }
+    void receive(ByteBuffer b) {
+        try { chart=Chart.read(b); }
+        catch(java.nio.BufferUnderflowException | IllegalArgumentException ignored) { chart=null; }
+    }
+    private static class_310 client(){ return class_310.method_1551(); }
+    private static void sprite(class_332 g,class_2960 tex,int x,int y,int w,int h) {
+        g.method_25290(tex,x,y,0f,0f,w,h,w,h);
+    }
+    private static void rect(class_332 g,int x,int y,int w,int h,int c) {
+        if(w>0 && h>0)g.method_25294(x,y,x+w,y+h,c);
+    }
+    private static void center(class_332 g,String s,int x,int y,int maxWidth,int color) {
+        var font=client().field_1772;
+        while(!s.isEmpty() && font.method_1727(s)>maxWidth)
+            s=s.substring(0,s.offsetByCodePoints(s.length(),-1));
+        g.method_51433(font,s,x-font.method_1727(s)/2,y,color,true);
+    }
+    private static String name(int cell,Realm r) {
+        if(r!=null)return r.name;
+        return switch(cell){case 255 -> "水域"; case 254 -> "世界边缘"; case 253 -> "其他王国"; default -> "无主之地";};
+    }
+    private static String number(int n) { return n>0 ? "+"+n : ""+n; }
+    private static int blend(int a,int b,int percent) {
+        int p=100-percent;
+        return 0xff000000 | (((a>>16&255)*p+(b>>16&255)*percent)/100)<<16 |
+                (((a>>8&255)*p+(b>>8&255)*percent)/100)<<8 | ((a&255)*p+(b&255)*percent)/100;
+    }
+    @SuppressWarnings("deprecation")
+    private void map(class_332 g,int x,int y,int step,int selection) {
+        // DrawContext otherwise flushes the vertex buffer after every individual fill.
+        g.method_51741(() -> drawCells(g,x,y,step,selection));
+    }
+    private void drawCells(class_332 g,int x,int y,int step,int selection) {
+        for(var s:chart.strips) {
+            int px=x+s.x*step,py=y+s.y*step;
+            if(s.border) {
+                rect(g,px,py,s.vertical?1:s.length*step,s.vertical?step:1,0xb8ffe2a1);
+                continue;
+            }
+            var r=chart.realm(s.cell);
+            int c=switch(s.cell) {
+                case 0 -> 0xff425149;
+                case 255 -> 0xff20415e;
+                case 254 -> 0xff131827;
+                case 253 -> 0xff796f6c;
+                default -> blend(r.rgb,0x18304b,23);
+            };
+            if(selection==s.cell && r!=null)c=blend(c,0xffdd98,22);
+            rect(g,px,py,s.length*step,step,c);
+        }
+        if(step==4) {
+            for(int i=0;i<SIZE;i+=4) {
+                rect(g,x+i*step,y,1,SIZE*step,0x14131c2c);
+                rect(g,x,y+i*step,SIZE*step,1,0x14131c2c);
+            }
+            // Compass rose and a dark north label.
+            rect(g,x+4,y+4,15,24,0xad0c1424);
+            center(g,"N",x+11,y+6,12,GOLD);
+            for(int i=-5;i<=5;i++) {
+                int w=(5-Math.abs(i))/2;
+                rect(g,x+11-w,y+20+i,1+w*2,1,i<=0?IVORY:0xffc58242);
+            }
+        }
+        int cx=x+SIZE*step/2,cy=y+SIZE*step/2;
+        double angle=Math.toRadians(client().field_1724.method_36454());
+        int dx=(int)Math.round(-5*Math.sin(angle)),dy=(int)Math.round(5*Math.cos(angle));
+        int pulse=(int)(2+2*Math.sin(System.nanoTime()/260000000.0));
+        rect(g,cx-4-pulse,cy-4-pulse,9+2*pulse,9+2*pulse,0x49ffeb9a);
+        rect(g,cx-3,cy-3,7,7,0xff152132);
+        rect(g,cx-2,cy-2,5,5,IVORY);
+        rect(g,cx+dx-2,cy+dy-2,5,5,0xff562d15);
+        rect(g,cx+dx-1,cy+dy-1,3,3,0xffffc643);
+    }
+
+    void hud(class_332 g) {
+        var mc=client();
+        if(!mini || chart==null || mc.field_1755!=null || mc.field_1690.field_1842 ||
+           g.method_51421()<265 || g.method_51443()<195)return;
+        int cell=chart.home();
+        var r=chart.realm(cell);
+        sprite(g,MINI,5,5,94,119);
+        center(g,name(cell,r),52,14,72,IVORY);
+        map(g,15,28,2,-1);
+        String state=r==null ? "王国图鉴" : r.standing()+" "+number(r.rep);
+        center(g,state+"  ["+key.method_16007().getString()+"]",52,107,80,r==null?GOLD:r.accent());
+    }
+
+    private final class AtlasScreen extends class_437 {
+        private long pinned;
+        AtlasScreen(){ super(class_2561.method_43470("王国图鉴")); }
+        @Override public boolean method_25421(){ return false; }
+        private float scale(){ return Math.min(2f,Math.min((field_22789-4)/312f,(field_22790-4)/216f)); }
+        private int localX(double x){ return (int)Math.floor((x-field_22789/2f)/scale()+156); }
+        private int localY(double y){ return (int)Math.floor((y-field_22790/2f)/scale()+108); }
+        private boolean inMap(int x,int y){ return x>=14 && x<162 && y>=40 && y<188; }
+        private boolean toggle(int x,int y){ return x>=207 && x<298 && y>=193 && y<=208; }
+        @Override public boolean method_25404(int code,int scan,int mods) {
+            if(key.method_1417(code,scan)){ method_25419(); return true; }
+            return super.method_25404(code,scan,mods);
+        }
+        @Override public boolean method_25402(double mx,double my,int button) {
+            int x=localX(mx),y=localY(my);
+            if(button==0 && toggle(x,y)){ mini=!mini; return true; }
+            if(button==0 && chart!=null && inMap(x,y)) {
+                var r=chart.realm(chart.cell((x-14)/4,(y-40)/4));
+                pinned=r==null || pinned==r.id ? 0 : r.id;
+                return true;
+            }
+            if(button==1){ pinned=0; return true; }
+            return super.method_25402(mx,my,button);
+        }
+        @Override public void method_25394(class_332 g,int mx,int my,float delta) {
+            if(chart==null || client().field_1724==null)return;
+            int x=localX(mx),y=localY(my);
+            int selected=chart.home();
+            boolean fixed=false;
+            if(pinned!=0)for(int i=0;i<chart.realms.length;i++)
+                if(chart.realms[i].id==pinned){ selected=i+1; fixed=true; break; }
+            if(!fixed && inMap(x,y))selected=chart.cell((x-14)/4,(y-40)/4);
+            var r=chart.realm(selected);
+            int accent=r==null?GOLD:r.accent();
+            rect(g,0,0,field_22789,field_22790,0xab080d17);
+            var pose=g.method_51448();
+            pose.method_22903();
+            try {
+                float scale=scale();
+                pose.method_46416(field_22789/2f-156*scale,field_22790/2f-108*scale,0);
+                pose.method_22905(scale,scale,1);
+                sprite(g,BOOK,0,0,312,216);
+                center(g,"王  国  图  鉴",156,15,100,GOLD);
+                map(g,14,40,4,selected);
+                shield(g,r);
+                center(g,name(selected,r),237,78,117,IVORY);
+                String status=r==null ? (selected==253?"详情未加载":"未归属王国") : r.standing()+((r.state&4)!=0 ? "  /  战时":"  /  和平");
+                center(g,status,237,91,116,accent);
+                row(g,111,"君主",r==null?"":r.king);
+                row(g,124,"首都",r==null?"":r.capital);
+                row(g,137,"人口",r==null?"":r.population+" · "+r.cities+" 城");
+                center(g,r==null?"暂无外交关系":"王国声望  "+number(r.rep),237,155,114,accent);
+                if(r!=null) {
+                    int width=(r.rep+100)*109/200;
+                    rect(g,183,170,width,3,accent);
+                    rect(g,183,170,width,1,0x8effffde);
+                    rect(g,237,169,1,5,IVORY);
+                }
+                center(g,r==null?"选择有颜色的领地":r.terms(),237,178,116,IVORY);
+                center(g,fixed?"已锁定领地  ·  右键取消":"移入查看  ·  点击锁定领地",88,197,152,IVORY);
+                boolean hover=toggle(x,y);
+                rect(g,207,194,91,13,hover?0xff745034:0xff273447);
+                center(g,mini?"隐藏小地图":"显示小地图",252,197,90,hover?IVORY:GOLD);
+            } finally { pose.method_22909(); }
+        }
+        private void row(class_332 g,int y,String label,String value) {
+            center(g,label,201,y,20,GOLD);
+            center(g,value.isBlank()?"—":value,254,y,81,IVORY);
+        }
+        private void shield(class_332 g,Realm r) {
+            sprite(g,SHIELD,226,49,22,24);
+            int color=r==null?0x485869:r.rgb;
+            for(int i=0;i<15;i++) {
+                int w=7-Math.max(0,i-8);
+                rect(g,237-w,54+i,w,1,blend(color,0xfff9cf,16));
+                rect(g,237,54+i,w,1,blend(color,0x192639,32));
+            }
+            if(r==null)return;
+            // Stable heraldic charges. Identical kingdom colors still have distinct boundaries.
+            int style=(int)(r.id&3);
+            for(int i=-4;i<=4;i++) {
+                int width=switch(style){ case 0 -> i==0?4:1; case 1 -> 4-Math.abs(i); default -> 0; };
+                int offset=style==2?Math.abs(i)-2:style==3?i:0;
+                rect(g,237+offset-width,60+i,width*2+1,1,IVORY);
+            }
+        }
+    }
+}
