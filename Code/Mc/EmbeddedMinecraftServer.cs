@@ -19,6 +19,27 @@ namespace WbMcBridge.Mc
         DimensionMaps maps;
         volatile bool away;
         volatile bool ready;
+        volatile int viewDistance=5;
+        string viewResult;
+        internal static int ViewDistance { get { return active==null ? 5 : active.viewDistance; } }
+        internal static bool SetViewDistance(int chunks)
+        {
+            var a=active;
+            if(a==null || !a.ready || a.failed || a.stopping || chunks<2 || chunks>32) return false;
+            int generation=a.epoch;
+            a.Enqueue(()=> {
+                if(generation!=a.epoch || !a.opened) return;
+                try {
+                    a.viewDistance=a.jvm.Call(10,new[]{(byte)chunks});
+                    Interlocked.Exchange(ref a.viewResult,"服务端视距已设为 "+a.viewDistance+" 区块");
+                    Main.Log("[embedded] view-distance="+a.viewDistance);
+                } catch(Exception e) {
+                    Main.Log("[embedded] view distance failed: "+e);
+                    Interlocked.Exchange(ref a.viewResult,"视距更新失败，详见 mod.log");
+                }
+            });
+            return true;
+        }
         float nextMap;
         Thread worker;
         volatile bool stopping, failed, saved;
@@ -96,6 +117,8 @@ namespace WbMcBridge.Mc
         }
         internal bool TickMaps(float now)
         {
+            string result=Interlocked.Exchange(ref viewResult,null);
+            if(result!=null) WorldTip.showNow(result,false,"top");
             if(loading || SmoothLoader.isLoading() || MapBox.instance==null || MapBox.width<=0) return true;
             if(maps==null) {
                 maps=new DimensionMaps(root);
@@ -254,10 +277,10 @@ namespace WbMcBridge.Mc
                 jvm.Call(6,terrain.Settings());
                 jvm.Call(9,dimensions);
                 opened=true;
-                jvm.Call(1,path);
+                viewDistance=jvm.Call(1,path);
                 ready=generation==epoch;
                 var bounds=terrain.Bounds;
-                Main.Log("[embedded] ready :25565 map="+bounds.Width+"x"+bounds.Depth+" side="+bounds.Side+" seq="+f.seq);
+                Main.Log("[embedded] ready :25565 map="+bounds.Width+"x"+bounds.Depth+" side="+bounds.Side+" seq="+f.seq+" view-distance="+viewDistance);
                 return;
             }
             var changed=feed.Update(terrain);

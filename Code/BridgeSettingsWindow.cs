@@ -15,7 +15,10 @@ namespace WbMcBridge
         private static ScrollWindow _window;
         private static RectTransform _panel;
         private static Text _preview, _message, _mode;
-        private static readonly Text[] Values = new Text[10];
+        private const int ViewRow = 10;
+        private static readonly Text[] Values = new Text[ViewRow + 1];
+        private static int _view;
+        private static bool _viewEdited;
         private static readonly Color Ink = new Color32(25, 35, 47, 255);
         private static readonly Color Blue = new Color32(50, 85, 114, 255);
         private static readonly Color Teal = new Color32(26, 115, 98, 255);
@@ -28,7 +31,7 @@ namespace WbMcBridge
         {
             if (_window != null) return;
             LM.AddToCurrentLocale(Id, "MC 桥接设置");
-            LM.AddToCurrentLocale(Id + "_tip", "调整世界倍率、九档海拔和 Java RPG 模式");
+            LM.AddToCurrentLocale(Id + "_tip", "调整 Java 服务端视距、世界倍率、九档海拔和 Java RPG 模式");
             LM.AddToCurrentLocale("wbmc_tab", "MC 桥接");
             _window = WindowCreator.CreateEmptyWindow(Id, Id, "ui/icons/iconOptions");
             _window.transform_scrollRect.gameObject.SetActive(false);
@@ -37,9 +40,9 @@ namespace WbMcBridge
             Row(0, "边长倍率", 120, Gold);
             _preview = Label(_panel, "", 0, 103, 230, 15, 9, Color.white);
             _mode = ButtonAt("", 0, 84, 218, 19, Teal, () => { _rpg = !_rpg; Refresh(); });
-            Label(_panel, "海拔起点  ·  海面 Y 63  ·  相邻档自动限位", 0, 65, 224, 14, 9, Gold);
+            Row(ViewRow, "服务端视距", 64, Gold);
             for (int i = 0; i < McProjection.Names.Length; i++)
-                Row(i + 1, McProjection.Names[i], 49 - i * 17, i < 3 ? new Color32(129, 213, 255, 255) : new Color32(166, 232, 173, 255));
+                Row(i + 1, McProjection.Names[i], 46 - i * 17, i < 3 ? new Color32(129, 213, 255, 255) : new Color32(166, 232, 173, 255));
             _message = Label(_panel, "", 0, -101, 228, 15, 9, Gold);
             ButtonAt("重置地形", -57, -121, 104, 19, Blue, () => { SetTerrain(McProjection.Default); Refresh(); });
             ButtonAt("保存并应用", 57, -121, 104, 19, Teal, Save);
@@ -131,6 +134,8 @@ namespace WbMcBridge
         private static void Open()
         {
             SetTerrain(McProjection.Current);
+            _view = Mc.EmbeddedMinecraftServer.ViewDistance;
+            _viewEdited = false;
             _rpg = RpgRuntime.Active;
             Refresh();
             ScrollWindow.showWindow(Id);
@@ -139,7 +144,12 @@ namespace WbMcBridge
         private static void Change(int row, int delta)
         {
             int i = row - 1;
-            if (i < 0) _scale = Mathf.Clamp(_scale + delta, McProjection.MinScale, McProjection.MaxScale);
+            if (row == ViewRow)
+            {
+                _view = Mathf.Clamp(_view + delta, 2, 32);
+                _viewEdited = true;
+            }
+            else if (i < 0) _scale = Mathf.Clamp(_scale + delta, McProjection.MinScale, McProjection.MaxScale);
             else _levels[i] = Mathf.Clamp(_levels[i] + delta, McProjection.Minimum(_levels, i), McProjection.Maximum(_levels, i));
             Refresh();
         }
@@ -147,17 +157,34 @@ namespace WbMcBridge
         private static void Refresh()
         {
             Values[0].text = _scale + "×";
+            Values[ViewRow].text = _view + " 区块";
             for (int i = 0; i < _levels.Length; i++) Values[i + 1].text = _levels[i].ToString();
             _mode.text = _rpg ? "Java RPG   开启   ·   点击切换为创造" : "Java 创造   ·   点击开启 RPG";
             _mode.transform.parent.GetComponent<Image>().color = _rpg ? Teal : Blue;
             var map = new McWorldBounds(MapBox.width, MapBox.height, _scale);
             _preview.text = "地图 " + map.Width + " × " + map.Depth + "   |   边界 " + map.Side + " × " + map.Side;
-            _message.text = "仅在 MC 离线时应用，关闭窗口放弃未存更改";
+            _message.text = "视距 2–32 区块，可在线调整。改地形请先离线";
         }
 
         private static void Save()
         {
-            try { _message.text = BridgeSettings.Apply(_scale, _levels, _rpg); }
+            try
+            {
+                var current = McProjection.Current;
+                bool terrain = _rpg != RpgRuntime.Active || _scale != current.Scale ||
+                    !System.Linq.Enumerable.SequenceEqual(_levels, current.CopyLevels());
+                if (terrain)
+                    _message.text = BridgeSettings.Apply(_scale, _levels, _rpg);
+                if (_viewEdited)
+                {
+                    if (Mc.EmbeddedMinecraftServer.SetViewDistance(_view))
+                    {
+                        if (!terrain) _message.text = "正在应用服务端视距…";
+                    }
+                    else _message.text = "请等 Java 服务端就绪后再保存视距";
+                }
+                else if (!terrain) _message.text = "当前设置已生效";
+            }
             catch (Exception e) { _message.text = "设置保存失败，详见模组日志。"; Main.Log("[settings] " + e); }
         }
     }

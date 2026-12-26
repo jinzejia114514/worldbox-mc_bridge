@@ -34,12 +34,27 @@ public final class Session {
   try{Files.move(next,target);}catch(IOException e){if(Files.exists(old))Files.move(old,target);throw e;}
   if(Files.exists(old))discard(old);
  }
+ private static int viewDistance(int chunks)throws IOException {
+  if(chunks<2 || chunks>32)throw new IllegalArgumentException("View distance outside 2..32");
+  Path file=run.resolve("embedded.properties");
+  var settings=new Properties();
+  try(var reader=Files.newBufferedReader(file)){settings.load(reader);}
+  settings.setProperty("view-distance",Integer.toString(chunks));
+  Path temp=Files.createTempFile(run,"view-",".tmp");
+  try {
+   try(var writer=Files.newBufferedWriter(temp)){settings.store(writer,"Minecraft server properties");}
+   Files.move(temp,file,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+  } finally { Files.deleteIfExists(temp); }
+  server.ah().a(chunks); // PlayerList.setViewDistance updates all levels and online clients.
+  return server.ah().p();
+ }
  public static int exchange(int op,byte[] data)throws Exception {
-  if(op==1){open(new String(data,StandardCharsets.UTF_8));var start=new FutureTask<Integer>(() -> {Terrain.configure(server);return 0;});server.execute(start);return start.get(30,TimeUnit.SECONDS);}
+  if(op==1){open(new String(data,StandardCharsets.UTF_8));var start=new FutureTask<Integer>(() -> {Terrain.configure(server);return server.ah().p();});server.execute(start);return start.get(30,TimeUnit.SECONDS);}
   if(op==4){if(server!=null){server.a(false);server.az().join(20000);if(server.az().isAlive())throw new IOException("Server still stopping");}if(work!=null)discard(work);return 0;}
   if(op==7)return Mirrors.collect(data);
   if(op==8){server.execute(()->Mirrors.deliver(server,data));return 0;}
   var task=new FutureTask<Integer>(() -> {
+   if(op==10 && data.length==1)return viewDistance(Byte.toUnsignedInt(data[0]));
    if(op==9)return Realms.update(server,data);
    if(op==2)return Terrain.update(server.I(),data);
    if(op==3){save(Path.of(new String(data,StandardCharsets.UTF_8)));return 0;}
