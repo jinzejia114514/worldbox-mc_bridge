@@ -24,7 +24,7 @@ import net.minecraft.server.MinecraftServer;
 public final class Mirrors {
     // Overworld positions are continuous MC coordinates for the entity mirror.
     // Side maps use the exact terrain projection, including the End's curved ring.
-    // Mirrors >= 1,000,000: attack, negative: use. 0/2: trade/reparations (value = kingdom).
+    // Mirrors >= 1,000,000: attack, negative: use. 0/2: trade/reparations (value = kingdom). 3: delivery ticket.
     record Action(int target, long value) {}
     record Vitals(int life, float health, float attack, int armor, int kills, int mode, long merchant) {}
     record Player(WbmcChannels.Peer peer, byte[] name, int dimension, double x, double y, double z, Vitals vitals) {}

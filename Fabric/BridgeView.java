@@ -227,6 +227,7 @@ public final class BridgeView implements ClientModInitializer {
             ByteBuffer b=ByteBuffer.wrap(msg.data);
             int op=b.get();
             if(op==7) { atlas.receive(b); return; }
+            if(op==8) { atlas.receiveBoard(b); return; }
             int eid=b.getInt();
             if(op==1 && b.remaining()==2 && pending.size()<96)
                 pending.add(new Request(eid,b.getShort()));

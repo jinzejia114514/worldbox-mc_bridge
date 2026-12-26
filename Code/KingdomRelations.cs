@@ -67,22 +67,37 @@ namespace WbMcBridge
             return e.Realm != null && k != e.Realm && k.isInWarWith(e.Realm);
         }
 
-        private static void ChangeStanding(Kingdom k, Position p, int delta)
+        private const int HostileThreshold = -20;
+        private const int CompensationGain = 25;
+
+        private static void ChangeStanding(Kingdom k, Position p, int delta, string prefix = "", bool compensation = false)
         {
             int before = Standing(k, p);
             int after = Math.Max(-100, Math.Min(100, before + delta));
-            if (after == before) return;
+            if (after == before && prefix.Length == 0) return;
             k.data.set("wbmc.rep." + p.Name, after);
-            p.Owner.Send(p, Command.Notice, 0, k.name + " · 声望 " + after + " (" +
+            if (compensation)
+            {
+                // The threshold itself is still hostile.
+                string status = after > HostileThreshold ? "已解除敌对" :
+                    "还需 " + ((HostileThreshold - after) / CompensationGain + 1) + " 笔赔款";
+                p.Owner.Send(p, Command.Notice, 0, k.name + " · 赔款到账 · 声望 " + before + " → " + after + " · " + status);
+                return;
+            }
+            p.Owner.Send(p, Command.Notice, 0, prefix + k.name + " · 声望 " + after + " (" +
                 (after > before ? "+" : "") + (after - before) + ")");
         }
 
         internal static void Paid(Position p, long kingdom, bool compensation)
         {
+            bool eligible = p.Mode == 0 || (p.Mode == 1 && compensation);
+            if (!eligible) return;
             var e = Current(p);
-            if (e == null || p.Mode != 0) return;
+            if (e == null) return;
             var k = MapBox.instance.kingdoms.get(kingdom);
-            if (Civil(k)) ChangeStanding(k, p, compensation ? 25 : 2);
+            if (!Civil(k)) return;
+            ChangeStanding(k, p, compensation ? CompensationGain : 2, compensation: compensation);
+            if (compensation) e.NextHud = 0;
         }
 
         private static Actor Nearby(MapBox world, Entry e, long id)
@@ -101,10 +116,20 @@ namespace WbMcBridge
             if (use) { Trade(e, target, id, true); return; }
             var k = target.kingdom;
             bool soldier = target.isWarrior();
+            var sponsor = Issuer(e, id, target);
             int hp = target.getHealth();
             if (!WbAccess.GetHit(target, p.Damage, e.Unit) || target.getHealth() >= hp) return;
             bool dead = !target.hasHealth() || !target.isAlive();
-            if (dead) p.Owner.Send(p, Command.Kill, 0, null);
+            if (dead)
+            {
+                if (sponsor != null)
+                {
+                    e.Board.Target = 0;
+                    ChangeStanding(sponsor, p, 4);
+                }
+                p.Owner.Send(p, Command.Kill, 0, sponsor == null ? null :
+                    sponsor.name + " · 悬赏完成  +3 绿宝石  +4 声望");
+            }
             if (!Civil(k) || k == e.Realm) return;
             ChangeStanding(k, p, dead ? (soldier ? -10 : -25) : -5);
             if (!dead || !soldier || !k.hasEnemies()) return;
@@ -125,14 +150,23 @@ namespace WbMcBridge
                 return;
             }
             int rep = Standing(k, p);
-            int tier = rep <= -20 ? -1 : rep >= 20 ? 1 : 0;
+            int tier = rep <= HostileThreshold ? -1 : rep >= 20 ? 1 : 0;
             int role = EntityMap.VillagerProfessionFor(id, a.citizen_job?.id);
-            string title = open ? k.name + " · " + (tier < 0 ? "赔款" : a.getName()) + " (" + rep + ")" : null;
-            p.Owner.Send(p, open ? Command.Trade : Command.Renew, id, title, w => {
+            int order = Quote(e, a, k, open);
+            string title = open ? (order > 0 ? a.city.name + " · 征集" + CargoNames[order] :
+                k.name + " · " + (tier < 0 ? "赔款" : a.getName()) + " (" + rep + ")") : null;
+            var command = order > 0 ? (open ? Command.Supply : Command.RenewSupply)
+                                    : (open ? Command.Trade : Command.Renew);
+            p.Owner.Send(p, command, id, title, w => {
                 w.Write(id);
                 w.Write((long)k.id);
                 w.Write(role);
                 w.Write(tier);
+                if (order > 0)
+                {
+                    w.Write((byte)order);
+                    w.Write(e.Board.Ticket);
+                }
             });
         }
 
@@ -164,7 +198,7 @@ namespace WbMcBridge
                 if (!unit.alive || distance > best) continue;
                 var a = world.units.get(unit.id);
                 if (a == null || a.isRekt() || !a.hasHealth() || !Civil(a.kingdom) || !a.isWarrior()) continue;
-                if (a.kingdom == e.Realm || !(Standing(a.kingdom, p) <= -20 || War(a.kingdom, e))) continue;
+                if (a.kingdom == e.Realm || !(Standing(a.kingdom, p) <= HostileThreshold || War(a.kingdom, e))) continue;
                 guard = a;
                 best = distance;
             }
@@ -176,7 +210,7 @@ namespace WbMcBridge
 
         private static int Relation(Kingdom k, Entry e, int rep)
         {
-            return War(k, e) ? 3 : rep <= -20 ? 2 : rep >= 20 ? 1 : 0;
+            return War(k, e) ? 3 : rep <= HostileThreshold ? 2 : rep >= 20 ? 1 : 0;
         }
 
         private static void Label(BinaryWriter w, string text)
@@ -208,6 +242,7 @@ namespace WbMcBridge
                 }
                 p.Owner.Send(p, Command.Notice, 0, title);
             }
+            PostBoard(world, e, tile.zone == null ? null : tile.zone_city, home);
             if (!p.LiveView) return;
 
             const int size = 37;

@@ -41,6 +41,7 @@ namespace WbMcBridge
             public bool SpawnFailed;
             public bool RealmFailed;
             public Mc.EmbeddedPlayers.Position Player;
+            public readonly TownBoard Board = new TownBoard();
             public long NextHud, NextGuard, NextShop, Territory = long.MinValue;
 
             /// <summary>下一次补无敌状态的时间点（WbClock.Ms，单调毫秒）</summary>

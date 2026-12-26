@@ -42,7 +42,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Java compilation failed" }
     Copy-Item "$root/Fabric/assets" -Destination $out -Recurse -Force
     Copy-Item "$root/Fabric/fabric.mod.json" -Destination $out -Force
-    $jar = "$root/bin/wbmc-view-0.7.0.jar"
+    $jar = "$root/bin/wbmc-view-0.7.1.jar"
     & "$Jdk/bin/jar.exe" --create --file $jar -C $out .
     if ($LASTEXITCODE -ne 0) { throw "jar failed" }
     Write-Output "Built $jar"

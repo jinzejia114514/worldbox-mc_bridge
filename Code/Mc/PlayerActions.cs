@@ -48,6 +48,7 @@ namespace WbMcBridge.Mc
 
         Action Receive(View view, Position p, int target, long value)
         {
+            if (target == 3) return () => McPlayerActor.Delivered(p, value);
             if (target == 0 || target == 2)
             {
                 // Only the Java merchant's completed payment callback can award standing.
@@ -68,7 +69,7 @@ namespace WbMcBridge.Mc
             return () => McPlayerActor.Interact(p, unit, target < 0);
         }
 
-        internal enum Command : byte { Notice=1, Trade, Renew, Guard, Kill, Map }
+        internal enum Command : byte { Notice=1, Trade, Renew, Guard, Kill, Map, Supply, RenewSupply }
 
         // Serialize on Unity so no closure touching a WorldBox object runs in the worker.
         internal void Send(Position p, Command command, long unit, string text, Action<BinaryWriter> fields = null)
