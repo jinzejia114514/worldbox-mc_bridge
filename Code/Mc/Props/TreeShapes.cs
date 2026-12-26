@@ -396,18 +396,13 @@ internal static class TreeShapes
     }
 
     /// <summary>
-    /// `CherryTrunkPlacer`：短主干 + 1~3 根水平伸出的枝，枝头各挂一个冠心。
-    /// 参数照原版樱花树：base 4 / rand_a 2、branch_count 1..3、
-    /// branch_horizontal_length 2..4、branch_start_offset_from_top -5..-3、
-    /// branch_end_offset_from_top -4..-1。
+    /// 1.21.1 configured_feature/cherry，侧枝由树顶下方 3–4 格开始。
     /// </summary>
     private static void CherryTrunk(PropWriter w, TreeProfile p, int ox, int oy, int oz, PropRandom rnd, List<TreeAttach> atts)
     {
-        int height = TreeHeight(p, rnd);
-        int startA = rnd.Range(-5, -3);
-        int startB = rnd.Range(-5, -4);
-        int i = Math.Max(0, height - 1 + startA);
-        int j = Math.Max(0, height - 1 + startB);
+        int height = p.BaseHeight + rnd.NextInt(p.RandA + 1);
+        int i = height - 1 + rnd.Range(-4, -3);
+        int j = height - 1 - 4;
         if (j >= i)
         {
             j++;
@@ -424,13 +419,13 @@ internal static class TreeShapes
         }
 
         int dirX, dirZ;
-        RandomDir(rnd, out dirX, out dirZ);
-        CherryBranch(w, p, ox, oy, oz, dirX, dirZ, i, i < trunkLen - 1, height, rnd, atts);
+        RandomDir(new PropRandom(rnd.NextU()), out dirX, out dirZ);
+        CherryBranch(w, p, ox, oy, oz, dirX, dirZ, i, i < trunkLen - 1, height, ref rnd, atts);
         if (two)
         {
-            CherryBranch(w, p, ox, oy, oz, -dirX, -dirZ, j, j < trunkLen - 1, height, rnd, atts);
+            CherryBranch(w, p, ox, oy, oz, -dirX, -dirZ, j, j < trunkLen - 1, height, ref rnd, atts);
         }
-        else if (three)
+        if (three)
         {
             atts.Add(new TreeAttach(ox, oy + trunkLen, oz, 0, false));
         }
@@ -438,15 +433,16 @@ internal static class TreeShapes
 
     /// <summary>`CherryTrunkPlacer.generateBranch`</summary>
     private static void CherryBranch(PropWriter w, TreeProfile p, int ox, int oy, int oz,
-        int dirX, int dirZ, int startFromTop, bool isLower, int height, PropRandom rnd, List<TreeAttach> atts)
+        int dirX, int dirZ, int startFromTop, bool isLower, int height, ref PropRandom rnd, List<TreeAttach> atts)
     {
         int startY = oy + startFromTop;
-        int endFromTop = rnd.Range(-4, -1);
+        int endFromTop = rnd.Range(-1, 0);
         int endY = oy + height - 1 + endFromTop;
         bool longBranch = isLower || endY < startY;
         int horizontal = rnd.Range(2, 4) + (longBranch ? 1 : 0);
         int steps = longBranch ? 2 : 1;
 
+        int branchWood = dirX != 0 ? McChunkBody.Blocks.CherryLogX : McChunkBody.Blocks.CherryLogZ;
         int cx = ox;
         int cy = startY;
         int cz = oz;
@@ -454,7 +450,7 @@ internal static class TreeShapes
         {
             cx += dirX;
             cz += dirZ;
-            Log(w, cx, cy, cz, p);
+            w.Add(cx, cy, cz, branchWood);
         }
 
         int tx = ox + dirX * horizontal;
@@ -470,7 +466,8 @@ internal static class TreeShapes
                 return;
             }
             float f = (float)Math.Abs(ty - cy) / (float)dist;
-            if (rnd.NextFloat() < f)
+            bool vertical = rnd.NextFloat() < f;
+            if (vertical)
             {
                 cy += ty > cy ? 1 : -1;
             }
@@ -485,7 +482,7 @@ internal static class TreeShapes
                     cz += tz > cz ? 1 : -1;
                 }
             }
-            Log(w, cx, cy, cz, p);
+            w.Add(cx, cy, cz, vertical ? p.Wood : branchWood);
         }
     }
 
@@ -687,14 +684,11 @@ internal static class TreeShapes
             {
                 var pos = new TreeAttach(att.X, att.Y + offset, att.Z, att.RadiusOffset, att.DoubleTrunk);
                 int i = radius + att.RadiusOffset - 1;
-                Row(w, c, rnd, pos, i - 2, foliageHeight - 3, SkipCherry);
-                Row(w, c, rnd, pos, i - 1, foliageHeight - 4, SkipCherry);
-                for (int j = foliageHeight - 5; j >= 0; j--)
-                {
-                    Row(w, c, rnd, pos, i, j, SkipCherry);
-                }
-                HangingLeaves(w, c, rnd, pos, i, -1, 0.5f, 0.5f);
-                HangingLeaves(w, c, rnd, pos, i - 1, -2, 0.5f, 0.5f);
+                CherryRow(w, c, pos, i - 2, foliageHeight - 3);
+                CherryRow(w, c, pos, i - 1, foliageHeight - 4);
+                for (int j = foliageHeight - 5; j >= -1; j--)
+                    CherryRow(w, c, pos, i, j);
+                CherryRow(w, c, pos, i - 1, -2);
                 break;
             }
 
@@ -784,17 +778,32 @@ internal static class TreeShapes
         return x == r && z == r && r > 0;
     }
 
-    private static bool SkipCherry(PropRandom rnd, int x, int y, int z, int r, bool dt)
+    // 每列独立取样，跨区块时即使另一半树冠不在当前 writer 内，垂叶也保持一致。
+    private static void CherryRow(PropWriter w, PropContext c, TreeAttach center, int radius, int layer)
     {
-        if (y == -1 && (x == r || z == r) && rnd.NextFloat() < 0.5f)
+        int y = center.Y + layer;
+        for (int dx = -radius; dx <= radius; dx++)
+        for (int dz = -radius; dz <= radius; dz++)
         {
-            return true;
+            int x = center.X + dx, z = center.Z + dz;
+            int ax = Math.Abs(dx), az = Math.Abs(dz);
+            bool edge = ax == radius || az == radius;
+            var rnd = new PropRandom(c.Seed ^ (uint)McChunkBody.Hash(x, z) ^ unchecked((uint)y * 0x9E3779B9u));
+            if (layer == -1 && edge && rnd.NextFloat() < 0.25f) continue;
+            bool corner = ax == radius && az == radius;
+            if (radius > 2 ? corner || (ax + az > 2 * radius - 2 && rnd.NextFloat() < 0.25f)
+                           : corner && rnd.NextFloat() < 0.25f) continue;
+
+            int leaf = c.Tree.Leaf;
+            w.AddIfAir(x, y, z, leaf);
+            if (!edge || layer >= 0 || !w.IsBlock(x, y, z, leaf)) continue;
+            // 垂叶距枝端至多六格，超过原版支撑距离就会立刻凋落。
+            int distance = ax + az - layer;
+            if (distance > 6 || rnd.NextFloat() >= 1f / 6) continue;
+            w.AddIfAir(x, y - 1, z, leaf);
+            if (distance < 6 && w.IsBlock(x, y - 1, z, leaf) && rnd.NextFloat() < 1f / 3)
+                w.AddIfAir(x, y - 2, z, leaf);
         }
-        bool corner = x == r && z == r;
-        bool wide = r > 2;
-        return wide
-            ? corner || (x + z > r * 2 - 2 && rnd.NextFloat() < 0.5f)
-            : corner && rnd.NextFloat() < 0.5f;
     }
 
     private static bool SkipDarkOakUnsigned(PropRandom rnd, int x, int y, int z, int r, bool dt)
@@ -820,41 +829,6 @@ internal static class TreeShapes
             }
         }
         return SkipDarkOakUnsigned(rnd, ax, ay, az, r, dt);
-    }
-
-    /// <summary>
-    /// `placeLeavesRowWithHangingLeavesBelow` 的简化版：在冠层边缘下方挂 1~2 格垂叶。
-    /// 原版还要求上方是叶子（FoliageSetter.isSet），这里直接查我们自己写下去的方块。
-    /// </summary>
-    private static void HangingLeaves(PropWriter w, PropContext c, PropRandom rnd, TreeAttach att,
-        int radius, int yOffset, float chance, float extensionChance)
-    {
-        int extra = att.DoubleTrunk ? 1 : 0;
-        for (int dx = -radius; dx <= radius + extra; dx++)
-        {
-            for (int dz = -radius; dz <= radius + extra; dz++)
-            {
-                if (Math.Abs(dx) != radius && Math.Abs(dz) != radius)
-                {
-                    continue;      // 只处理冠层边缘
-                }
-                int x = att.X + dx;
-                int y = att.Y + yOffset;
-                int z = att.Z + dz;
-                if (!w.Has(x, y + 1, z))
-                {
-                    continue;
-                }
-                if (rnd.NextFloat() < chance)
-                {
-                    w.AddIfAir(x, y, z, c.Tree.Leaf);
-                    if (rnd.NextFloat() < extensionChance)
-                    {
-                        w.AddIfAir(x, y - 1, z, c.Tree.Leaf);
-                    }
-                }
-            }
-        }
     }
 
     // ------------------------------------------------------------------

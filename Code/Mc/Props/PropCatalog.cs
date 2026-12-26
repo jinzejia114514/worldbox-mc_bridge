@@ -42,6 +42,13 @@ public static class PropCatalog
         return wx >= ox && wx < ox + def.W && wz >= oz && wz < oz + def.D;
     }
 
+    private static readonly TreeProfile Cherry = new TreeProfile
+    {
+        Trunk = TrunkKind.Cherry, Foliage = FoliageKind.Cherry,
+        Wood = McChunkBody.Blocks.CherryLog, Leaf = McChunkBody.Blocks.CherryLeaves,
+        BaseHeight = 7, RandA = 1, Radius = 4, FoliageHeight = 5,
+    };
+
     /// <summary>编号 → 生成器 + 树种参数</summary>
     private static readonly Dictionary<byte, Entry> _byCode = new Dictionary<byte, Entry>
     {
@@ -217,12 +224,8 @@ public static class PropCatalog
             }) },
 
         // ---- 樱花：CherryTrunkPlacer + CherryFoliagePlacer ----
-        { PropIds.Candy, Tree(PropIds.Candy, new TreeProfile
-            {
-                Trunk = TrunkKind.Cherry, Foliage = FoliageKind.Cherry,
-                Wood = McChunkBody.Blocks.CherryLog, Leaf = McChunkBody.Blocks.CherryLeaves,
-                BaseHeight = 4, RandA = 2, Radius = 3, FoliageHeight = 6,
-            }) },
+        { PropIds.Candy, Tree(PropIds.Candy, Cherry) },
+        { PropIds.Enchanted, Tree(PropIds.Enchanted, Cherry) },
 
         // 花群系：一根茎顶上一朵花（粉花瓣 + 蜜糖花心），原版没有对应树
         { PropIds.Flower, Tree(PropIds.Flower, new TreeProfile
@@ -232,13 +235,6 @@ public static class PropCatalog
                 Leaf = McChunkBody.Blocks.PinkWool,
                 Accent = McChunkBody.Blocks.HoneyBlock,
                 BaseHeight = 4, RandA = 2,
-            }) },
-
-        { PropIds.Enchanted, Tree(PropIds.Enchanted, new TreeProfile
-            {
-                Trunk = TrunkKind.Cherry, Foliage = FoliageKind.Cherry,
-                Wood = McChunkBody.Blocks.AmethystBlock, Leaf = McChunkBody.Blocks.OakLeaves,
-                BaseHeight = 5, RandA = 2, Radius = 3, FoliageHeight = 6,
             }) },
     };
 

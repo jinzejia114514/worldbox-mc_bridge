@@ -10,6 +10,9 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.PlayerList;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.StructureManager;
+import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.biome.Climate;
@@ -24,6 +27,9 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainerRO;
 import net.minecraft.world.level.chunk.status.WorldGenContext;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.feature.Feature;
+import net.minecraft.world.level.levelgen.placement.PlacedFeature;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.storage.ServerLevelData;
 import java.io.*;
 import java.net.InetSocketAddress;
@@ -50,6 +56,25 @@ public final class Terrain {
     private static boolean inside(int x,int z) {
         // One ocean apron beyond the border keeps vanilla cliffs and fluids off the coastline.
         return (x+2)*32>width-side && (x-1)*32<width+side && (z+2)*32>depth-side && (z-1)*32<depth+side;
+    }
+    // Features can write one chunk beyond their origin, including into the ocean apron.
+    static boolean projectsFeatures(int cx,int cz) {
+        for (int dx=-1;dx<=1;dx++) for (int dz=-1;dz<=1;dz++)
+            if (inside(cx+dx,cz+dz)) return true;
+        return false;
+    }
+    public static boolean structures(StructureManager manager,WorldGenLevel region,ChunkAccess chunk) {
+        return manager.shouldGenerateStructures() &&
+            !(region.getLevel().dimension()==Level.OVERWORLD && projectsFeatures(chunk.getPos().x,chunk.getPos().z));
+    }
+    static boolean underground(Feature<?> feature) {
+        // Both types replace matching rock, including vanilla stone variants and modded ore deposits.
+        return feature==Feature.ORE || feature==Feature.SCATTERED_ORE;
+    }
+    public static boolean feature(PlacedFeature placed,WorldGenLevel region,ChunkGenerator generator,RandomSource random,BlockPos origin) {
+        if (region.getLevel().dimension()==Level.OVERWORLD && projectsFeatures(origin.getX()>>4,origin.getZ()>>4)
+                && !underground(placed.feature().value().feature())) return false;
+        return placed.placeWithBiomeCheck(region,generator,random,origin);
     }
     public static void spawn(ServerLevel level,ServerLevelData data,boolean bonus,boolean debug) {
         data.setSpawn(new BlockPos(BridgeHost.spawnX,BridgeHost.spawnY,BridgeHost.spawnZ),0f);
@@ -89,13 +114,18 @@ public final class Terrain {
     }
     private static ShortBuffer states(byte[] raw) { return ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer(); }
     private static BlockState state(ShortBuffer cells,int i) { return Block.stateById(Short.toUnsignedInt(cells.get(i))); }
+    private static BlockState terrainState(ShortBuffer cells,int i) {
+        BlockState block=state(cells,i);
+        return i<64*256 && block.is(Blocks.STONE) ? Blocks.DEEPSLATE.defaultBlockState() : block;
+    }
     private static BlockPos pos(int key,int i) { return new BlockPos(x(key)*16+(i&15),(i>>8)-64,z(key)*16+((i>>4)&15)); }
 
-    // Called before vanilla light computation; write raw sections once, not 98,304 world.setBlock calls.
-    public static void light(WorldGenContext context,ChunkAccess access) {
-        if (context.level().dimension()!=Level.OVERWORLD || !inside(access.getPos().x,access.getPos().z)) return;
+    // CARVERS precedes FEATURES. The native ore pass must see WB caves and rock, and its
+    // output must survive lighting. Keep the undressed WB baseline for incremental updates.
+    public static boolean project(WorldGenContext context,ChunkAccess access) {
+        if (context.level().dimension()!=Level.OVERWORLD || !inside(access.getPos().x,access.getPos().z)) return false;
         int key=key(access);
-        if (chunks.containsKey(key)) return;
+        if (chunks.containsKey(key)) return true;
         byte[] raw=BridgeHost.terrain(x(key),z(key));
         var cells=states(raw);
         ChunkAccess chunk=access instanceof ImposterProtoChunk wrapped ? wrapped.getWrapped() : access;
@@ -113,7 +143,7 @@ public final class Terrain {
             }
             for (int i=0;i<4096;i++) {
                 int lx=i&15, ly=i>>8, lz=(i>>4)&15;
-                BlockState wanted=state(cells,s*4096+i);
+                BlockState wanted=terrainState(cells,s*4096+i);
                 if (section.getBlockState(lx,ly,lz)!=wanted) section.setBlockState(lx,ly,lz,wanted,false);
             }
         }
@@ -122,9 +152,10 @@ public final class Terrain {
             Stronghold.build(chunk,null);
             record.stronghold=true;
         }
-        Heightmap.primeHeightmaps(chunk,EnumSet.of(Heightmap.Types.WORLD_SURFACE,Heightmap.Types.OCEAN_FLOOR,Heightmap.Types.MOTION_BLOCKING,Heightmap.Types.MOTION_BLOCKING_NO_LEAVES));
+        Heightmap.primeHeightmaps(chunk,EnumSet.of(Heightmap.Types.WORLD_SURFACE_WG,Heightmap.Types.OCEAN_FLOOR_WG));
         chunk.setLightCorrect(false); chunk.setUnsaved(true);
         chunks.put(key,record);
+        return true;
     }
     // Do not start a new lava-water reaction halfway through a terrain transaction.
     public static void place(BlockState block,Level level,BlockPos pos,BlockState old,boolean piston,LevelChunk chunk) {
@@ -245,7 +276,7 @@ public final class Terrain {
                 // A receding surface can leave floating debris even where both samples say air.
                 if (after.get(top)==0 && before.get(top)!=0) top=VOLUME-256+col;
                 for (int i=low[col];i<=top;i+=256) {
-                    var wanted=state(after,i);
+                    var wanted=terrainState(after,i);
                     if (before.get(i)!=after.get(i) && (fluid(state(before,i)) || fluid(wanted))) waterChanged=true;
                     if (r.edits.get(i)) continue;
                     var p=pos(k,i);
@@ -278,7 +309,7 @@ public final class Terrain {
                 if (r.edits.get(i)) continue;
                 var p=pos(k,i);
                 if(r.stronghold && Stronghold.protects(p.getX(),p.getY(),p.getZ())) continue;
-                var actual=level.getBlockState(p); var wanted=state(original,i);
+                var actual=level.getBlockState(p); var wanted=terrainState(original,i);
                 if ((fluid(actual)||reaction(actual)) && actual!=wanted && level.setBlock(p,wanted,2|16|32)) count++;
             }
             r.residue.clear();

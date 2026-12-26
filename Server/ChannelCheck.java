@@ -10,6 +10,7 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.network.protocol.common.custom.DiscardedPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.EndPortalFrameBlock;
@@ -83,6 +84,16 @@ public final class ChannelCheck {
         Bootstrap.bootStrap();
         net.neoforged.neoforge.server.loading.ServerModLoader.load();
         checkNegotiation();
+        // Verify's 1024 x 1024 world spans chunks 0..63, plus an ocean apron
+        // and a one-chunk feature write radius on each side.
+        check(Terrain.projectsFeatures(32,32) && Terrain.projectsFeatures(-2,-2));
+        check(Terrain.projectsFeatures(65,65) && !Terrain.projectsFeatures(-3,0) && !Terrain.projectsFeatures(66,0));
+        check(Terrain.underground(Feature.ORE) && Terrain.underground(Feature.SCATTERED_ORE));
+        check(!Terrain.underground(Feature.TREE) && !Terrain.underground(Feature.HUGE_RED_MUSHROOM));
+        var axis = net.minecraft.world.level.block.RotatedPillarBlock.AXIS;
+        check(Block.stateById(145).is(Blocks.CHERRY_LOG) && Block.stateById(145).getValue(axis)==Direction.Axis.X);
+        check(Block.stateById(147).is(Blocks.CHERRY_LOG) && Block.stateById(147).getValue(axis)==Direction.Axis.Z);
+        check(Block.stateById(146).is(Blocks.CHERRY_LOG) && Block.stateById(404).is(Blocks.CHERRY_LEAVES));
         for (int id = 264; id <= 460; id += 28) {
             BlockState leaf = Block.stateById(id);
             check(Terrain.naturalLeaf(leaf) && leaf.getValue(LeavesBlock.DISTANCE) == 7);

@@ -7,13 +7,14 @@ final class Hooks implements Opcodes {
         PLAYERS="net/minecraft/server/players/PlayerList", GAME=NET+"ServerGamePacketListenerImpl",
         CONFIG=NET+"ServerConfigurationPacketListenerImpl", COMMON=NET+"ServerCommonPacketListenerImpl",
         INTERACT="net/minecraft/network/protocol/game/ServerboundInteractPacket",
+        GENERATOR="net/minecraft/world/level/chunk/ChunkGenerator",
         CHUNK="net/minecraft/world/level/chunk/LevelChunk", TASKS="net/minecraft/world/level/chunk/status/ChunkStatusTasks";
-    static final Set<String> targets=Set.of("net/minecraft/server/Main",SERVER,PLAYERS,GAME,CONFIG,COMMON,INTERACT,CHUNK,TASKS);
+    static final Set<String> targets=Set.of("net/minecraft/server/Main",SERVER,PLAYERS,GAME,CONFIG,COMMON,INTERACT,CHUNK,TASKS,GENERATOR);
     static final Set<String> generators=Set.of("generateStructureStarts","generateStructureReferences","generateBiomes",
         "generateNoise","generateSurface","generateCarvers","generateFeatures","generateSpawn");
     static final Set<String> found=new HashSet<>();
     static void verify() {
-        var missing=new TreeSet<>(Set.of("spawn","light","join","load","place","target","tick","id",
+        var missing=new TreeSet<>(Set.of("spawn","project","feature","structures","join","load","place","target","tick","id",
             "configure","disconnect","border"));
         generators.forEach(name -> missing.add("gen:"+name));
         missing.removeAll(found);
@@ -35,7 +36,7 @@ final class Hooks implements Opcodes {
                 var mv=super.visitMethod(access,name,desc,signature,exceptions);
                 boolean join=path.equals(PLAYERS) && name.equals("placeNewPlayer");
                 boolean configuration=path.equals(CONFIG) && name.equals("startConfiguration");
-                boolean light=path.equals(TASKS) && name.equals("initializeLight");
+                boolean decorate=path.equals(GENERATOR) && name.equals("applyBiomeDecoration");
                 boolean generate=path.equals(TASKS) && generators.contains(name);
                 boolean load=path.equals(CHUNK) && name.equals("postProcessGeneration");
                 boolean block=path.equals(CHUNK) && name.equals("setBlockState") && desc.equals("(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;");
@@ -63,6 +64,18 @@ final class Hooks implements Opcodes {
                                 "(Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;",false);
                             visitInsn(ARETURN);
                             visitLabel(vanilla); visitFrame(F_SAME,0,null,0,null);
+                            if (name.equals("generateCarvers")) {
+                                // All nine chunks must have WB rock before the first ore vein can cross a border.
+                                Label carve=new Label();
+                                visitVarInsn(ALOAD,0); visitVarInsn(ALOAD,3);
+                                hook("project","(Lnet/minecraft/world/level/chunk/status/WorldGenContext;Lnet/minecraft/world/level/chunk/ChunkAccess;)Z");
+                                visitJumpInsn(IFEQ,carve);
+                                visitVarInsn(ALOAD,3);
+                                super.visitMethodInsn(INVOKESTATIC,"java/util/concurrent/CompletableFuture","completedFuture",
+                                    "(Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;",false);
+                                visitInsn(ARETURN);
+                                visitLabel(carve); visitFrame(F_SAME,0,null,0,null);
+                            }
                             found.add("gen:"+name);
                         }
                         if (configuration || disconnected) {
@@ -76,7 +89,6 @@ final class Hooks implements Opcodes {
                             super.visitMethodInsn(INVOKESTATIC,NET+"Mirrors","tick","(Lnet/minecraft/server/MinecraftServer;)V",false);
                             found.add("tick");
                         }
-                        if (light) { visitVarInsn(ALOAD,0); visitVarInsn(ALOAD,3); hook("light","(Lnet/minecraft/world/level/chunk/status/WorldGenContext;Lnet/minecraft/world/level/chunk/ChunkAccess;)V"); }
                         if (load) { visitVarInsn(ALOAD,0); hook("load","(Lnet/minecraft/world/level/chunk/LevelChunk;)V"); }
                         if (join) {
                             visitVarInsn(ALOAD,0); visitVarInsn(ALOAD,1); visitVarInsn(ALOAD,2);
@@ -84,6 +96,15 @@ final class Hooks implements Opcodes {
                         }
                     }
                     public void visitMethodInsn(int opcode,String owner,String method,String type,boolean itf) {
+                        if (decorate && opcode==INVOKEVIRTUAL) {
+                            if (owner.equals("net/minecraft/world/level/levelgen/placement/PlacedFeature") && method.equals("placeWithBiomeCheck")) {
+                                hook("feature","(L"+owner+";"+type.substring(1)); return;
+                            }
+                            if (owner.equals("net/minecraft/world/level/StructureManager") && method.equals("shouldGenerateStructures")) {
+                                visitVarInsn(ALOAD,1); visitVarInsn(ALOAD,2);
+                                hook("structures","(L"+owner+";Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkAccess;)Z"); return;
+                            }
+                        }
                         if (path.equals(PLAYERS) && name.equals("sendLevelInfo") &&
                                 owner.equals("net/minecraft/server/MinecraftServer") && method.equals("overworld") && type.equals("()Lnet/minecraft/server/level/ServerLevel;")) {
                             visitVarInsn(ALOAD,2);

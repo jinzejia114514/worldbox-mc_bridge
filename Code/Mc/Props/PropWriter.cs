@@ -111,10 +111,10 @@ internal sealed class PropWriter
         }
     }
 
-    /// <summary>这个位置已经写过非空气方块了吗（垂叶判断用）</summary>
-    public bool Has(int wx, int y, int wz)
+    /// <summary>检查垂叶的支撑方块。</summary>
+    public bool IsBlock(int wx, int y, int wz, int block)
     {
-        return McChunkBody.GetWorld(_sections, _cx, _cz, wx, y, wz) > 0;
+        return McChunkBody.GetWorld(_sections, _cx, _cz, wx, y, wz) == block;
     }
 }
 

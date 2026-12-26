@@ -779,7 +779,9 @@ public static class McChunkBody
         public const int JungleLeaves = 348;
         public const int AcaciaLog = 143;
         public const int AcaciaLeaves = 376;
+        public const int CherryLogX = 145;
         public const int CherryLog = 146;
+        public const int CherryLogZ = 147;
         public const int CherryLeaves = 404;
         public const int DarkOakLog = 149;
         public const int DarkOakLeaves = 432;

@@ -70,6 +70,8 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 采集读可见层的 `biome_id`，为空再看底层；`biomesBytes` 存名字表下标。`McId` 查不到群系时按地表材质选默认群系（如水 `ocean`、冰 `frozen_ocean`、沙/黏土 `beach`、岩石 `stony_peaks`）。`Surface` 只替换原本的草方块，空群系名时把草变成泥土；不会把沙、石、道路、水变成草。近景把同一水平群系填满垂直各层，DH 另合并成 14 个着色槽位。新增群系时核对 [注册表资源](Resources/registry_blob.bin) 的实际顺序，改地表时也检查 DH 的材质映射和 `biomecheck`。
 
 ## 树种对照
+主世界的地表和洞穴由 C# 生成。[Terrain.project](Server/Terrain.java) 在 `CARVERS` 阶段写入区块，Y<0 的普通石头转成深板岩。[Hooks.java](Server/Hooks.java) 在 `applyBiomeDecoration` 中对投影区和相邻一圈的生成起点只放行 `ORE` 和 `SCATTERED_ORE`，沿用原版群系、种子和矿脉分布，避免树木和巨型蘑菇跨区块写回。保留高度图初始化、边界更新和光照。不要在光照阶段重新整块覆盖，否则会抹掉矿脉。
+
 
 先按 `BuildingAsset.building_type` 区分树、果丛和小植物，再读资产 id；否则名字里有 `flower` 的小花会变成整株巨型花。精确表、别名和形状参数以 [PropCatalog.cs](Code/Mc/Props/PropCatalog.cs) 为准。
 
@@ -87,7 +89,7 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 | 蘑菇、炼狱 | 巨型红蘑菇 / 绯红菌 |
 | 腐化、荒地 | 深色橡树形；荒地换诡异菌柄和苔藓 |
 | 糖果 | 樱花形、樱花木和树叶 |
-| 魔法 | 樱花形、紫水晶树干、橡树叶 |
+| 魔法 | 樱花形、樱花原木、樱花树叶 |
 | 花朵 `flower_tree_1..3` | 巨型花：橡木细茎、粉羊毛花瓣、蜂蜜块花心 |
 | 天堂、水晶 | 石英粗干圆冠，分别用方解石和紫水晶 |
 | 奇点、悖论 | 黑石 / 深板岩粗干，紫水晶圆冠 |
