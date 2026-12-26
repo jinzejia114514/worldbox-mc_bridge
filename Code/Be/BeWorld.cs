@@ -43,7 +43,7 @@ namespace WbMcBridge.Be
                 _kinds = frame.kinds == null ? Array.Empty<string>() : frame.kinds.ToArray();
                 _biomeNames = frame.biomes == null ? Array.Empty<string>() : frame.biomes.ToArray();
                 Bounds = new McWorldBounds(Width, Depth, Scale);
-                _heights = McChunkBody.BuildYGrid(heights, bases, Width, Depth, null);
+                _heights = McChunkBody.BuildTerrainGrid(heights, bases, Width, Depth, null, _tiles, _kinds);
                 _waterTop = McChunkBody.BuildWaterTop(_tiles, _kinds, _heights, Width, Depth, null, Scale);
             }
 
@@ -85,7 +85,7 @@ namespace WbMcBridge.Be
                 }
                 x = tileX * Scale + Scale / 2;
                 z = tileZ * Scale + Scale / 2;
-                feetY = Math.Max(SurfaceAt(x, z), McChunkBody.WaterTopAt(_waterTop, Width, Depth, tileX, tileZ)) + 1;
+                feetY = Math.Max(SurfaceAt(x, z), WaterSurfaceAt(x, z)) + 1;
             }
 
             internal int SurfaceAt(int x, int z)
@@ -98,7 +98,7 @@ namespace WbMcBridge.Be
             {
                 if (!Bounds.InSquare(x, z)) return McChunkBody.NoWater;
                 if (!Bounds.InMap(x, z)) return McChunkBody.SeaLevel;
-                return McChunkBody.WaterTopAt(_waterTop, Width, Depth, x / Scale, z / Scale);
+                return McChunkBody.ColumnWaterTop(_waterTop, Width, Depth, x, z, Scale);
             }
 
             /// <summary>

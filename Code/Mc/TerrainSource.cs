@@ -18,7 +18,7 @@ namespace WbMcBridge.Mc
         {
             f=frame; this.scale=scale; Bounds=new McWorldBounds(f.w,f.h,scale);
             kinds=f.kinds.ToArray(); biomes=f.biomes.ToArray();
-            grid=McChunkBody.BuildYGrid(f.heightsBytes,f.basesBytes,f.w,f.h,null);
+            grid=McChunkBody.BuildTerrainGrid(f.heightsBytes,f.basesBytes,f.w,f.h,null,f.tilesBytes,kinds);
             water=McChunkBody.BuildWaterTop(f.tilesBytes,kinds,grid,f.w,f.h,null,scale);
             Lod=DhLodSource.MakeView(f.w,f.h,f.tilesBytes,kinds,f.biomesBytes,biomes,f.heightsBytes,grid,water,f.seq);
         }
@@ -38,12 +38,13 @@ namespace WbMcBridge.Mc
             int sx=Bounds.Width/2,sz=Bounds.Depth/2,best=int.MaxValue;
             for (int z=1;z<f.h-1;z++) for (int x=1;x<f.w-1;x++) {
                 int distance=Math.Abs(x-f.w/2)+Math.Abs(z-f.h/2),i=z*f.w+x;
-                if (distance>=best || grid[i]<64 || grid[i]>150 || water[i]>grid[i]) continue;
+                if (distance>=best || grid[i]<64 || grid[i]>150 || water[i]!=McChunkBody.NoWater) continue;
                 string kind=kinds[f.tilesBytes[i]];
                 if (kind=="lava" || kind=="water" || kind=="volcano" || f.propsBytes[i]!=0) continue;
                 best=distance; sx=x*scale+scale/2; sz=z*scale+scale/2;
             }
-            int sy=Math.Max(water[(sz/scale)*f.w+sx/scale],McChunkBody.SurfaceAt(grid,f.w,f.h,sx,sz,scale,water))+1;
+            int sy=Math.Max(McChunkBody.ColumnWaterTop(water,f.w,f.h,sx,sz,scale),
+                McChunkBody.SurfaceAt(grid,f.w,f.h,sx,sz,scale,water))+1;
             sy=Math.Max(McChunkBody.SeaLevel+1,sy);
             byte[] registration=McServer.ChannelRegistration();
             byte[] bytes=new byte[20+registration.Length];

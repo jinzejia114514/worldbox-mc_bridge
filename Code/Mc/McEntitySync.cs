@@ -1425,7 +1425,7 @@ public sealed class McEntitySync
         int wx = (int)Math.Floor(bx);
         int wz = (int)Math.Floor(bz);
         double y = McChunkBody.SurfaceAt(yGrid, mapW, mapH, wx, wz, scale, waterTop) + 1.0;
-        int top = McChunkBody.WaterTopAt(waterTop, mapW, mapH, wx / scale, wz / scale);
+        int top = McChunkBody.ColumnWaterTop(waterTop, mapW, mapH, wx, wz, scale);
         if (top != McChunkBody.NoWater)
         {
             bool swimming = actor != null &&

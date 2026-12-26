@@ -31,8 +31,9 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 
 1. `WorldTile.Height` 是开图时的原始高度；玩家升降地形主要改 `main_type`。`BuildYGrid` 把原段内的相对高度搬到当前类型的 `height_min` 段，再经单调 Hermite 映射、3 遍平滑、8 遍限坡、2 遍收圆角。表项 `255` 表示不做段位换算。
 2. 近景和 DH 共用 `SurfaceFSample` / `QuantizeY`（DH 通过 `SurfaceAt` 调用）：对 `YGrid` 做跨格采样，加微起伏并量化成方块高度。调地形时一起核对近景、远景、出生点和跨区块重发。
-3. `BuildWaterTop` 把 `water` 和 `ice` 作为水源，从外海和岸边按高度从低到高向四邻扩展。海平面取 `McProjection.WaterLine`（Y=63），每步取已有水位与 `floor(地表)-1` 中的较高值。这样共边可见水面同高，露出水面的高脊可以隔开不同水位的湖。对角相接不算连通。
-4. 海平面水体可沿四邻填入岸边低坑，最多 `floor(16 / scale)` 格。孤立干坑保持干燥，岩浆不参与铺水。近景和 DH 共用 `WaterTop` 及带水位表的 `SurfaceAt`。插值后紧贴水面的干岸列至少与相邻水面齐平。仅在 `waterTop > surface` 时从河床上一格填到水面，露出的冰水列仍画成水。水位计入区块哈希，DH 缓存键带 `_water2`，旧全图存档缺少 `WATER_REVISION` 尾标时按区块延后刷新。
+3. 生产路径用 `BuildTerrainGrid` 在 `BuildYGrid` 之后恢复单格山塘和一、两格宽的河谷。修正从格心向两岸衰减，再对整张高度图限坡。不要在逐列取整后把水格整块切到水面以下。
+4. `BuildWaterTop` 从外海和最低岸口按水位递增遍历四邻。湖盆水平蓄水，露出水面的高脊能隔开水体。海平面 Y=63 的水最多向岸边低坑铺 `floor(16 / scale)` 格，孤立干坑和岩浆不灌水。最后 `AddStreams` 根据局部河床和两岸高程计算窄溪水位，过陡处允许露地。
+5. `WaterTop` 存格心水位。`ColumnWaterTop` 在连通水格间按方块插值，搭配 `SurfaceAt` 判断实际水陆。近景、DH、实体和出生点共用。测试时核对湖面同高、溪流连续性、岸边高差和 DH 逐列材质高度。水位计入区块哈希，DH 缓存键带 `_water4`，旧全图存档缺少尾标或水位版本早于 4 时按区块延后刷新。
 
 ## 群系对照
 

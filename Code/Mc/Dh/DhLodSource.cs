@@ -280,9 +280,8 @@ namespace WbMcBridge
             // 地表方块：先按材质，再按水/岸带修正（和 McChunkBody.BuildSections 完全同口径）
             int surfaceY = SurfaceYAt(view, wx, wz);
             int block = McChunkBody.BlockFor(kind);
-            // 有没有水看像素格（BuildWaterTop 算好的水面），不看高度；
-            // 地面高过水面的列是岸，不给水
-            int waterTop = WaterTopOf(view, cell);
+            // 与近景共用水面表和逐列修正后的河床。
+            int waterTop = McChunkBody.ColumnWaterTop(view.WaterTop, view.W, view.H, wx, wz, BlocksPerTile);
             bool liquid = waterTop != McChunkBody.NoWater && waterTop > surfaceY;
             if (liquid)
             {
@@ -327,13 +326,6 @@ namespace WbMcBridge
         {
             byte idx = view.Tiles[cell];
             return (view.Kinds != null && idx < view.Kinds.Length) ? view.Kinds[idx] : null;
-        }
-
-        /// <summary>某个 tile 的水面 y（<see cref="McChunkBody.NoWater"/> = 没水）</summary>
-        private static int WaterTopOf(DhLodView view, int cell)
-        {
-            short[] t = view.WaterTop;
-            return (t != null && cell >= 0 && cell < t.Length) ? t[cell] : McChunkBody.NoWater;
         }
 
         private static string BiomeOf(DhLodView view, int cell)

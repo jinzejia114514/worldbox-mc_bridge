@@ -76,7 +76,7 @@ public final class ChannelCheck {
         checkTerrainSave();
     }
 
-    // Exercise both versions without opening a world. A watch request only needs an acknowledgement.
+    // Exercise unversioned and dry-river saves without opening a world.
     private static void checkTerrainSave() throws Exception {
         var compressed = new ByteArrayOutputStream();
         try (var zip = new DeflaterOutputStream(compressed)) { zip.write(new byte[384*256*2]); }
@@ -90,9 +90,13 @@ public final class ChannelCheck {
         out.writeBoolean(false); out.writeBoolean(false);
         out.writeInt(1); out.writeByte(8); // player edit
         byte[] legacy = bytes.toByteArray();
-        out.writeByte(2);
+        out.writeByte(4);
         byte[] current = bytes.toByteArray();
-        for (byte[] input : new byte[][]{current, legacy}) {
+        byte[] dryRivers = current.clone();
+        dryRivers[dryRivers.length-1] = 2;
+        byte[] squareBanks = current.clone();
+        squareBanks[squareBanks.length-1] = 3;
+        for (byte[] input : new byte[][]{current, squareBanks, dryRivers, legacy}) {
             var watch = CompletableFuture.runAsync(() -> {
                 int request = 0;
                 for (int i=0; i<50 && request==0; i++) request = Host.call(5, new byte[0]);
@@ -104,7 +108,7 @@ public final class ChannelCheck {
             bytes.reset();
             Terrain.save(out);
             byte[] expected = current.clone();
-            if (input == legacy) expected[dirtyOffset] = 1;
+            if (input != current) expected[dirtyOffset] = 1;
             check(Arrays.equals(expected, bytes.toByteArray()));
         }
     }

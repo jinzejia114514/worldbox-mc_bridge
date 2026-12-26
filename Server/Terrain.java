@@ -9,7 +9,7 @@ import net.minecraft.server.MinecraftServer;
 /** Official 1.21.1 symbols: duy=ChunkAccess, dvi=LevelChunk, aqu=ServerLevel, jd=BlockPos. */
 public final class Terrain {
     private static final int VOLUME=384*256, FORMAT=0x57420202;
-    private static final int WATER_REVISION=2;
+    private static final int WATER_REVISION=4;
     private static final int width=Host.width, depth=Host.depth, side=Math.max(width,depth);
     private static final Map<Integer,Record> chunks=new ConcurrentHashMap<>();
     private static final Set<Integer> dirty=ConcurrentHashMap.newKeySet();

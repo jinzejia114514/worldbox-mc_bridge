@@ -217,6 +217,90 @@ public static class McChunkBody
     [ThreadStatic] private static float[] _bufTmp;
     [ThreadStatic] private static float[] _bufAlt;
 
+    /// <summary>先在格心高度图里恢复窄河谷，再由同一张图计算溢流、水岸和方块插值。</summary>
+    public static float[] BuildTerrainGrid(byte[] heights, byte[] bases, int w, int h, float[] reuse,
+        byte[] tiles, string[] kinds)
+    {
+        float[] grid = BuildYGrid(heights, bases, w, h, reuse);
+        int n = w * h;
+        if (tiles == null || tiles.Length < n || kinds == null || heights == null || heights.Length < n)
+            return grid;
+
+        // 两侧是岸的窄河道最容易被平滑抹掉。只恢复一、两格宽的河道，
+        // 不沿整条湖岸挖沟。弯道处的多个修正取最大值，不叠加挖深。
+        float[] cut = Rent(ref _bufTmp, n);
+        Array.Clear(cut, 0, n);
+        bool changed = false;
+        for (int i = 0; i < n; i++)
+        {
+            if (grid[i] <= SeaLevel - 2 || !WaterCell(tiles, kinds, i)) continue;
+            int x = i % w, z = i / w;
+            if (x > 0 && x < w - 1 && z > 0 && z < h - 1
+                && !WaterCell(tiles, kinds, i - 1) && !WaterCell(tiles, kinds, i + 1)
+                && !WaterCell(tiles, kinds, i - w) && !WaterCell(tiles, kinds, i + w))
+            {
+                // 单格山塘以最低岸口为准。只在格心恢复浅洼，陡坡上不造悬空水池。
+                float rim = Math.Min(Math.Min(grid[i - 1], grid[i + 1]), Math.Min(grid[i - w], grid[i + w]));
+                float hollow = Math.Min(4f, grid[i] - (float)Math.Floor(rim) + 3.5f);
+                if (hollow > 0)
+                {
+                    cut[i] = Math.Max(cut[i], hollow);
+                    changed = true;
+                }
+                continue;
+            }
+            if (!NarrowChannel(tiles, kinds, i, x, w, n)) continue;
+            // 浅滩深度沿河缓慢变化。山地只修出浅槽，留给局部水位决定是否出水。
+            float target = SeaLevel - 1.7f + .65f * SmoothNoise(x, z, 3, 0x52);
+            float depth = Math.Min(grid[i] - target, 1.75f * MaxStepPerTile);
+            if (depth <= 0) continue;
+            changed = true;
+            for (int dz = Math.Max(-2, -z); dz <= Math.Min(2, h - 1 - z); dz++)
+            for (int dx = Math.Max(-2, -x); dx <= Math.Min(2, w - 1 - x); dx++)
+            {
+                int j = i + dz * w + dx;
+                float t = 1f - (dx * dx + dz * dz) / 9f;
+                float weight = t * t * t;
+                cut[j] = Math.Max(cut[j], depth * weight);
+            }
+        }
+        if (!changed) return grid;
+        for (int i = 0; i < n; i++)
+        {
+            if (cut[i] <= 0) continue;
+            float floor = WaterCell(tiles, kinds, i) ? SeaLevel - 2 : SeaLevel + 1;
+            if (grid[i] > floor) grid[i] = Math.Max(floor, grid[i] - cut[i]);
+        }
+        LimitSlope(grid, w, h, MaxStepPerTile);
+        return grid;
+    }
+
+    private static bool WaterCell(byte[] tiles, string[] kinds, int i)
+    {
+        return tiles[i] < kinds.Length && IsWaterKind(kinds[tiles[i]]);
+    }
+
+    private static bool NarrowChannel(byte[] tiles, string[] kinds, int i, int x, int w, int n)
+    {
+        bool west = x > 0 && !WaterCell(tiles, kinds, i - 1);
+        bool east = x + 1 < w && !WaterCell(tiles, kinds, i + 1);
+        bool north = i >= w && !WaterCell(tiles, kinds, i - w);
+        bool south = i < n - w && !WaterCell(tiles, kinds, i + w);
+        if (west && east && north && south) return false;
+        if ((west && east) || (north && south)) return true;
+        // 两岸呈直角时，排除内侧 2×2 全是水的湖角。
+        if ((west || east) && (north || south))
+        {
+            if (x == 0 || x == w - 1 || i < w || i >= n - w) return false;
+            return !WaterCell(tiles, kinds, i + (west ? 1 : -1) + (north ? w : -w));
+        }
+        // 两格宽的水道也可能被抹平。
+        return (west && x + 2 < w && !WaterCell(tiles, kinds, i + 2))
+            || (east && x >= 2 && !WaterCell(tiles, kinds, i - 2))
+            || (north && i < n - 2 * w && !WaterCell(tiles, kinds, i + 2 * w))
+            || (south && i >= 2 * w && !WaterCell(tiles, kinds, i - 2 * w));
+    }
+
     private static float[] Rent(ref float[] buf, int n)
     {
         if (buf == null || buf.Length < n)
@@ -548,12 +632,20 @@ public static class McChunkBody
         // 水位按格算，地表逐方块插值。岸格中心高于水面时，边缘仍可能低于水面。
         // 只补紧贴水体的那一列岸，跨区块也按相同的世界坐标采样。
         int tx = wx / scale, tz = wz / scale;
-        if (WaterTopAt(waterTop, mapW, mapH, tx, tz) != NoWater) return y;
+        if (WaterTopAt(waterTop, mapW, mapH, tx, tz) != NoWater)
+        {
+            if (y < SeaLevel || y < ColumnWaterTop(waterTop, mapW, mapH, wx, wz, scale)) return y;
+            // 溪岸可在同一格内露出。把岸边补到紧邻的上游水位，避免侧漏。
+            y = Math.Max(y, ColumnWaterTop(waterTop, mapW, mapH, wx - 1, wz, scale));
+            y = Math.Max(y, ColumnWaterTop(waterTop, mapW, mapH, wx + 1, wz, scale));
+            y = Math.Max(y, ColumnWaterTop(waterTop, mapW, mapH, wx, wz - 1, scale));
+            return Math.Max(y, ColumnWaterTop(waterTop, mapW, mapH, wx, wz + 1, scale));
+        }
         int dx = wx - tx * scale, dz = wz - tz * scale;
-        if (dx == 0) y = Math.Max(y, tx == 0 ? SeaLevel : WaterTopAt(waterTop, mapW, mapH, tx - 1, tz));
-        if (dx == scale - 1) y = Math.Max(y, tx == mapW - 1 ? SeaLevel : WaterTopAt(waterTop, mapW, mapH, tx + 1, tz));
-        if (dz == 0) y = Math.Max(y, tz == 0 ? SeaLevel : WaterTopAt(waterTop, mapW, mapH, tx, tz - 1));
-        if (dz == scale - 1) y = Math.Max(y, tz == mapH - 1 ? SeaLevel : WaterTopAt(waterTop, mapW, mapH, tx, tz + 1));
+        if (dx == 0) y = Math.Max(y, tx == 0 ? SeaLevel : ColumnWaterTop(waterTop, mapW, mapH, wx - 1, wz, scale));
+        if (dx == scale - 1) y = Math.Max(y, tx == mapW - 1 ? SeaLevel : ColumnWaterTop(waterTop, mapW, mapH, wx + 1, wz, scale));
+        if (dz == 0) y = Math.Max(y, tz == 0 ? SeaLevel : ColumnWaterTop(waterTop, mapW, mapH, wx, wz - 1, scale));
+        if (dz == scale - 1) y = Math.Max(y, tz == mapH - 1 ? SeaLevel : ColumnWaterTop(waterTop, mapW, mapH, wx, wz + 1, scale));
         return y;
     }
 
@@ -820,6 +912,27 @@ public static class McChunkBody
         return i < waterTop.Length ? waterTop[i] : NoWater;
     }
 
+    // 在相连的溪流格心之间插值。干岸不参与权重，对角相接的两个湖也不会串水。
+    internal static int ColumnWaterTop(short[] top, int w, int h, int wx, int wz, int scale)
+    {
+        if (wx < 0 || wz < 0 || top == null) return NoWater;
+        int x = wx / scale, z = wz / scale;
+        int level = WaterTopAt(top, w, h, x, z);
+        if (level == NoWater) return NoWater;
+        int dx = 2 * (wx % scale) + 1 - scale, dz = 2 * (wz % scale) + 1 - scale;
+        int nx = x + Math.Sign(dx), nz = z + Math.Sign(dz);
+        int a = WaterTopAt(top, w, h, nx, z), b = WaterTopAt(top, w, h, x, nz);
+        if (a == 0 && b == 0) return level;
+        int c = WaterTopAt(top, w, h, nx, nz);
+        if ((a == 0 || a == level) && (b == 0 || b == level) && (c == 0 || c == level)) return level;
+        int fx = Math.Abs(dx), fz = Math.Abs(dz), rx = 2 * scale - fx, rz = 2 * scale - fz;
+        int sum = level * rx * rz, weight = rx * rz;
+        if (a != 0) { sum += a * fx * rz; weight += fx * rz; }
+        if (b != 0) { sum += b * rx * fz; weight += rx * fz; }
+        if (c != 0) { sum += c * fx * fz; weight += fx * fz; }
+        return (sum + weight / 2) / weight;
+    }
+
     /// <summary>
     /// 算每个 tile 的水面 y。返回 w*h 的表，0 = 没水。
     /// 只依赖像素材质和已经平滑好的 yGrid，不碰 Unity，服务端线程随便调。
@@ -925,7 +1038,48 @@ public static class McChunkBody
         }
         for (int i = 0; i < n; i++)
             if (top[i] == lava) top[i] = NoWater;
+        AddStreams(top, tileKindIdx, kinds, yGrid, mapW, n, blocksPerTile, queue);
         return top;
+    }
+
+    // 湖盆先按出口蓄水。未蓄水的窄河与入海口浅滩可按河床局部高度形成溪流。
+    private static void AddStreams(short[] top, byte[] tiles, string[] kinds, float[] bed,
+        int w, int n, int scale, int[] queue)
+    {
+        int count = 0, step = Math.Max(1, scale / 2);
+        for (int i = w; i < n - w; i++)
+        {
+            if (top[i] > SeaLevel || bed[i] < SeaLevel - 1.5f || !WaterCell(tiles, kinds, i)) continue;
+            int x = i % w;
+            if (x == 0 || x == w - 1 || !NarrowChannel(tiles, kinds, i, x, w, n)) continue;
+            int level = (int)Math.Floor(bed[i] + 2.5f);
+            bool rising = false;
+            for (int dir = 0; dir < 4; dir++)
+            {
+                int j = WaterNeighbor(i, x, dir, w, n);
+                if (!WaterCell(tiles, kinds, j)) level = Math.Min(level, (int)Math.Floor(bed[j]));
+                else if (bed[j] < SeaLevel) level = Math.Min(level, SeaLevel + step);
+                else rising = true;
+            }
+            if (top[i] == SeaLevel && !rising) continue;
+            if (level <= bed[i] + .5f || level <= top[i]) continue;
+            top[i] = (short)level;
+            queue[count++] = i;
+        }
+        // 保留陡坎作分水岭。先标记高侧再清除，避免从地图两端扫描得到不同的河道。
+        for (int k = 0; k < count; k++)
+        {
+            int i = queue[k], x = i % w;
+            for (int dir = 0; dir < 4; dir++)
+            {
+                int other = top[WaterNeighbor(i, x, dir, w, n)];
+                if (other == 0 || top[i] - other <= step) continue;
+                queue[k] = ~i;
+                break;
+            }
+        }
+        for (int k = 0; k < count; k++)
+            if (queue[k] < 0) top[~queue[k]] = NoWater;
     }
 
     // 水位最多到最低岸顶下方一个方块，不能低于已经经过的出口。
@@ -1133,7 +1287,7 @@ public static class McChunkBody
 
                 // 水面表已包含海水能漫入的低坑。
                 // 老路径（没传水面表）退回「低于海平面就算水」。
-                int wTop = WaterTopAt(waterTop, mapW, mapH, tx, tz);
+                int wTop = ColumnWaterTop(waterTop, mapW, mapH, wx, wz, scale);
                 bool water;
                 if (padding)
                 {
@@ -1142,7 +1296,7 @@ public static class McChunkBody
                 }
                 else if (waterTop != null)
                 {
-                    // 水面铺不进这一列（地面高过水面）就是岸，不留水，也不把水面往上抬
+                    // 插值后的坡地可以高过水面，让岸线从水格内部穿过。
                     water = wTop != NoWater && wTop > surface;
                 }
                 else
@@ -1686,7 +1840,7 @@ public static class McChunkBody
                 int wx = cx * 16 + lx;
                 int wz = cz * 16 + lz;
                 int top = SurfaceAt(yGrid, mapW, mapH, wx, wz, scale, waterTop);
-                int wTop = WaterTopAt(waterTop, mapW, mapH, FloorDiv(wx, scale), FloorDiv(wz, scale));
+                int wTop = ColumnWaterTop(waterTop, mapW, mapH, wx, wz, scale);
                 if (wTop != NoWater)
                 {
                     top = Math.Max(wTop, top);      // 水列最高点是水面
