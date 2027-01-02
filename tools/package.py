@@ -45,10 +45,13 @@ def main():
     parser.add_argument("--jdk", type=Path, default=os.environ.get("JAVA_HOME") or r"C:\Program Files\Java\jdk-21")
     parser.add_argument("--dll-dir", type=Path, default=ROOT.parent / "_projects/tools/wbmc-dist/bin/Release")
     parser.add_argument("--preview", action="store_true", help="Use a separate filename for local tests")
+    parser.add_argument("--workshop", action="store_true",
+                        help="Flat Steam payload with the matching NeoForge client in Minecraft/")
     args = parser.parse_args()
     meta = json.loads((ROOT / "mod.json").read_text(encoding="utf-8"))
     meta["modType"] = 1
-    suffix = "-preview" if args.preview else ""
+    suffix = ("-workshop" if args.workshop else "") + ("-preview" if args.preview else "")
+    prefix = "" if args.workshop else "WorldBoxMcBridge/"
     output = ROOT / "dist" / f"KANAZAWA_WorldBoxMcBridge_{meta['version']}{suffix}.zip"
     output.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
@@ -70,11 +73,22 @@ def main():
         for path in prebuilt.rglob("*"):
             if path.is_file():
                 files["Server/prebuilt/" + path.relative_to(prebuilt).as_posix()] = path
+        files["CHANGELOG.md"] = ROOT / "CHANGELOG.md"
+        if args.workshop:
+            client = ROOT / "bin" / f"wbmc-view-neoforge-{meta['version']}.jar"
+            with zipfile.ZipFile(client) as jar:
+                manifest = jar.read("META-INF/MANIFEST.MF").decode().splitlines()
+                if f"Implementation-Version: {meta['version']}" not in manifest or jar.testzip():
+                    raise ValueError("Invalid or outdated LiveView jar")
+                jar.getinfo("META-INF/neoforge.mods.toml")
+                jar.getinfo("local/wbmc/JadeCompat.class")
+            files["Minecraft/" + client.name] = client
+            files["WORKSHOP.md"] = ROOT / "WORKSHOP.md"
         archive = Path(temp) / output.name
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as out:
-            out.writestr("WorldBoxMcBridge/mod.json", json.dumps(meta, ensure_ascii=False, indent=2))
+            out.writestr(prefix + "mod.json", json.dumps(meta, ensure_ascii=False, indent=2))
             for name, path in files.items():
-                out.write(path, "WorldBoxMcBridge/" + name)
+                out.write(path, prefix + name)
         with zipfile.ZipFile(archive) as check:
             if check.testzip():
                 raise ValueError("Archive failed CRC check")

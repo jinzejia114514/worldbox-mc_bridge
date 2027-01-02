@@ -183,6 +183,6 @@ python ../_projects/tools/housenbt/check_all.py
    python -B tools/package.py --preview
    ```
 
-2. [package.py](tools/package.py) 从 `wbmc-dist/bin/Release/` 取 DLL 和 PDB，可用 `--dll-dir` 指定目录。脚本只在 ZIP 内给 `mod.json` 设置 `"modType": 1`，并带上图标、许可证、资源、内嵌服说明与安装脚本。新增资源时更新文件清单。可选客户端插件 `wbmc-view-*.jar` 单独提供。
+2. [package.py](tools/package.py) 从 `wbmc-dist/bin/Release/` 取 DLL 和 PDB，可用 `--dll-dir` 指定目录。脚本只在 ZIP 内给 `mod.json` 设置 `"modType": 1`，并带上图标、许可证、资源、内嵌服说明与安装脚本。新增资源时更新文件清单。GitHub Release 单独提供 `wbmc-view-neoforge-<版本>.jar`。Steam 发版前先用 `tools/build-neoforge.py` 配合 Jade 15 编译同版客户端，再运行 `python -B tools/package.py --workshop`。将生成的 `-workshop.zip` 解压到空的上传目录，确认根目录有 `mod.json`、`WORKSHOP.md`，且 `Minecraft/` 内带同一份客户端 JAR。SteamCMD 使用解压后的目录更新现有物品 3861573977。
 3. `neo/build.py --export` 将本项目新编译的类和 `wbmc.jar` 输出到独立临时目录，校验后装入 `Server/prebuilt/`。修改过的游戏类只在玩家本机生成。禁止复制 `Server/run/`、`Server/runtime/`、安装器、游戏服务端、第三方模组、存档或 EULA 记录到包中。
 4. 将预览包解压到空目录，按 [Server/README.md](Server/README.md) 运行安装自检。核对根目录、版本、DLL、注册表、结构数量和 `run/mods/wbmc.jar`。正式打包去掉 `--preview`，输出 `dist/KANAZAWA_WorldBoxMcBridge_<版本>.zip`，顶层为 `WorldBoxMcBridge/`。明确要求上传时再上传，并下载一次复核发布资产。发布说明用 UTF-8，不加 emoji。
