@@ -41,7 +41,8 @@ namespace WbMcBridge.Mc
         }
         internal void Load(string root)
         {
-            string home = Environment.GetEnvironmentVariable("JAVA_HOME");
+            string selected = Path.Combine(root, "runtime", "jdk.path");
+            string home = File.Exists(selected) ? File.ReadAllText(selected).Trim() : Environment.GetEnvironmentVariable("JAVA_HOME");
             if (string.IsNullOrWhiteSpace(home)) home = @"C:\Program Files\Java\jdk-21";
             string bin = Path.Combine(home,"bin","server","jvm.dll");
             if (IntPtr.Size != 8 || !File.Exists(bin)) throw new FileNotFoundException("Requires x64 Java 21",bin);

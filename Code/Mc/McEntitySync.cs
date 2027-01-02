@@ -10,7 +10,7 @@ using System.Threading;
 /// 每个连接一个实例。只同步玩家附近一定范围内、活着的单位，
 /// 数量有上限；单位死亡或走远就 remove_entities，走回来会重新生成。
 /// </summary>
-public sealed class McEntitySync
+public sealed partial class McEntitySync
 {
     private sealed class Spawned
     {
@@ -47,6 +47,7 @@ public sealed class McEntitySync
 
         /// <summary>当前实体是否是 LiveView 的 interaction 公告板（无插件连接保持 false）。</summary>
         public bool IsLiveView;
+        public readonly ActorDetails Details = new ActorDetails();
         public byte[] View;
         public bool Flip;
         public float Height, Width;
@@ -171,7 +172,7 @@ public sealed class McEntitySync
     public static bool AnyLiveViewers { get { return Volatile.Read(ref _liveViewers) > 0; } }
 
     /// <summary>客户端是否通过 wbmc:view 通道完成了 LiveView 握手。</summary>
-    private bool _liveViewActive;
+    private bool _liveViewActive, _sentAppearance, _actorDetails;
     private int _playerUpdates;
 
     /// <summary>连接线程写入：该会话的 MC 实体号，作为玩家皮肤帧的 viewer key。</summary>
@@ -208,11 +209,24 @@ public sealed class McEntitySync
             if (!_liveViewActive)
             {
                 _liveViewActive = true;
+                _sentAppearance = false;
                 Interlocked.Increment(ref _liveViewers);
                 _audioCursor = WbAudioStreams.Latest;
                 WbMcBridge.Main.Log("[view] client handshake active, interaction sprites and PCM audio enabled");
             }
             WbMcBridge.LiveView.Ping();
+            return;
+        }
+        if (_liveViewActive && data.Length == 1 && data[0] == 12 && !_actorDetails)
+        {
+            _actorDetails = true;
+            _sentAppearance = false;
+            WbMcBridge.LiveView.PingDetails();
+            return;
+        }
+        if (_liveViewActive && data.Length == 1 && data[0] == 11)
+        {
+            _cloudRenderer = true;
             return;
         }
         if (!_liveViewActive || data.Length != WbMcBridge.LiveView.Bytes + 3 || data[0] != 2)
@@ -261,6 +275,8 @@ public sealed class McEntitySync
         _lastFireworks = null;
         _lastSounds = null;
         _lingering.Clear();
+        _clouds.Clear();
+        if (_cloudRenderer) SendCloud(s, BlastKind.Ordinary, 0, 0, 0, 0);
     }
 
     /// <summary>连接结束时调用一次：撤销该连接的插件计数，之后新的生物音效不再启动 FMOD 采集。</summary>
@@ -303,10 +319,21 @@ public sealed class McEntitySync
         if (_liveViewActive)
         {
             WbMcBridge.LiveView.Ping();
+            if (_actorDetails) WbMcBridge.LiveView.PingDetails();
+            if (!_sentAppearance)
+            {
+                McWire.Send(s, McWire.Frame(LiveCustomPayloadPacket, b =>
+                {
+                    McWire.WriteString(b, WbMcBridge.LiveView.Channel);
+                    b.WriteByte(9);
+                    McWire.WriteInt(b, Math.Min(_actorDetails ? 2 : 1, WbMcBridge.BridgeSettings.Models));
+                }));
+                _sentAppearance = true;
+            }
         }
 
         double r2 = radiusBlocks * radiusBlocks;
-        ProcessEffects(s, frame, px, py, pz, yGrid, mapW, mapH, blocksPerTile, radiusBlocks, r2);
+        ProcessEffects(s, frame, px, py, pz, yGrid, mapW, mapH, blocksPerTile, radiusBlocks, r2, waterTop);
         UpdateAudioViewer(px, pz, mapH, blocksPerTile);
         ProcessAudioStreams(s, px, py, pz, yGrid, mapW, mapH, blocksPerTile, r2, selfUnitId);
         var alive = new HashSet<long>();
@@ -482,6 +509,7 @@ public sealed class McEntitySync
                 Hp = a.hp,
                 MaxHp = a.max_hp,
             };
+            if (live && _actorDetails) _byUnit[a.id].Details.Sync(s, eid, a);
             _byEntity[eid] = a.id;
         }
 
@@ -497,6 +525,7 @@ public sealed class McEntitySync
             if (sp.IsLiveView)
             {
                 UpdateLiveView(s, a, sp);
+                if (_actorDetails) sp.Details.Sync(s, sp.EntityId, a);
             }
             else
             {
@@ -630,7 +659,7 @@ public sealed class McEntitySync
     private void ProcessEffects(Stream s, WbFrame frame,
         double px, double py, double pz,
         float[] yGrid, int mapW, int mapH, int blocksPerTile,
-        double radiusBlocks, double radiusSq)
+        double radiusBlocks, double radiusSq, short[] waterTop)
     {
         if (frame == null)
         {
@@ -671,9 +700,23 @@ public sealed class McEntitySync
                 double x = blast.x * blocksPerTile;
                 double z = BlockZFromTileY(blast.y, mapH, blocksPerTile);
                 double blastRadiusBlocks = Math.Max(1f, blast.radius) * blocksPerTile;
-                double limit = radiusBlocks + blastRadiusBlocks;
+                bool nuclear = blast.kind != BlastKind.Ordinary;
+                if (nuclear)
+                {
+                    if (blast.serial <= _lastCloud) continue;
+                    _lastCloud = blast.serial;
+                }
+                double limit = nuclear ? Math.Max(384, radiusBlocks + blastRadiusBlocks)
+                    : radiusBlocks + blastRadiusBlocks;
                 if ((x - px) * (x - px) + (z - pz) * (z - pz) > limit * limit)
                 {
+                    continue;
+                }
+                if (nuclear)
+                {
+                    int ground = McChunkBody.SurfaceAt(yGrid, mapW, mapH, (int)x, (int)z, blocksPerTile, waterTop);
+                    int water = McChunkBody.ColumnWaterTop(waterTop, mapW, mapH, (int)x, (int)z, blocksPerTile);
+                    StartCloud(s, blast.kind, x, Math.Max(ground, water) + 1.0, z, blastRadiusBlocks);
                     continue;
                 }
                 double y = McChunkBody.SurfaceAt(yGrid, mapW, mapH, (int)x, (int)z, blocksPerTile)
@@ -697,6 +740,7 @@ public sealed class McEntitySync
             }
         }
 
+        ProcessClouds(s, WbMcBridge.WbClock.Ms);
         ProcessBlastLinger(s);
         ProcessFireworks(s, frame, px, pz, yGrid, mapW, mapH, blocksPerTile, radiusBlocks);
         ProcessTornadoes(s, frame, px, pz, yGrid, mapW, mapH, blocksPerTile, radiusBlocks);

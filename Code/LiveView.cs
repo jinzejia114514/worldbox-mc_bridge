@@ -10,12 +10,12 @@ using UnityEngine;
 namespace WbMcBridge
 {
     /// <summary>
-    /// 客户端安装 Fabric 插件时，用 32×32 实时贴图还原 WorldBox 单位的本来外观，
+    /// 客户端安装 NeoForge 模组时，用 32×32 实时贴图还原 WorldBox 单位的本来外观，
     /// 并把 MC 玩家皮肤回填到 WorldBox；没装插件的连接保持原有实体映射。
     ///
     /// 所有 Unity 调用都在主线程执行；连接线程只把图像排进队列或调用 Ping。
     /// </summary>
-    internal static class LiveView
+    internal static partial class LiveView
     {
         public const string Channel = "wbmc:view";
         public const int Side = 32;
@@ -148,6 +148,7 @@ namespace WbMcBridge
             }
             Frames.Clear();
             Composed.Clear();
+            ResetCards();
         }
 
         public static void Install()
@@ -410,10 +411,11 @@ namespace WbMcBridge
         /// 主线程：读取一个 WorldBox 单位的当前主贴图（含头部合成），缓存到 32×32 帧。
         /// 返回 null 表示本采样暂不可用（已达本轮读回上限、设备不支持或贴图为空）。
         /// </summary>
-        public static byte[] Capture(Actor a, out bool flip, out float aspect)
+        private static byte[] Capture(Actor a, out bool flip, out float aspect, out Sprite body)
         {
             flip = false;
             aspect = 1f;
+            body = null;
             if (a == null || a.asset == null || !Active ||
                 SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
             {
@@ -429,6 +431,7 @@ namespace WbMcBridge
                     return null;
                 }
                 aspect = Mathf.Clamp(sprite.rect.width / Mathf.Max(1f, sprite.rect.height), 0.35f, 3f);
+                body = overridden ? null : sprite;
                 byte[] pixels = ReadFrame(sprite);
                 if (pixels == null || overridden || CheckHead == null || Head == null || Offset == null)
                 {
@@ -562,7 +565,10 @@ namespace WbMcBridge
             }
             bool flip;
             float aspect;
-            byte[] view = Capture(actor, out flip, out aspect);
+            Sprite body;
+            byte[] view = Capture(actor, out flip, out aspect, out body);
+            if (WbClock.Ms < Interlocked.Read(ref _detailsUntil))
+                FillDetails(dto, actor, body);
             if (view == null)
             {
                 return;

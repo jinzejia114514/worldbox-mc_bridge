@@ -45,6 +45,8 @@ public sealed partial class McServer
     private readonly TcpListener _listener = new TcpListener(IPAddress.Loopback, Port);
     private readonly HashSet<TcpClient> _clients = new HashSet<TcpClient>();
     private readonly Dictionary<int, Position> _positions = new Dictionary<int, Position>();
+    private readonly Dictionary<int, McPlayerActor.BorderCursor> _borders = new Dictionary<int, McPlayerActor.BorderCursor>();
+    private readonly Dictionary<int, byte[]> _pendingBorders = new Dictionary<int, byte[]>();
     private volatile bool _running;
     private volatile Lazy<TerrainSource> _terrain;
     private long _connections, _sent = -1;
@@ -81,6 +83,8 @@ public sealed partial class McServer
             _clients.Clear();
             foreach (int id in _positions.Keys) McPlayerActor.Remove(id);
             _positions.Clear();
+            _borders.Clear();
+            _pendingBorders.Clear();
             WbSnapshot.JavaFoci = null;
             _terrain = null;
             _sent = -1;
@@ -99,7 +103,14 @@ public sealed partial class McServer
                 var copy = new Position[_positions.Count];
                 _positions.Values.CopyTo(copy, 0);
                 WbSnapshot.JavaFoci = copy;
-                foreach (var p in copy) McPlayerActor.Set(p.Id, p.Name, p.X, p.Z, true);
+                foreach (var p in copy) {
+                    McPlayerActor.Set(p.Id, p.Name, p.X, p.Z, true);
+                    if (!p.LiveView || _pendingBorders.ContainsKey(p.Id)) continue;
+                    if (!_borders.TryGetValue(p.Id, out var cursor))
+                        _borders[p.Id] = cursor = new McPlayerActor.BorderCursor();
+                    var packet = cursor.Next(MapBox.instance, WbClock.Ms);
+                    if (packet != null) _pendingBorders[p.Id] = packet;
+                }
             }
         }
         return HasClients;
@@ -198,6 +209,8 @@ public sealed partial class McServer
             {
                 _clients.Remove(client);
                 _positions.Remove(connId);
+                _borders.Remove(connId);
+                _pendingBorders.Remove(connId);
                 McPlayerActor.Remove(connId);
             }
             client.Close();
@@ -357,16 +370,21 @@ public sealed partial class McServer
                     dh.SendHandshake();
                     first = false;
                 }
+                dh.Pump();
                 SyncChunks(sess, changed);
                 if (now - entities >= EntityTickMs)
                 {
                     entities = now;
                     var p = sess.Terrain.Player(connId, username, sess.PX, sess.PZ);
+                    p.LiveView = sess.Entities.LiveViewActive;
+                    byte[] border;
                     lock (_clients)
                     {
                         if (!_clients.Contains(client)) return;
                         _positions[connId] = p;
+                        if (_pendingBorders.TryGetValue(connId, out border)) _pendingBorders.Remove(connId);
                     }
+                    if (border != null) SendCustomPayload(s, PlayCustomPayload, LiveView.Channel, border);
                     var frame = Main.LatestFrame;
                     if (frame != null) sess.Terrain.Entities(sess.Entities, s, frame, sess.PX, sess.PY, sess.PZ);
                 }

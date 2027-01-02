@@ -21,6 +21,7 @@ namespace WbMcBridge.Mc
             grid=McChunkBody.BuildTerrainGrid(f.heightsBytes,f.basesBytes,f.w,f.h,null,f.tilesBytes,kinds);
             water=McChunkBody.BuildWaterTop(f.tilesBytes,kinds,grid,f.w,f.h,null,scale);
             Lod=DhLodSource.MakeView(f.w,f.h,f.tilesBytes,kinds,f.biomesBytes,biomes,f.heightsBytes,grid,water,f.seq);
+            Lod.Props=f.propsBytes; Lod.Architecture=f.architecture;
         }
         internal EmbeddedPlayers.Position Player(int id,string name,double x,double z)
         {
@@ -38,15 +39,16 @@ namespace WbMcBridge.Mc
             // WbSnapshot reuses these arrays after three frames. Materialize on the Unity thread.
             return new WbFrame { w=f.w,h=f.h,seq=f.seq,kinds=new List<string>(f.kinds),biomes=new List<string>(f.biomes),
                 tilesBytes=(byte[])f.tilesBytes.Clone(), heightsBytes=(byte[])f.heightsBytes.Clone(),
-                basesBytes=(byte[])f.basesBytes.Clone(),propsBytes=(byte[])f.propsBytes.Clone(),biomesBytes=(byte[])f.biomesBytes.Clone() };
+                basesBytes=(byte[])f.basesBytes.Clone(),propsBytes=(byte[])f.propsBytes.Clone(),
+                architecture=(ushort[])f.architecture?.Clone(),biomesBytes=(byte[])f.biomesBytes.Clone() };
         }
         internal byte[] PlayChunk(int x,int z)
         {
-            return McChunkBody.Build(x,z,f.w,f.h,f.tilesBytes,kinds,grid,f.propsBytes,f.biomesBytes,biomes,scale,water);
+            return McChunkBody.Build(x,z,f.w,f.h,f.tilesBytes,kinds,grid,f.propsBytes,f.biomesBytes,biomes,scale,water,f.architecture);
         }
         internal long Hash(int x,int z)
         {
-            return McChunkBody.ChunkContentHash(x,z,f.w,f.h,f.tilesBytes,f.basesBytes,f.propsBytes,f.biomesBytes,grid,water,scale,8);
+            return McChunkBody.ChunkContentHash(x,z,f.w,f.h,f.tilesBytes,f.basesBytes,f.propsBytes,f.biomesBytes,grid,water,scale,8,f.architecture);
         }
         internal int Ground(int x,int z)
         {
@@ -81,7 +83,7 @@ namespace WbMcBridge.Mc
         internal byte[] Chunk(int key)
         {
             int x=(key>>15)-16384,z=(key&32767)-16384;
-            var sections=McChunkBody.BuildSections(x,z,f.w,f.h,f.tilesBytes,kinds,grid,f.propsBytes,f.biomesBytes,biomes,scale,water);
+            var sections=McChunkBody.BuildProjectedSections(x,z,f.w,f.h,f.tilesBytes,kinds,grid,f.propsBytes,f.biomesBytes,biomes,scale,water,f.architecture);
             var bytes=new byte[McChunkBody.SectionCount*8192];
             for (int i=0;i<sections.Length;i++) Buffer.BlockCopy(sections[i].Blocks,0,bytes,i*8192,8192);
             return bytes;

@@ -14,7 +14,7 @@ namespace WbMcBridge
     ///      （顺序不能反：只回 LevelInit 的话客户端停在 LEVELS_ONLY，永远不会请求 LOD）
     ///   2. `FullDataSourceRequest`(7) → `DhLodSource` 采样 + `DhLodEncoder.Encode` →
     ///      `FullDataSplit`(10) × N（第一片 isFirst=true）→ `FullDataSourceResponse`(8)
-    ///   3. `Cancel`(5) 和所有不认识的 id 一律忽略（协议号不对的包在 <see cref="DhWire.TryOpen"/> 就被丢掉）
+    ///   3. `Cancel`(5) 移除尚未计算的请求，未知 id 忽略（协议号不对的包在 <see cref="DhWire.TryOpen"/> 就被丢掉）
     ///
     /// 编码结果按 (sectionPos, 帧序号) 缓存：地形没变时重复请求直接复用，
     /// 否则客户端一次要几十个 section，每个 tick 重新编码会把连接线程卡住。
@@ -24,12 +24,23 @@ namespace WbMcBridge
     /// </summary>
     internal sealed class DhSession
     {
-        /// <summary>
-        /// 缓存的 section 上限；超了就整批丢掉（地形一变本来也要重算）。
-        /// 一个 section 编码后 30~40 KB，256 个 ≈ 10 MB —— detail 6 下已经覆盖 4096 个区块，
-        /// 远比 DH 的请求半径大。
-        /// </summary>
-        private const int MaxCachedSections = 256;
+        // Only the connection thread writes responses. Bound both queued work and retained DTOs.
+        const int MaxBytes=16*1024*1024;
+        int cachedBytes;
+        struct Request { internal int Id; internal long Pos; }
+        readonly List<Request> queue=new List<Request>();
+        public void Pump()
+        {
+            if(queue.Count==0) return;
+            var req=queue[0];
+            queue.RemoveAt(0);
+            Respond(req.Id,req.Pos);
+        }
+        public void LeaveLevel()
+        {
+            _handshakeSent=false;
+            queue.Clear();
+        }
 
         private readonly Action<string, byte[]> _send;
         private readonly string _who;
@@ -40,6 +51,8 @@ namespace WbMcBridge
         private long _seqUnixMs;
         private int _nextBufferId = 1;
         private bool _handshakeSent;
+        // A reconnect may follow an entirely different map with the same dimensions.
+        private readonly string cacheId=Guid.NewGuid().ToString("N").Substring(0,16);
 
 
         public DhSession(Action<string, byte[]> send, string who)
@@ -85,7 +98,7 @@ namespace WbMcBridge
             bool resized = _handshakeSent && _view != null && view != null &&
                 (_view.W != view.W || _view.H != view.H);
             _view = view;
-            if (resized) _handshakeSent = false;
+            if (resized) LeaveLevel();
             if (view == null)
             {
                 return;
@@ -94,6 +107,7 @@ namespace WbMcBridge
             if (view.Seq != _cacheSeq)
             {
                 _cache.Clear();
+                cachedBytes=0;
                 _cacheSeq = view.Seq;
                 _seqUnixMs = NowUnixMs();
             }
@@ -122,6 +136,11 @@ namespace WbMcBridge
                     HandleDataSourceRequest(body);
                     break;
                 case DhWire.MsgCancel:
+                    if(body.Length-body.Position>=4) {
+                        int id=DhWire.ReadInt(body);
+                        queue.RemoveAll(r=>r.Id==id);
+                    }
+                    break;
                 case DhWire.MsgSessionConfig:       // 客户端自己那一份协商值，服务端按自己的发
                 case DhWire.MsgCloseReason:
                 case DhWire.MsgCodecCrash:
@@ -159,7 +178,7 @@ namespace WbMcBridge
             SendRegister();
             SendDh(DhWire.LevelInit(Dimension, ServerKey, levelKey, NowUnixMs()));
             // 必须紧跟着发，客户端收到 SessionConfig 才进 FULL 状态开始要 LOD
-            SendDh(DhWire.SessionConfig());
+            SendDh(DhWire.SessionConfig(generationRequestRateLimit:16));
         }
 
         private void HandleRequestLevelInit(MemoryStream body)
@@ -204,6 +223,12 @@ namespace WbMcBridge
                 return;
             }
 
+            if(queue.Count>=64) SendRejected(futureId,levelName);
+            else queue.Add(new Request { Id=futureId, Pos=sectionPos });
+        }
+
+        private void Respond(int futureId,long sectionPos)
+        {
             byte[] dto;
             try
             {
@@ -213,7 +238,7 @@ namespace WbMcBridge
             {
                 // 采样/编码出错就按协议回异常，别发半截字节（解码异常会让客户端关掉整条 DH 会话）
                 Main.Log("[dh] " + _who + ": encode section " + Describe(sectionPos) + " failed: " + e.Message);
-                SendRejected(futureId, levelName);
+                SendRejected(futureId, LevelKey());
                 return;
             }
 
@@ -250,13 +275,17 @@ namespace WbMcBridge
                 return bytes;
             }
 
-            if (_cache.Count >= MaxCachedSections)
-            {
+            bytes = BridgeSettings.DetailedLod && DhLodEncoder.Detail(sectionPos)==6 && _view.Props!=null
+                ? DhLodSource.EncodeDetailed(_view,sectionPos,_seqUnixMs)
+                : DhLodEncoder.Encode(sectionPos, DhLodSource.Sampler(_view, sectionPos), DhLodSource.Mapping, _seqUnixMs);
+            if(cachedBytes+bytes.Length>MaxBytes || _cache.Count>=256) {
                 _cache.Clear();
+                cachedBytes=0;
             }
-
-            bytes = DhLodEncoder.Encode(sectionPos, DhLodSource.Sampler(_view, sectionPos), DhLodSource.Mapping, _seqUnixMs);
-            _cache[sectionPos] = bytes;
+            if(bytes.Length<=MaxBytes) {
+                _cache[sectionPos] = bytes;
+                cachedBytes+=bytes.Length;
+            }
             return bytes;
         }
 
@@ -289,7 +318,7 @@ namespace WbMcBridge
             }
 
             // 河床和岸线变化时必须重新采样。
-            return ServerKey + "_" + _view.W + "x" + _view.H + "_" + McProjection.Current.CacheKey + "_water4";
+            return ServerKey + "_" + _view.W + "x" + _view.H + "_" + McProjection.Current.CacheKey + "_water4_" + (BridgeSettings.DetailedLod?"full":"fast") + "_" + cacheId;
         }
 
         private static long NowUnixMs()

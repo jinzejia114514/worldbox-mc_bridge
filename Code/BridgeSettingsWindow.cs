@@ -23,7 +23,13 @@ namespace WbMcBridge
         private static readonly Color Mint = new Color32(118, 244, 202, 255);
         private static readonly Color Gold = new Color32(255, 211, 128, 255);
         private static readonly Color Soft = new Color32(186, 208, 226, 255);
-        private static bool _showTerrain, _light, _viewEdited;
+        private static bool _displayedLight, _light, _viewEdited, _accept, _mirror, _buildings, _dh;
+        private static int _models;
+        private static int _page;
+        private static RectTransform _setup, _styles;
+        private static Image _setupTab, _stylesTab, _progress;
+        private static Text _stage, _agreement, _source, _build, _model, _quality;
+        private static readonly List<GameObject> TravelButtons = new List<GameObject>();
         private static int _scale, _view;
         private static int[] _levels;
         private static float _nextStatus;
@@ -38,8 +44,30 @@ namespace WbMcBridge
             _window.transform_scrollRect.gameObject.SetActive(false);
             _panel = Rect("WorldBox MC", _window.transform.Find("Background"), 0, -6, 232, 268);
             _panel.gameObject.AddComponent<Image>().color = Ink;
-            _serverTab = Control(_panel, "服务端", -55, 119, 108, 21, Slate, () => Page(false));
-            _terrainTab = Control(_panel, "地形投影", 55, 119, 108, 21, Slate, () => Page(true));
+            _serverTab = Control(_panel, "服务端", -82, 119, 53, 21, Slate, () => Page(0));
+            _terrainTab = Control(_panel, "地形", -27, 119, 53, 21, Slate, () => Page(1));
+            _stylesTab = Control(_panel, "外观", 28, 119, 53, 21, Slate, () => Page(2));
+            _setupTab = Control(_panel, "安装", 83, 119, 53, 21, Slate, () => Page(3));
+            _setup = Rect("Installer", _panel, 0, 0, 232, 210);
+            _styles = Rect("Appearance", _panel, 0, 0, 232, 210);
+            Box(_setup,0,79,218,43,Slate);
+            Label(_setup,"NeoForge  21.1.265    /    Java 21",0,91,212,16,11,Mint);
+            _stage = Label(_setup,"",0,74,214,15,10,Color.white);
+            Box(_setup,0,58,218,3,Blue);
+            _progress = Box(_setup,0,58,218,3,Mint);
+            _source = Option(_setup,37,()=>_mirror=!_mirror);
+            Control(_setup,"阅读 Minecraft EULA",0,10,218,21,Blue,()=>Application.OpenURL("https://aka.ms/MinecraftEULA"));
+            _agreement = Option(_setup,-17,()=>_accept=!_accept);
+            Control(_setup,"打开服务端模组文件夹",0,-46,218,23,Teal,ServerInstaller.OpenMods);
+            Label(_setup,"缺少 Java 或 Python 时自动下载",0,-70,218,14,9,Soft);
+            Label(_setup,"更改模组后，切回完整模式重新加载",0,-84,218,14,9,Soft);
+            Label(_styles,"世界投影",0,88,218,18,12,Mint);
+            _build = Option(_styles,61,()=>_buildings=!_buildings);
+            Label(_styles,"文明专属造型 · 分级建筑与废墟",0,40,218,14,9,Soft);
+            _model = Option(_styles,11,()=>_models=(_models+1)%3);
+            Label(_styles,"立体单位需要 NeoForge LiveView",0,-10,218,14,9,Soft);
+            _quality = Option(_styles,-39,()=>_dh=!_dh);
+            Label(_styles,"精细远景包含屋顶、树冠和水底",0,-61,218,14,9,Soft);
             _server = Rect("Server", _panel, 0, 0, 232, 210);
             _terrain = Rect("Terrain", _panel, 0, 0, 232, 210);
 
@@ -69,6 +97,8 @@ namespace WbMcBridge
             _reset = Control(_panel, "", -68, -120, 82, 20, Blue, Reset).GetComponentInChildren<Text>(true);
             _save = Control(_panel, "", 43, -120, 132, 20, Teal, Save).GetComponentInChildren<Text>(true);
             _terrain.gameObject.SetActive(false);
+            _styles.gameObject.SetActive(false);
+            _setup.gameObject.SetActive(false);
 
             var tab = TabManager.CreateTab("WbMcBridge", "wbmc_tab", Id + "_tip", TabIcon(), "hotkey_tip_tab_other");
             PowersTabExtension.SetLayout(tab, new List<string> { Group });
@@ -79,7 +109,7 @@ namespace WbMcBridge
             PowersTabExtension.AddPowerButton(tab, Group, button);
             string[] names = { "主世界", "下界", "末地" };
             string[] icons = { "continent", "box_world", "donut" };
-            for (int i = 0; !BridgeSettings.Lightweight && BridgeSettings.Prepared && i < names.Length; i++) {
+            for (int i = 0; i < names.Length; i++) {
                 int target = i;
                 string id = "wbmc_world_" + i;
                 LM.AddToCurrentLocale(id, "切换到" + names[i]);
@@ -90,6 +120,7 @@ namespace WbMcBridge
                 help.textOnClick = id;
                 help.textOnClickDescription = id + "_tip";
                 PowersTabExtension.AddPowerButton(tab, Group, travel);
+                TravelButtons.Add(travel.gameObject);
             }
             PowersTabExtension.UpdateLayout(tab);
             Main.Log("[settings] MC tab ready");
@@ -194,39 +225,79 @@ namespace WbMcBridge
         private static void SetTerrain(McProjection p) { _scale = p.Scale; _levels = p.CopyLevels(); }
         private static int CurrentView => BridgeSettings.Lightweight ? BridgeSettings.LightView : Mc.EmbeddedMinecraftServer.ViewDistance;
 
+        private static Text Option(Transform parent, int y, Action action)
+        {
+            return Control(parent,"",0,y,218,22,Blue,()=> {
+                if (_page==3 && ServerInstaller.Busy) return;
+                action(); Refresh();
+            }).GetComponentInChildren<Text>(true);
+        }
         private static void Open()
         {
             SetTerrain(McProjection.Current);
-            _light = BridgeSettings.NextLightweight;
-            _viewEdited = false;
-            Page(false);
+            _light = BridgeSettings.Lightweight;
+            _viewEdited = _accept = false;
+            ReadStyle();
+            Page(0);
             ScrollWindow.showWindow(Id);
         }
-
-        private static void Page(bool terrain)
+        private static void ReadStyle()
         {
-            _showTerrain = terrain;
-            _terrain.gameObject.SetActive(terrain);
-            _server.gameObject.SetActive(!terrain);
-            _serverTab.color = terrain ? Slate : Teal;
-            _terrainTab.color = terrain ? Teal : Slate;
-            _reset.text = terrain ? "重置地形" : "撤销修改";
-            _save.text = terrain ? "应用地形" : "保存服务设置";
+            _buildings=BridgeSettings.Buildings;
+            _models=BridgeSettings.Models;
+            _dh=BridgeSettings.DetailedLod;
+        }
+        private static void Page(int page)
+        {
+            _page = page;
+            _server.gameObject.SetActive(page==0);
+            _terrain.gameObject.SetActive(page==1);
+            _styles.gameObject.SetActive(page==2);
+            _setup.gameObject.SetActive(page==3);
+            _serverTab.color = page==0 ? Teal : Slate;
+            _terrainTab.color = page==1 ? Teal : Slate;
+            _stylesTab.color = page==2 ? Teal : Slate;
+            _setupTab.color = page==3 ? Teal : Slate;
+            _reset.text = page==1 ? "重置地形" : page==3 ? "返回" : "撤销修改";
+            _save.text = page==1 ? "应用地形" : page==2 ? "应用外观" : "应用服务设置";
             Refresh();
         }
-
         private static void Reset()
         {
-            if (_showTerrain) SetTerrain(McProjection.Default);
-            else { _light = BridgeSettings.NextLightweight; _viewEdited = false; }
+            if (_page==1) SetTerrain(McProjection.Default);
+            else if (_page==2) ReadStyle();
+            else if (_page==3) { Page(0); return; }
+            else { _light = BridgeSettings.Lightweight; _viewEdited = false; }
             Refresh();
         }
-
         internal static void Tick(float now)
         {
-            if (_status == null || !_status.gameObject.activeInHierarchy || now < _nextStatus) return;
-            _nextStatus = now + 1;
-            UpdateStatus();
+            if (_status == null || now < _nextStatus) return;
+            _nextStatus = now + .35f;
+            foreach (var button in TravelButtons)
+                if (button != null) button.SetActive(!Main.Switching && Mc.EmbeddedMinecraftServer.Ready);
+            if (!_status.gameObject.activeInHierarchy && _page!=3) return;
+            if (_page==3 && _setup.gameObject.activeInHierarchy) UpdateSetup();
+            if (_page==0) {
+                if (_displayedLight!=BridgeSettings.Lightweight) {
+                    _light=BridgeSettings.Lightweight;
+                    _viewEdited=false;
+                    Refresh();
+                } else UpdateStatus();
+            }
+        }
+        private static void UpdateSetup()
+        {
+            bool done = BridgeSettings.Prepared && ServerInstaller.Accepted;
+            bool busy = ServerInstaller.Busy;
+            _stage.text = busy ? ServerInstaller.Steps[ServerInstaller.Stage] :
+                ServerInstaller.Failed ? "安装失败，请检查 mod.log 后重试" : done ? "已安装，可直接启用" : "等待安装";
+            float w=218f*(done ? 1 : busy ? (ServerInstaller.Stage+1)/7f : 0);
+            _progress.rectTransform.sizeDelta=new Vector2(w,3);
+            _progress.rectTransform.anchoredPosition=new Vector2((w-218)/2,58);
+            _source.text=_mirror ? "下载源    镜像优先" : "下载源    官方优先，自动回退";
+            _agreement.text=ServerInstaller.Accepted ? "已接受 Minecraft EULA" : (_accept ? "[√]" : "[  ]")+" 我已阅读并同意 EULA";
+            _save.text=busy ? "正在安装…" : done ? "前往服务设置" : ServerInstaller.Failed ? "重新安装" : "安装服务端";
         }
 
         private static void UpdateStatus()
@@ -235,23 +306,34 @@ namespace WbMcBridge
             bool ready = light ? Main.Server?.Running == true : Mc.EmbeddedMinecraftServer.Ready;
             bool failed = !ready && (light || Mc.EmbeddedMinecraftServer.Failed);
             _status.color = ready ? Mint : Gold;
-            _status.text = (light ? "轻量投影" : "NeoForge") + (ready ? "  在线" : failed ? "  启动失败" : "  准备中");
+            _status.text = Main.Switching ? "切换中…" : (light ? "轻量投影" : "NeoForge") + (ready ? "  在线" : failed ? "  启动失败" : "  准备中");
             if (!_viewEdited) _view = CurrentView;
             _viewLabel.text = _view.ToString();
         }
 
         private static void Refresh()
         {
-            if (!_showTerrain)
+            if (_page==3) {
+                UpdateSetup(); _message.text="安装过程中可以关闭此面板"; return;
+            }
+            if (_page==2) {
+                _build.text="建筑    "+(_buildings ? "文明专属" : "经典结构");
+                _model.text="单位    "+(_models==2 ? "精细拼装" : _models==1 ? "经典立体" : "原始平面贴图");
+                _quality.text="DH 远景    "+(_dh ? "精细" : "快速");
+                _message.text="请先断开 MC 再应用"; return;
+            }
+            if (_page==0)
             {
+                _displayedLight=BridgeSettings.Lightweight;
                 UpdateStatus();
                 _lightCard.color = _light ? Teal : Slate;
                 _neoCard.color = _light ? Slate : new Color32(87, 60, 39, 255);
                 _lightMark.color = _light ? Mint : Blue;
                 _neoMark.color = _light ? Blue : Gold;
-                _hint.text = !_light && !BridgeSettings.Prepared ? "先运行 Server/prepare.ps1 准备生存服" :
-                    "下次启动  /  " + (_light ? "轻量投影" : "NeoForge 生存");
-                _message.text = _light != BridgeSettings.Lightweight ? "切换模式需重启 WorldBox" : "视距可在线调整，两个模式分别保存";
+                bool need = !_light && (!BridgeSettings.Prepared || !ServerInstaller.Accepted);
+                _hint.text = need ? "点击下方安装，轻量服可继续使用" : "使用同一端口，切换后请重新连接";
+                _save.text = need ? "安装服务端" : _light!=BridgeSettings.Lightweight ? "立即切换" : "保存服务设置";
+                _message.text = _light != BridgeSettings.Lightweight ? "切换前请退出 MC 并回到主世界" : "视距可在线调整，两个模式分别保存";
                 return;
             }
             Values[0].text = _scale + "×";
@@ -265,7 +347,14 @@ namespace WbMcBridge
         {
             try
             {
-                if (_showTerrain)
+                if (Main.Switching || ServerInstaller.Busy) { _message.text="请等待当前操作完成"; return; }
+                if (_page==3) {
+                    if (BridgeSettings.Prepared && ServerInstaller.Accepted) { _light=false; Page(0); return; }
+                    if (!_accept && !ServerInstaller.Accepted) { _message.text="请先阅读并确认 EULA"; return; }
+                    ServerInstaller.Start(_mirror,_accept); Refresh(); return;
+                }
+                if (_page==2) { _message.text=BridgeSettings.Style(_buildings,_models,_dh); return; }
+                if (_page==1)
                 {
                     var p = McProjection.Current;
                     _message.text = _scale == p.Scale && System.Linq.Enumerable.SequenceEqual(_levels, p.CopyLevels())
@@ -273,6 +362,8 @@ namespace WbMcBridge
                     return;
                 }
                 bool light = BridgeSettings.Lightweight;
+                if (!_light && (!BridgeSettings.Prepared || !ServerInstaller.Accepted)) { Page(3); return; }
+                if (_light != light || (_light && Main.Server==null)) { _viewEdited=false; _message.text=Main.SwitchMode(_light); return; }
                 BridgeSettings.SaveServer(_light, light ? _view : BridgeSettings.LightView);
                 if (!light && _viewEdited && !Mc.EmbeddedMinecraftServer.SetViewDistance(_view))
                 {
@@ -280,7 +371,7 @@ namespace WbMcBridge
                     return;
                 }
                 _viewEdited = false;
-                _message.text = _light != light ? "已保存，重启 WorldBox 切换模式" : "服务设置已保存";
+                _message.text = "服务设置已保存";
             }
             catch (Exception e) { _message.text = "设置保存失败，请查看 mod.log"; Main.Log("[settings] " + e); }
         }

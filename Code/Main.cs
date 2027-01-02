@@ -38,6 +38,87 @@ namespace WbMcBridge
         public static McServer Server { get; private set; }
         private static Harmony _lightHooks;
         private static bool _loading;
+        private static string _source;
+        internal static bool HasJvm => _embeddedMinecraft != null;
+        internal static bool Switching { get; private set; }
+        private static bool targetLight, fallbackAttempted;
+
+        internal static string SwitchMode(bool light)
+        {
+            if (Switching || ServerInstaller.Busy || _loading || _embeddedMinecraft?.Loading==true || SmoothLoader.isLoading()) return "正在加载，请稍后再试";
+            if (Server?.HasClients == true || Mc.EmbeddedMinecraftServer.HasPlayers) return "请先退出 MC 服务器";
+            if (light && Server==null && (_embeddedMinecraft==null || Mc.EmbeddedMinecraftServer.Failed)) {
+                targetLight=true;
+                Switching=true;
+                return "正在重试轻量服";
+            }
+            if (light == BridgeSettings.Lightweight && (!light ? !Mc.EmbeddedMinecraftServer.Failed : Server!=null)) return "当前已是该模式";
+            if (!light && (!BridgeSettings.Prepared || !ServerInstaller.Accepted)) return "请先在安装页完成安装";
+            if (light && _embeddedMinecraft?.CanPause!=true) return "请回到主世界并等服务端就绪";
+            if (!light && _embeddedMinecraft != null && Mc.EmbeddedMinecraftServer.Failed) return "JVM 异常，请查看日志并重启";
+            fallbackAttempted = false;
+            targetLight = light;
+            Switching = true;
+            if (light) _embeddedMinecraft.Pause();
+            else {
+                StopLightweight();
+                if (_embeddedMinecraft == null) {
+                    _embeddedMinecraft = new Mc.EmbeddedMinecraftServer(_modFolder);
+                    try { _embeddedMinecraft.Start(_source); }
+                    catch(Exception e) {
+                        Log("[embedded] start failed: "+e);
+                        Switching=false;
+                        var broken=_embeddedMinecraft;
+                        _embeddedMinecraft=null;
+                        try { broken.Stop(); } catch(Exception cleanup) { Log("[embedded] "+cleanup); }
+                        try { StartLightweight(); }
+                        catch(Exception retry) {
+                            StopLightweight();
+                            Log("[light] "+retry);
+                            return "启动失败，请检查端口后重试";
+                        }
+                        return "启动失败，已恢复轻量服";
+                    }
+                } else _embeddedMinecraft.Resume();
+                WbSnapshot.ForceRescan();
+            }
+            return "切换中，请稍候";
+        }
+
+        private static void PollMode()
+        {
+            if (!Switching) return;
+            bool failed = _embeddedMinecraft!=null && Mc.EmbeddedMinecraftServer.Failed;
+            if (failed && _embeddedMinecraft.ReleasingPort) return;
+            if (failed) fallbackAttempted=true;
+            if (targetLight && _embeddedMinecraft!=null && !_embeddedMinecraft.Paused && !failed) {
+                if (_embeddedMinecraft.PauseFailed) {
+                    Switching = false;
+                    WorldTip.showNow("暂存失败，保留完整模式",false,"top");
+                }
+                return;
+            }
+            if (!targetLight && !failed && !Mc.EmbeddedMinecraftServer.Ready) return;
+            Switching = false;
+            if (targetLight || failed) {
+                try { StartLightweight(); }
+                catch (Exception e) {
+                    StopLightweight();
+                    if (!failed) _embeddedMinecraft?.Resume();
+                    Log("[light] switch failed: " + e);
+                    WorldTip.showNow("轻量服启动失败，请检查端口",false,"top");
+                    return;
+                }
+            }
+            BridgeSettings.Lightweight = Server != null;
+            try { BridgeSettings.SaveServer(BridgeSettings.Lightweight, BridgeSettings.LightView); }
+            catch(Exception ex) {
+                Log("[settings] mode save failed: "+ex);
+                WorldTip.showNow("已切换，但未能保存启动模式",false,"top");
+                return;
+            }
+            WorldTip.showNow(failed ? "完整模式失败，已回退轻量服" : "服务端切换完成，可以连接",false,"top");
+        }
 
         /// <summary>当前最新一帧（客户端发区块时用）</summary>
         public static WbFrame LatestFrame { get { return _latest; } }
@@ -84,18 +165,15 @@ namespace WbMcBridge
 
                 StructLibrary.Init(_modFolder);
                 Log("[main] Java mode = " + (BridgeSettings.Lightweight ? "Lightweight" : "NeoForge"));
-                if (BridgeSettings.Lightweight)
+                if (BridgeSettings.Lightweight || !BridgeSettings.Prepared || !ServerInstaller.Accepted)
                 {
+                    BridgeSettings.Lightweight = true;
                     try { StartLightweight(); }
                     catch (Exception e)
                     {
                         Log("[light] startup failed: " + e);
                         StopLightweight();
                     }
-                }
-                else if (!BridgeSettings.Prepared)
-                {
-                    Log("[embedded] NeoForge unavailable. Run Server/prepare.ps1 or select Lightweight in MC settings.");
                 }
                 else
                 {
@@ -120,9 +198,14 @@ namespace WbMcBridge
         private static void StartLightweight()
         {
             Server = new McServer(_modFolder);
+            if (_embeddedMinecraft != null) {
+                Application.quitting += StopLightweight;
+                Server.Start();
+                return;
+            }
             _lightHooks = new Harmony("yg.worldbox.mcbridge.light");
             _lightHooks.Patch(AccessTools.Method(typeof(SaveManager), "loadData", new[] { typeof(SavedMap), typeof(string) }),
-                prefix: new HarmonyMethod(typeof(Main), nameof(ChangingMap)));
+                prefix: new HarmonyMethod(typeof(Main), nameof(LoadingMap)));
             _lightHooks.Patch(AccessTools.Method(typeof(MapBox), "generateNewMap", Type.EmptyTypes),
                 prefix: new HarmonyMethod(typeof(Main), nameof(ChangingMap)));
             _lightHooks.Patch(AccessTools.Method(typeof(MapBox), "finishingUpLoading", Type.EmptyTypes),
@@ -133,8 +216,10 @@ namespace WbMcBridge
             Server.Start();
         }
 
+        private static void LoadingMap(string __1) { ChangingMap(); _source = __1; }
         private static void ChangingMap()
         {
+            _source = null;
             _loading = true;
             Server.ResetWorld();
             _latest = null;
@@ -239,9 +324,14 @@ namespace WbMcBridge
 
             try
             {
+                if(!Switching && !fallbackAttempted && Server==null && _embeddedMinecraft!=null && Mc.EmbeddedMinecraftServer.Failed && !BridgeSettings.Lightweight) {
+                    targetLight=true;
+                    Switching=true;
+                }
+                PollMode();
                 BridgeSettingsWindow.Tick(now);
-                if (Server != null && (_loading || SmoothLoader.isLoading())) return;
-                if (_embeddedMinecraft != null && _embeddedMinecraft.TickMaps(now)) return;
+                if (Server != null && (_loading || _embeddedMinecraft?.Loading==true || SmoothLoader.isLoading())) return;
+                if (Server == null && _embeddedMinecraft != null && _embeddedMinecraft.TickMaps(now)) return;
                 // Unity 主线程：消费客户端回传的玩家 32×32 贴图，再构建本帧的可见单位。
                 LiveView.Tick();
                 // 从 FMOD 混音线程的环形缓冲取 PCM，发布成 wbmc:sound 数据包。
@@ -292,6 +382,7 @@ namespace WbMcBridge
                         heightsBytes = prev.heightsBytes,
                         basesBytes = prev.basesBytes,
                         propsBytes = prev.propsBytes,
+                        architecture = prev.architecture,
                         biomesBytes = prev.biomesBytes,
                     };
                 }
@@ -306,7 +397,7 @@ namespace WbMcBridge
                 frame.sounds = WbSnapshot.LastSounds;
                 _latest = frame;
                 Server?.Publish(frame, now);
-                _embeddedMinecraft?.Publish(frame, now);
+                if (Server == null) _embeddedMinecraft?.Publish(frame, now);
 
                 // 统计不看地形有没有变：actorSamples 和 seq 的涨速对比，
                 // 就是「两条采集线是不是真的分开了」最直接的证据

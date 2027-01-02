@@ -1,0 +1,289 @@
+using System;
+using System.Linq;
+using System.Collections.Generic;
+using System.IO;
+using WbMcBridge;
+class Test{
+ static readonly McChunkBody.Section[][] chunks = Enumerable.Range(0,4).Select(_=>
+    Enumerable.Range(0,McChunkBody.SectionCount).Select(_=>new McChunkBody.Section()).ToArray()).ToArray();
+ static void Grounded(StructDef a) {
+    var remaining=new HashSet<(int x,int y,int z)>();
+    var frontier=new Queue<(int x,int y,int z)>();
+    for(int i=0;i<a.Count;i++){
+        if(a.State[i]==0) continue;
+        var pos=(a.Xs[i],a.Ys[i],a.Zs[i]);
+        if(a.Ys[i]==0) frontier.Enqueue(pos);
+        else remaining.Add(pos);
+    }
+    void Visit(int x,int y,int z) {
+        if(remaining.Remove((x,y,z))) frontier.Enqueue((x,y,z));
+    }
+    while(frontier.TryDequeue(out var p)){
+        Visit(p.x+1,p.y,p.z); Visit(p.x-1,p.y,p.z);
+        Visit(p.x,p.y+1,p.z); Visit(p.x,p.y-1,p.z);
+        Visit(p.x,p.y,p.z+1); Visit(p.x,p.y,p.z-1);
+    }
+    if(remaining.Count!=0) throw new Exception($"floating blocks {a.Id} {remaining.Count} at {remaining.First()}");
+ }
+ static void Stamp(ushort code,StructDef a,bool ruin){
+    const int n=9,anchor=4*n+4,mid=18;
+    bool dock=a.Id.Contains("/Dock/");
+    var grid=Enumerable.Repeat(dock?48f:70f,n*n).ToArray();
+    var water=Enumerable.Repeat((short)63,n*n).ToArray();
+    var designs=new ushort[n*n]; designs[anchor]=code;
+    var props=new byte[n*n]; props[anchor]=PropIds.HouseBase;
+    for(int k=0;k<4;k++){
+        foreach(var section in chunks[k]) Array.Clear(section.Blocks);
+        PropRegistry.StampChunk(chunks[k], k%2,k/2,n,n,props,null,null,grid,4,designs,water);
+    }
+    int y0=dock?63:McChunkBody.SurfaceAt(grid,n,n,mid,mid,4);
+    int At(int x,int y,int z){
+        x+=mid;z+=mid;
+        return McChunkBody.GetWorld(chunks[x/16+2*(z/16)],x/16,z/16,x,y+y0,z);
+    }
+    void Expect(int x,int y,int z,string block,int offset=0){
+        int actual=At(x,y,z);
+        if(actual!=BlockMaterials.Id(block)+offset)throw new Exception($"detail {a.Id} {x}/{y}/{z} {BlockMaterials.Name(actual)}={actual}");
+    }
+    switch(a.Id){
+        case "human/House/0":
+            Expect(-3,5,0,"brick_stairs",60); // east
+            Expect(3,5,0,"brick_stairs",40); // west
+            Expect(0,9,1,"brick_slab");
+            Expect(2,2,0,"glass_pane",-12); // north + south
+            break;
+        case "human/House/3": Expect(0,5,5,"spruce_fence",-17);break;
+        case "human/Watch/0": Expect(-3,10,-3,"spruce_fence",-20);break;
+        case "dwarf/House/0": Expect(0,6,3,"deepslate_tile_wall",115);break;
+        case "human/Temple/0": Expect(4,3,0,"yellow_stained_glass_pane",-12);break;
+    }
+    int entrances=0;
+    for(int i=0;i<a.Count;i++){
+        int x=a.Xs[i]-a.W/2,y=a.Ys[i],z=a.Zs[i]-a.D/2;
+        if(At(x,y,z)!=a.State[i]) throw new Exception($"seam {a.Id} {x}/{y}/{z}");
+        string name=BlockMaterials.Name(a.State[i]);
+        bool wall=name.EndsWith("_wall");
+        if(wall || name.EndsWith("_pane") || name.EndsWith("_fence")){
+            int state=a.State[i],delta=state-BlockMaterials.Id(name);
+            int links=wall?delta+3:31+delta;
+            if(links/(wall?3:2)%2!=1 || links<0 || links>=(wall?324:32))
+                throw new Exception($"invalid/waterlogged {a.Id} {name} {state}");
+            void Arm(int dx,int dz,int bit,int stride){
+                bool connected=wall?links/stride%3!=0:(links&bit)==0;
+                int other=At(x+dx,y,z+dz);
+                if(connected && other==0 || !connected && BlockMaterials.Name(other)==name)
+                    throw new Exception($"bad connection {a.Id} {name} {x}/{y}/{z} -> {dx}/{dz}");
+            }
+            Arm(1,0,16,108);Arm(0,-1,8,36);Arm(0,1,4,12);Arm(-1,0,1,1);
+        }
+        if(name.EndsWith("_door")){
+            int lower=BlockMaterials.Id(name);
+            if(ruin || x!=0 || z<=0) throw new Exception("unexpected door "+a.Id);
+            if(a.State[i]==lower){
+                if(y==1) entrances++;
+                if(At(x,y-1,z)==0 || At(x,y+1,z)!=lower-8 || At(x,y,z-1)!=0 || At(x,y+1,z-1)!=0 ||
+                    At(x,y,z+1)!=0 || At(x,y+1,z+1)!=0) throw new Exception($"blocked door {a.Id} {y}");
+            } else if(a.State[i]!=lower-8 || At(x,y-1,z)!=lower) throw new Exception("split door "+a.Id);
+        }
+        if(!ruin && BlockMaterials.Name(a.State[i])=="ladder" && At(x,y,z+1)==0)
+            throw new Exception("unsupported ladder "+a.Id);
+    }
+    if(!ruin && new[]{"/House/","/Hall/","/Tent/","/Library/","/Temple/","/Barracks/","/Watch/","/Mill/"}.Any(a.Id.Contains)){
+        if(entrances!=(a.Id.Contains("/Tent/")?0:1)) throw new Exception("missing door "+a.Id);
+        for(int z=a.D/2;z>=2;z--) if(!BlockMaterials.Name(At(0,1,z)).EndsWith("_door") && (At(0,1,z)!=0 || At(0,2,z)!=0))
+            throw new Exception($"blocked entrance {a.Id} {z}");
+    }
+ }
+ static void CheckSave(){
+    var temp=Directory.CreateTempSubdirectory("wbmc-save-");
+    try {
+        using var maps=new WbMcBridge.Mc.DimensionMaps(temp.FullName);
+        string root=Path.GetDirectoryName(maps.Parking);
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance;
+        // Supply the grid already captured by Unity so this test only uses file I/O.
+        typeof(WbMcBridge.Mc.DimensionMaps).GetProperty("Current",flags).SetValue(maps,1);
+        ((byte[][])typeof(WbMcBridge.Mc.DimensionMaps).GetField("surfaces",flags).GetValue(maps))[0]=new byte[]{31};
+        foreach(string side in new[]{"nether","end"}) {
+            string dir=Directory.CreateDirectory(Path.Combine(root,side)).FullName;
+            File.WriteAllText(Path.Combine(dir,"map.wbox"),side);
+            File.WriteAllBytes(Path.Combine(dir,"surface.bin"),new byte[16384]);
+        }
+        string source=Directory.CreateDirectory(Path.Combine(maps.Parking,"wbmc")).FullName;
+        string snap=Path.Combine(source,"wb-base.gz");
+        File.WriteAllText(snap,"start");
+        string save=Directory.CreateDirectory(Path.Combine(temp.FullName,"slot")).FullName;
+        string dest=Path.Combine(save,"wbmc","wb-base.gz");
+        maps.SaveParked(save);
+        File.WriteAllText(snap,"new");
+        File.Delete(Path.Combine(root,"nether","map.wbox"));
+        try { maps.SaveParked(save); throw new Exception("incomplete save accepted"); }
+        catch(InvalidDataException) {}
+        if(File.ReadAllText(dest)!="start" || File.ReadAllText(Path.Combine(save,"wbmc-maps","nether","map.wbox"))!="nether")
+            throw new Exception("rollback failed");
+        File.WriteAllText(Path.Combine(root,"nether","map.wbox"),"restored");
+        maps.SaveParked(save);
+        if(File.ReadAllText(dest)!="new" || File.ReadAllText(Path.Combine(save,"wbmc-maps","nether","map.wbox"))!="restored")
+            throw new Exception("replacement failed");
+        Console.WriteLine("parked save, rollback, replacement OK");
+    } finally {temp.Delete(true);}
+ }
+ static void CheckClouds(){
+    if(WbProjectileEvents.Classify("atomic_bomb")!=BlastKind.Atomic ||
+       WbProjectileEvents.Classify("czar_bomba")!=BlastKind.Czar ||
+       WbProjectileEvents.Classify("crabzilla_bomb")!=BlastKind.Ordinary ||
+       WbProjectileEvents.Classify("bomb")!=BlastKind.Ordinary) throw new Exception("cloud type");
+    WbProjectileEvents.Clear();
+    WbProjectileEvents.EnqueueBlast(2.5,3.5,0,30);
+    WbProjectileEvents.EnqueueBlast(2.5,3.5,0,30,BlastKind.Atomic);
+    WbProjectileEvents.EnqueueBlast(2.5,3.5,0,30,BlastKind.Atomic);
+    var frame=new WbFrame();
+    WbProjectileEvents.Drain(frame.blasts);
+    if(frame.blasts.Count!=1 || frame.blasts[0].kind!=BlastKind.Atomic) throw new Exception("duplicate cloud");
+    var grid=Enumerable.Repeat(40f,64).ToArray();
+    var water=Enumerable.Repeat((short)63,64).ToArray();
+    using var wire=new MemoryStream();
+    void Tick(McEntitySync view){
+        wire.SetLength(0);
+        view.Update(wire,frame,10,70,18,grid,8,8,4,96,20,0,water);
+        wire.Position=0;
+    }
+    var fallback=new McEntitySync();
+    fallback.Accept(new byte[]{11}); // no handshake, must remain on vanilla particles
+    Tick(fallback);
+    var ids=new List<int>();
+    while(wire.Position<wire.Length){
+        int n=McWire.ReadVarInt(wire);
+        ids.Add(McWire.ReadVarInt(wire));
+        wire.Position+=n-1;
+    }
+    if(ids.Count!=32 || ids[0]!=32 || ids.Skip(1).Any(id=>id!=41)) throw new Exception("cloud fallback");
+    fallback.Clear(Stream.Null);
+    Tick(fallback);
+    if(wire.Length!=0) throw new Exception("cloud replay after clear");
+
+    // Enable the capability in isolation without calling Unity's Debug.Log handshake.
+    var viewer=new McEntitySync();
+    typeof(McEntitySync).GetField("_cloudRenderer",System.Reflection.BindingFlags.Instance|
+        System.Reflection.BindingFlags.NonPublic).SetValue(viewer,true);
+    Tick(viewer);
+    int explosion=McWire.ReadVarInt(wire);
+    if(McWire.ReadVarInt(wire)!=32) throw new Exception("missing explosion");
+    wire.Position+=explosion-1;
+    McWire.ReadVarInt(wire);
+    if(McWire.ReadVarInt(wire)!=25 || McWire.ReadString(wire,32)!="wbmc:view" ||
+       wire.ReadByte()!=11 || wire.ReadByte()!=1) throw new Exception("cloud packet");
+    var body=wire.ToArray().AsSpan((int)wire.Position);
+    if(body.Length!=28 || System.Buffers.Binary.BinaryPrimitives.ReadDoubleBigEndian(body)!=10 ||
+       System.Buffers.Binary.BinaryPrimitives.ReadDoubleBigEndian(body[8..])!=64 ||
+       System.Buffers.Binary.BinaryPrimitives.ReadDoubleBigEndian(body[16..])!=18 ||
+       Math.Abs(System.Buffers.Binary.BinaryPrimitives.ReadSingleBigEndian(body[24..])-86.4f)>.001)
+        throw new Exception("cloud center, waterline or scale");
+    frame.blasts=new List<WbBlast>();
+    WbProjectileEvents.Drain(frame.blasts);
+    Tick(viewer);
+    if(frame.blasts.Count!=1 || wire.Length!=0) throw new Exception("repeated cloud");
+    for(int i=0;i<16;i++) WbProjectileEvents.EnqueueBlast(i,5,0,70,BlastKind.Czar);
+    frame.blasts.Clear();
+    WbProjectileEvents.Drain(frame.blasts);
+    if(frame.blasts.Count!=8 || frame.blasts.Any(v=>v.kind!=BlastKind.Czar)) throw new Exception("cloud cap");
+    WbProjectileEvents.Clear();
+    Console.WriteLine("cloud types, deduplication, waterline, wire and fallback OK");
+ }
+ static void CheckActors(){
+    var a=new WbActor{id=10,name="示例",race="human",hp=73,max_hp=120,alive=true,x=2,y=3,
+        view=new byte[4096],held=new byte[4096],heldWidth=.75f,heldHeight=1};
+    ActorCard Card(string weapon)=>new ActorCard(28,new string('人',63)+"🌳","人类","hunter",
+        "氏族","王国","城市",weapon,null,"盔甲",null,null,null);
+    a.card=Card("长弓");
+    if(!a.card.SameAs(Card("长弓")) || a.card.SameAs(Card(null)))throw new Exception("card equality");
+    var frame=new WbFrame();
+    frame.actors.Add(a);
+    var sync=new McEntitySync();
+    typeof(McEntitySync).GetField("_liveViewActive",System.Reflection.BindingFlags.Instance|
+        System.Reflection.BindingFlags.NonPublic).SetValue(sync,true);
+    var grid=Enumerable.Repeat(70f,64).ToArray();
+    var packets=new Dictionary<int,byte[]>();
+    void Tick(params int[] ops){
+        using var wire=new MemoryStream();
+        sync.Update(wire,frame,10,70,18,grid,8,8,4,96,20,0);
+        wire.Position=0;
+        packets.Clear();
+        while(wire.Position<wire.Length){
+            int n=McWire.ReadVarInt(wire);
+            long end=wire.Position+n;
+            if(McWire.ReadVarInt(wire)==25 && McWire.ReadString(wire,32)==LiveView.Channel){
+                int op=wire.ReadByte();
+                byte[] p=new byte[end-wire.Position];
+                wire.ReadExactly(p);
+                packets.Add(op,p);
+            }
+            wire.Position=end;
+        }
+        if(!packets.Keys.Order().SequenceEqual(ops))throw new Exception("actor packets "+string.Join(",",packets.Keys));
+    }
+    Tick(3,9);
+    if(packets[9][3]!=1)throw new Exception("legacy quality");
+    sync.Accept(new byte[]{12});
+    Tick(9,12,13,14);
+    if(packets[9][3]!=2 || packets[13].Length!=4100 || packets[14].Length!=28)throw new Exception("quality and item");
+    using var card=new MemoryStream(packets[12]);
+    card.Position=16;
+    if(McWire.ReadString(card,192)!=new string('人',63))throw new Exception("UTF-8 cap");
+    for(int i=1;i<12;i++)if(McWire.ReadString(card,192)!=(a.card.Fields[i]??""))throw new Exception("card field");
+    Tick();
+    a.hp--;Tick(5,12);
+    a.heldX=.1f;Tick(14);
+    a.gripX=.3f;Tick(14);
+    a.held=null;Tick();
+    a.heldWidth=0;a.card=Card(null);Tick(12,13);
+    if(packets[13].Length!=4)throw new Exception("clear hand");
+    frame.actors.Clear();Tick();
+    frame.actors.Add(a);Tick(3,12);
+    Console.WriteLine("actor capability, Unicode, health, gear, grip, deduplication, removal OK");
+ }
+ static void Main(){
+ AppDomain.CurrentDomain.AssemblyResolve+=(_,e)=>e.Name.StartsWith("Assembly-CSharp,")
+    ?System.Reflection.Assembly.LoadFrom(Path.Combine(AppContext.BaseDirectory,"Assembly-CSharp-Publicized.dll")):null;
+ CheckSave();
+ CheckClouds();
+ CheckActors();
+ Directory.CreateDirectory("bin");
+ var fields=typeof(CivDesign).GetField("Assets",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
+ var assets=(Dictionary<string,ushort>)fields.GetValue(null);
+ var styles=assets.Keys.Where(x=>x.StartsWith("tent_")).Select(x=>x.Substring(5)).ToArray();
+ var codes=new HashSet<ushort>();
+ using var report=new StreamWriter("bin/designs.txt");
+ foreach(var style in styles){
+ var hashes=new HashSet<int>();
+ foreach(var id in assets.Keys){
+ if(!(CivDesign.Shared(id)|| (assets[id]&63)==(assets["tent_"+style]&63))) continue;
+ foreach(bool ruin in new[]{false,true}){
+ var code=CivDesign.Resolve(id,style,ruin);
+ if(code==0||!codes.Add(code))throw new Exception(id);
+ var a=CivDesign.Model(code);
+ Stamp(code,a,ruin);
+ Grounded(a);
+ if(a.W>17||a.D>17||!a.State.Any(x=>x>0)||a.State.Any(x=>x<0))throw new Exception(a.Id);
+ if(!ruin&&!hashes.Add(a.State.Aggregate(17,(x,b)=>unchecked(x*31+b))))throw new Exception(a.Id);
+ if(!ruin || style=="human"){
+ report.WriteLine("#"+a.Id);
+ for(int j=0;j<a.Count;j++)if(a.State[j]>0)report.WriteLine($"{a.Xs[j]} {a.Ys[j]} {a.Zs[j]} {BlockMaterials.Name(a.State[j])}");
+ }
+ }
+ }
+ }
+ if(styles.Length!=53 || codes.Count!=53*27*2)throw new Exception("incomplete architecture catalog");
+ Console.WriteLine($"{styles.Length} styles {codes.Count} models");
+ int n=16;
+ var tiles=new byte[n*n];var grid=Enumerable.Repeat(70f,n*n).ToArray();var water=new short[n*n];
+ var designs=new ushort[n*n]; var props=new byte[n*n];
+ for(int i=0;i<tiles.Length;i++)if(i%16<4){tiles[i]=1;grid[i]=40;water[i]=63;}
+ designs[8*16+8]=CivDesign.Resolve("house_human_5",null,false);props[8*16+8]=44;
+ var v=DhLodSource.MakeView(n,n,tiles,new[]{"grass","water"},new byte[n*n],new[]{"grass"},new byte[n*n],grid,water,1);
+ v.Props=props;v.Architecture=designs;
+ for(int i=0;i<3;i++){
+ var clock=System.Diagnostics.Stopwatch.StartNew();var encoded=DhLodSource.EncodeDetailed(v,6,0);
+ Console.WriteLine($"lod {encoded.Length} {clock.ElapsedMilliseconds} ms"); File.WriteAllBytes("bin/dh.bin",encoded);
+ }
+ }
+}

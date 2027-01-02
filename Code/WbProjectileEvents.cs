@@ -21,7 +21,9 @@ public static class WbProjectileEvents
     private static long _lastBlastQueueMs;
     private static float _lastBlastQueueX;
     private static float _lastBlastQueueY;
-    private static float _lastBlastQueueR;
+    // Nuclear events survive several snapshots so a busy connection cannot miss a one-frame cue.
+    private static readonly List<WbBlast> RecentClouds = new List<WbBlast>();
+    private static long _cloudSerial;
     private static int _explodeCenterLogs;
     private static int _targetExplosionLogs;
     private static bool _installed;
@@ -116,7 +118,7 @@ public static class WbProjectileEvents
             _lastBlastQueueMs = 0L;
             _lastBlastQueueX = 0f;
             _lastBlastQueueY = 0f;
-            _lastBlastQueueR = 0f;
+            RecentClouds.Clear();
         }
     }
 
@@ -175,13 +177,15 @@ public static class WbProjectileEvents
     {
         try
         {
-            if (!WbSnapshot.WantActors || pTile == null || pOptions == null || pRad <= 0 ||
-                !pOptions.explosion_pixel_effect)
+            if (!WbSnapshot.WantActors || pTile == null || pOptions == null || pRad <= 0)
+                return;
+            BlastKind kind = Classify(pOptions.id);
+            if (kind == BlastKind.Ordinary && !pOptions.explosion_pixel_effect)
             {
                 return;
             }
             float radius = Math.Max(1f, pRad);
-            EnqueueBlast(pTile.pos.x + 0.5f, pTile.pos.y + 0.5f, 0f, radius);
+            EnqueueBlast(pTile.pos.x + 0.5f, pTile.pos.y + 0.5f, 0f, radius, kind);
             if (_explodeCenterLogs++ < 12)
             {
                 Main.Log("[fx] damageWorld blast tile=" + pTile.pos.x + "," + pTile.pos.y +
@@ -250,7 +254,15 @@ public static class WbProjectileEvents
         }
     }
 
-    private static void EnqueueBlast(double x, double y, float h, float radius)
+    internal static BlastKind Classify(string id)
+    {
+        if (id == "atomic_bomb") return BlastKind.Atomic;
+        if (id == "czar_bomba") return BlastKind.Czar;
+        return BlastKind.Ordinary;
+    }
+
+    internal static void EnqueueBlast(double x, double y, float h, float radius,
+        BlastKind kind = BlastKind.Ordinary)
     {
         if (double.IsNaN(x) || double.IsNaN(y) || float.IsNaN(h) || float.IsNaN(radius) ||
             double.IsInfinity(x) || double.IsInfinity(y) || float.IsInfinity(h) || float.IsInfinity(radius))
@@ -260,6 +272,23 @@ public static class WbProjectileEvents
         lock (Gate)
         {
             long now = WbClock.Ms;
+            for (int i = RecentClouds.Count - 1; i >= 0; i--)
+            {
+                WbBlast prev = RecentClouds[i];
+                if (now - prev.queuedMs > 150L) break;
+                if (Math.Abs(x - prev.x) <= 0.75 && Math.Abs(y - prev.y) <= 0.75 &&
+                    (prev.kind == kind || kind == BlastKind.Ordinary)) return;
+            }
+            if (kind != BlastKind.Ordinary)
+            {
+                Pending.RemoveAll(b => Math.Abs(x - b.x) <= 0.75 && Math.Abs(y - b.y) <= 0.75);
+                if (RecentClouds.Count >= 8) RecentClouds.RemoveAt(0);
+                RecentClouds.Add(new WbBlast {
+                    x = x, y = y, h = h, radius = radius, kind = kind,
+                    serial = ++_cloudSerial, queuedMs = now
+                });
+                return;
+            }
             // 投射物命中与 damageWorld 可能在同一帧重复报同一点；短时去重，保留首次（通常是完整 pRad）。
             if (_lastBlastQueueMs != 0L && now - _lastBlastQueueMs <= 150L &&
                 Math.Abs(x - _lastBlastQueueX) <= 0.75 && Math.Abs(y - _lastBlastQueueY) <= 0.75)
@@ -273,7 +302,6 @@ public static class WbProjectileEvents
             _lastBlastQueueMs = now;
             _lastBlastQueueX = (float)x;
             _lastBlastQueueY = (float)y;
-            _lastBlastQueueR = radius;
             Pending.Add(new WbBlast
             {
                 x = x,
@@ -293,6 +321,20 @@ public static class WbProjectileEvents
         }
         lock (Gate)
         {
+            long now = WbClock.Ms;
+            // A large terrain edit can block the Unity thread. Start retention on first publication.
+            while (RecentClouds.Count > 0 && RecentClouds[0].expiresMs != 0 && now >= RecentClouds[0].expiresMs)
+                RecentClouds.RemoveAt(0);
+            for (int i = 0; i < RecentClouds.Count; i++)
+            {
+                WbBlast cloud = RecentClouds[i];
+                if (cloud.expiresMs == 0)
+                {
+                    cloud.expiresMs = now + 1000L;
+                    RecentClouds[i] = cloud;
+                }
+                destination.Add(cloud);
+            }
             for (int i = 0; i < Pending.Count; i++)
             {
                 destination.Add(Pending[i]);

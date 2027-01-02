@@ -104,8 +104,8 @@ namespace WbMcBridge
                 throw new ArgumentException("mapping 不能为空", nameof(mapping));
             }
 
-            var points = new DhPoint[ColumnCount];
-            var hasPoint = new bool[ColumnCount];
+            var points = new List<DhPoint>(ColumnCount);
+            var offsets = new int[ColumnCount+1];
             for (int x = 0; x < Width; x++)
             {
                 for (int z = 0; z < Width; z++)
@@ -127,17 +127,22 @@ namespace WbMcBridge
 
                         p.SkyLight = (byte)Math.Min(15, (int)p.SkyLight);
                         p.BlockLight = (byte)Math.Min(15, (int)p.BlockLight);
-                        points[idx] = p;
-                        hasPoint[idx] = true;
+                        points.Add(p);
                     }
+                    offsets[idx+1]=points.Count;
                 }
             }
 
-            byte[] data = WriteBlob(points, hasPoint, 1, Width - 1, 1, Width - 1);   // 内部 62×62
-            byte[] north = WriteBlob(points, hasPoint, 0, Width, 0, 1);              // z = 0
-            byte[] south = WriteBlob(points, hasPoint, 0, Width, Width - 1, Width);  // z = 63
-            byte[] east = WriteBlob(points, hasPoint, Width - 1, Width, 0, Width);   // x = 63
-            byte[] west = WriteBlob(points, hasPoint, 0, 1, 0, Width);               // x = 0
+            return EncodeColumns(sectionPos,points,offsets,mapping,modifiedUnixMs);
+        }
+
+        internal static byte[] EncodeColumns(long sectionPos,List<DhPoint> points,int[] offsets,IReadOnlyList<string> mapping,long modifiedUnixMs)
+        {
+            byte[] data = WriteBlob(points, offsets, 1, Width - 1, 1, Width - 1);   // 内部 62×62
+            byte[] north = WriteBlob(points, offsets, 0, Width, 0, 1);              // z = 0
+            byte[] south = WriteBlob(points, offsets, 0, Width, Width - 1, Width);  // z = 63
+            byte[] east = WriteBlob(points, offsets, Width - 1, Width, 0, Width);   // x = 63
+            byte[] west = WriteBlob(points, offsets, 0, 1, 0, Width);               // x = 0
             byte[] genSteps = BuildGenSteps();
             byte[] compression = BuildWorldCompression();
             byte[] mappingBlob = BuildMapping(mapping);
@@ -174,99 +179,35 @@ namespace WbMcBridge
         /// 按 DH 的 writeDataSourceDataArrayToBlobV2 写一段：[minX,maxX) × [minZ,maxZ) 的列，
         /// 五趟（列长 / id+标志 / 高度 / bottomY 修正 / 光照）。
         /// </summary>
-        private static byte[] WriteBlob(DhPoint[] points, bool[] hasPoint, int minX, int maxX, int minZ, int maxZ)
+        private static byte[] WriteBlob(List<DhPoint> points,int[] offsets,int minX,int maxX,int minZ,int maxZ)
         {
-            var ms = new MemoryStream();
-
-            // 1. 列长度
-            for (int x = minX; x < maxX; x++)
+            var stream=new MemoryStream();
+            for(int pass=0;pass<5;pass++)
             {
-                for (int z = minZ; z < maxZ; z++)
+                int bottom=0;
+                for(int x=minX;x<maxX;x++)
+                for(int z=minZ;z<maxZ;z++)
                 {
-                    WriteUnsignedVarInt(ms, hasPoint[(x * Width) + z] ? 1 : 0);
-                }
-            }
-
-            // 2. id + hasLight + discontinuity
-            int prevBottomY = 0;
-            for (int x = minX; x < maxX; x++)
-            {
-                for (int z = minZ; z < maxZ; z++)
-                {
-                    int idx = (x * Width) + z;
-                    if (!hasPoint[idx])
+                    int index=x*Width+z;
+                    int start=offsets[index],end=offsets[index+1];
+                    if(pass==0) { WriteUnsignedVarInt(stream,end-start); continue; }
+                    for(int i=start;i<end;i++)
                     {
-                        continue;
-                    }
-
-                    DhPoint p = points[idx];
-                    bool hasLight = (p.BlockLight | p.SkyLight) != 0;
-                    int expectedBottomY = prevBottomY - p.Height;
-                    bool discontinuity = p.RelMinY != expectedBottomY;
-                    prevBottomY = p.RelMinY;
-
-                    int packed = (p.Id << 2) | (hasLight ? 2 : 0) | (discontinuity ? 1 : 0);
-                    WriteUnsignedVarInt(ms, packed);
-                }
-            }
-
-            // 3. 高度
-            for (int x = minX; x < maxX; x++)
-            {
-                for (int z = minZ; z < maxZ; z++)
-                {
-                    int idx = (x * Width) + z;
-                    if (hasPoint[idx])
-                    {
-                        WriteUnsignedVarInt(ms, points[idx].Height);
+                        var p=points[i];
+                        int delta=p.RelMinY-(bottom-p.Height);
+                        int light=(p.BlockLight<<4)|p.SkyLight;
+                        switch(pass)
+                        {
+                            case 1: WriteUnsignedVarInt(stream,(p.Id<<2)|(light!=0?2:0)|(delta!=0?1:0)); break;
+                            case 2: WriteUnsignedVarInt(stream,p.Height); break;
+                            case 3: if(delta!=0) WriteUnsignedVarInt(stream,ZigZagEncode(delta)); break;
+                            case 4: if(light!=0) stream.WriteByte((byte)light); break;
+                        }
+                        bottom=p.RelMinY;
                     }
                 }
             }
-
-            // 4. bottomY 修正（只写不连续的点）；prevBottomY 跨列连续
-            prevBottomY = 0;
-            for (int x = minX; x < maxX; x++)
-            {
-                for (int z = minZ; z < maxZ; z++)
-                {
-                    int idx = (x * Width) + z;
-                    if (!hasPoint[idx])
-                    {
-                        continue;
-                    }
-
-                    DhPoint p = points[idx];
-                    int expectedBottomY = prevBottomY - p.Height;
-                    if (p.RelMinY != expectedBottomY)
-                    {
-                        WriteUnsignedVarInt(ms, ZigZagEncode(p.RelMinY - expectedBottomY));
-                    }
-
-                    prevBottomY = p.RelMinY;
-                }
-            }
-
-            // 5. 光照（只写有光的点）
-            for (int x = minX; x < maxX; x++)
-            {
-                for (int z = minZ; z < maxZ; z++)
-                {
-                    int idx = (x * Width) + z;
-                    if (!hasPoint[idx])
-                    {
-                        continue;
-                    }
-
-                    DhPoint p = points[idx];
-                    byte packed = (byte)((p.BlockLight << 4) | p.SkyLight);
-                    if (packed != 0)
-                    {
-                        ms.WriteByte(packed);
-                    }
-                }
-            }
-
-            return ms.ToArray();
+            return stream.ToArray();
         }
 
         private static byte[] BuildGenSteps()

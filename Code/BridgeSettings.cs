@@ -11,16 +11,43 @@ namespace WbMcBridge
         internal static readonly object SessionGate = new object();
         private static string FilePath => Path.Combine(Main.ModFolder, "bridge.json");
 
-        internal static bool Lightweight { get; private set; }
+        internal static bool Lightweight { get; set; }
         internal static bool NextLightweight { get; private set; }
         internal static volatile int LightView = 8;
+        internal static volatile bool Buildings=true, DetailedLod=true;
+        internal static volatile int Models=2;
+        internal static string Style(bool buildings, int models, bool lod)
+        {
+            lock(SessionGate) {
+                if (Main.Server?.HasClients == true || Mc.EmbeddedMinecraftServer.HasPlayers || BeServer.SessionCount!=0)
+                    return "请先断开 MC 连接";
+                var doc=ReadDocument();
+                doc["CivilizationBuildings"]=buildings;
+                doc["VoxelModels"]=models != 0;
+                doc["ModelQuality"]=models;
+                doc["DetailedLod"]=lod;
+                SaveDocument(doc);
+                Buildings=buildings; Models=models; DetailedLod=lod;
+                Main.Server?.InvalidateTerrain();
+                WbSnapshot.ForceRescan();
+                return "外观已应用，请重新连接";
+            }
+        }
         internal static bool Prepared
         {
             get
             {
                 string root = Path.Combine(Main.ModFolder, "Server", "runtime");
-                return File.Exists(Path.Combine(root, "host", "Host.class")) &&
-                    File.Exists(Path.Combine(root, "neoforge.args"));
+                const string version = "21.1.265";
+                string neo = Path.Combine(root, "neo", "libraries", "net", "neoforged", "neoforge", version);
+                return File.Exists(Path.Combine(neo, "neoforge-" + version + "-server.jar")) &&
+                    File.Exists(Path.Combine(neo, "neoforge-" + version + "-universal.jar")) &&
+                    File.Exists(Path.Combine(root, "host", "Host.class")) &&
+                    File.Exists(Path.Combine(root, "neoforge.args")) &&
+                    File.Exists(Path.Combine(root, "neo", "launch.txt")) &&
+                    File.Exists(Path.Combine(Main.ModFolder, "Server", "run", "mods", "wbmc.jar")) &&
+                    File.Exists(Path.Combine(Main.ModFolder, "Server", "run", "embedded.properties")) &&
+                    !File.Exists(Path.Combine(Main.ModFolder, "Server", "runtime.pending"));
             }
         }
 
@@ -72,6 +99,9 @@ namespace WbMcBridge
             try
             {
                 JObject doc = ReadDocument();
+                Buildings=(bool?)doc["CivilizationBuildings"] ?? true;
+                Models=Math.Max(0, Math.Min(2, (int?)doc["ModelQuality"] ?? ((bool?)doc["VoxelModels"] == false ? 0 : 2)));
+                DetailedLod=(bool?)doc["DetailedLod"] ?? true;
                 string mode = (string)doc["JavaMode"];
                 if (mode == "Lightweight" || mode == "NeoForge")
                     Lightweight = NextLightweight = mode == "Lightweight";

@@ -19,6 +19,7 @@ namespace WbMcBridge.Be
             internal readonly McWorldBounds Bounds;
             private readonly byte[] _tiles;
             private readonly byte[] _props;
+            private readonly ushort[] _architecture;
             private readonly byte[] _biomes;
             private readonly string[] _kinds;
             private readonly string[] _biomeNames;
@@ -39,6 +40,7 @@ namespace WbMcBridge.Be
                 byte[] heights = Copy(frame.heightsBytes, cells);
                 byte[] bases = Copy(frame.basesBytes, cells);
                 _props = Copy(frame.propsBytes, cells);
+                _architecture = (ushort[])frame.architecture?.Clone();
                 _biomes = Copy(frame.biomesBytes, cells);
                 _kinds = frame.kinds == null ? Array.Empty<string>() : frame.kinds.ToArray();
                 _biomeNames = frame.biomes == null ? Array.Empty<string>() : frame.biomes.ToArray();
@@ -109,7 +111,7 @@ namespace WbMcBridge.Be
             {
                 return McChunkBody.ChunkContentHash(
                     cx, cz, Width, Depth,
-                    _tiles, null, _props, _biomes, _heights, _waterTop, Scale);
+                    _tiles, null, _props, _biomes, _heights, _waterTop, Scale, 5, _architecture);
             }
 
             internal byte[] ChunkPacket(int x, int z)
@@ -120,8 +122,8 @@ namespace WbMcBridge.Be
             /// <summary>用 Java 的 BuildSections 生成这一块的分块结果（24 个子区块，含群系）。</summary>
             internal McChunkBody.Section[] Sections(int x, int z)
             {
-                return McChunkBody.BuildSections(
-                    x, z, Width, Depth, _tiles, _kinds, _heights, _props, _biomes, _biomeNames, Scale, _waterTop);
+                return McChunkBody.BuildProjectedSections(
+                    x, z, Width, Depth, _tiles, _kinds, _heights, _props, _biomes, _biomeNames, Scale, _waterTop, _architecture);
             }
 
             internal static byte[] ChunkPacket(int x, int z, McChunkBody.Section[] sections)

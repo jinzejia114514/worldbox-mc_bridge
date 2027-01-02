@@ -41,6 +41,7 @@ namespace WbMcBridge
             public bool SpawnFailed;
             public bool RealmFailed;
             public Mc.EmbeddedPlayers.Position Player;
+            public readonly BorderCursor Borders = new BorderCursor();
             public readonly TownBoard Board = new TownBoard();
             public long NextHud, NextGuard, NextShop, Territory = long.MinValue;
 

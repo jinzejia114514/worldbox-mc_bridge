@@ -13,6 +13,7 @@ namespace WbMcBridge.Mc
         readonly string root;
         readonly Harmony hooks = new Harmony("yg.worldbox.mcbridge.embedded");
         readonly Queue<Action> jobs = new Queue<Action>();
+        readonly HashSet<DimensionMaps> retiring = new HashSet<DimensionMaps>();
         readonly AutoResetEvent wake = new AutoResetEvent(false);
         readonly EmbeddedJvm jvm = new EmbeddedJvm();
         static EmbeddedMinecraftServer active;
@@ -23,7 +24,10 @@ namespace WbMcBridge.Mc
         string viewResult;
         internal static bool HasPlayers { get { return active?.players.Online == true; } }
         internal static bool Ready => active != null && active.ready && !active.failed;
-        internal static bool Failed => active == null || active.failed;
+        internal bool ReleasingPort => failed && !ClosedAfterFailure;
+        internal static bool Failed => active == null || active.failed || active.mapFailed;
+        bool mapFailed;
+        internal bool Loading => loading;
         internal static int ViewDistance { get { return active==null ? 5 : active.viewDistance; } }
         internal static bool SetViewDistance(int chunks)
         {
@@ -50,14 +54,16 @@ namespace WbMcBridge.Mc
         string source;
         long sent = -1;
         float next;
-        bool loading, warned;
+        bool loading, warned, keepHeights;
+        readonly object mapGate=new object();
+        internal volatile bool ClosedAfterFailure;
         // Below are worker-only, including the immutable copy currently being processed.
         bool opened;
         readonly TerrainFeed feed=new TerrainFeed();
         readonly EmbeddedPlayers players=new EmbeddedPlayers();
         internal bool ApplyPlayers()
         {
-            if (loading || failed || stopping) return false;
+            if (loading || failed || stopping || maps==null) return false;
             return players.Apply(maps.Current);
         }
         internal static void FilterSave(SavedMap __instance)
@@ -67,8 +73,50 @@ namespace WbMcBridge.Mc
         int pending;
 
         internal EmbeddedMinecraftServer(string mod) { root=Path.GetFullPath(Path.Combine(mod,"Server")); }
-        internal void Start()
+        internal volatile bool Paused, PauseFailed;
+        volatile bool pausing;
+        internal bool CanPause => ready && !away && !loading && !pausing && maps != null && maps.Ready && !maps.Transition;
+        internal void Pause()
         {
+            PauseFailed=false;
+            pausing=true;
+            int generation=epoch;
+            var path=maps.Parking;
+            Enqueue(()=> {
+                try {
+                    if(generation!=epoch || !opened || players.Online) throw new IOException("Session changed");
+                    Directory.CreateDirectory(path);
+                    jvm.Call(3,path);
+                    if(generation!=epoch) throw new IOException("Map changed");
+                } catch(Exception e) {
+                    Main.Log("[embedded] pause cancelled: "+e);
+                    pausing=false;
+                    PauseFailed=true;
+                    return;
+                }
+                ready=false;
+                Close();
+                lock(mapGate) {
+                    if(generation==epoch) {
+                        source=path;
+                        Paused=true;
+                    } else {
+                        pausing=false;
+                        PauseFailed=true;
+                    }
+                }
+            });
+        }
+        internal void Resume()
+        {
+            pausing=Paused=PauseFailed=false;
+            sent=-1; next=0;
+        }
+        internal void Start(string initialSource=null)
+        {
+            source=initialSource;
+            keepHeights=initialSource!=null;
+            saved=!string.IsNullOrEmpty(source);
             active=this;
             EndSky.Install(hooks);
             hooks.Patch(AccessTools.Method(typeof(SaveManager),"loadData",new[]{typeof(SavedMap),typeof(string)}),
@@ -102,7 +150,7 @@ namespace WbMcBridge.Mc
         internal static void Travel(int index)
         {
             var a=active;
-            if(a==null || !a.ready || a.loading || a.maps==null || SmoothLoader.isLoading()) {
+            if(Main.Switching || a==null || !a.ready || a.loading || a.maps==null || SmoothLoader.isLoading()) {
                 WorldTip.showNow("请等待 MC 桥接地图加载完成",false,"top"); return;
             }
             if(a.maps.Current==index) return;
@@ -122,11 +170,11 @@ namespace WbMcBridge.Mc
         {
             string result=Interlocked.Exchange(ref viewResult,null);
             if(result!=null) WorldTip.showNow(result,false,"top");
-            if(loading || SmoothLoader.isLoading() || MapBox.instance==null || MapBox.width<=0) return true;
+            if(pausing || failed || loading || SmoothLoader.isLoading() || MapBox.instance==null || MapBox.width<=0) return true;
             if(maps==null) {
                 maps=new DimensionMaps(root);
-                try { maps.Open(source); }
-                catch(Exception e) { Main.Log("[maps] open failed: "+e); WorldTip.showNow("副地图读取失败，详见 mod.log",false,"top"); }
+                try { maps.Open(source,!keepHeights); }
+                catch(Exception e) { mapFailed=true; Main.Log("[maps] open failed: "+e); WorldTip.showNow("副地图读取失败，详见 mod.log",false,"top"); }
             }
             if(!maps.Ready) return true;
             if(!away) return false;
@@ -164,14 +212,40 @@ namespace WbMcBridge.Mc
         }
         void Switch(string path)
         {
+            Main.Server?.ResetWorld();
+            WbSnapshot.ResetForWorldChange();
             EndSky.Restore();
-            ready=false;
-            if(maps!=null) { maps.Dispose(); maps=null; }
+            mapFailed=false;
+            var previous=maps;
+            lock(mapGate) {
+                epoch++;
+                ready=false;
+                loading=true;
+                source=path;
+                keepHeights=Main.Server!=null;
+                maps=null;
+            }
             away=false;
             players.RemoveAvatars();
-            epoch++; loading=true; source=path; saved=!string.IsNullOrEmpty(path); warned=false;
+            saved=!string.IsNullOrEmpty(path); warned=false;
             sent=-1; next=0;
-            Enqueue(Close);
+            // A pending snapshot may still be writing into the previous map.
+            lock(jobs) {
+                if(!ClosedAfterFailure) {
+                    if(previous!=null) retiring.Add(previous);
+                    Enqueue(()=> {
+                        try { Close(); }
+                        finally {
+                            if(previous!=null) {
+                                lock(jobs) retiring.Remove(previous);
+                                previous.Dispose();
+                            }
+                        }
+                    });
+                    return;
+                }
+            }
+            previous?.Dispose();
         }
         static void Moved(string __1,bool __result)
         {
@@ -184,6 +258,12 @@ namespace WbMcBridge.Mc
             if(active.maps!=null && active.maps.Internal) { active.maps.Moved(folder); return; }
             if(active.maps==null || !active.maps.Ready) return;
             try {
+                if(active.Paused) {
+                    active.maps.SaveParked(folder);
+                    if(folder.IndexOf("autosaves",StringComparison.OrdinalIgnoreCase)<0) active.saved=true;
+                    return;
+                }
+                if(Main.Server!=null) return;
                 active.maps.SaveSides(folder);
                 if(active.failed) throw new IOException("Minecraft unavailable");
                 if(active.away) active.SendMaps();
@@ -251,13 +331,21 @@ namespace WbMcBridge.Mc
             } catch (Exception e) { failed=true; Main.Log("[embedded] failed: "+e); }
             finally {
                 try { Close(); } catch (Exception e) { Main.Log("[embedded] stop failed: "+e); }
-                feed.Stop();
-                jvm.Dispose();
+                try { feed.Stop(); jvm.Dispose(); }
+                finally {
+                    // A failed worker won't process any queued close requests.
+                    lock(jobs) {
+                        ClosedAfterFailure=true;
+                        jobs.Clear();
+                    }
+                    foreach(var old in retiring) old.Dispose();
+                    retiring.Clear();
+                }
             }
         }
         internal void Publish(WbFrame f,float now)
         {
-            if (failed || stopping || loading || SmoothLoader.isLoading() || f.seq==sent || now<next ||
+            if (failed || stopping || pausing || loading || SmoothLoader.isLoading() || f.seq==sent || now<next ||
                 Interlocked.CompareExchange(ref pending,1,0)!=0) return;
             int generation=epoch, scale=McProjection.Current.Scale;
             string path=source;
@@ -278,7 +366,7 @@ namespace WbMcBridge.Mc
                 jvm.Call(9,dimensions);
                 opened=true;
                 viewDistance=jvm.Call(1,path);
-                ready=generation==epoch;
+                lock(mapGate) ready=generation==epoch;
                 var bounds=terrain.Bounds;
                 Main.Log("[embedded] ready :25565 map="+bounds.Width+"x"+bounds.Depth+" side="+bounds.Side+" seq="+f.seq+" view-distance="+viewDistance);
                 return;

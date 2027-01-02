@@ -659,7 +659,7 @@ public static class McChunkBody
     public static long ChunkContentHash(
         int cx, int cz, int mapW, int mapH,
         byte[] tiles, byte[] bases, byte[] props, byte[] biomes,
-        float[] yGrid, short[] waterTop, int blocksPerTile, int pad = 5)
+        float[] yGrid, short[] waterTop, int blocksPerTile, int pad = 5, ushort[] architecture = null)
     {
         if (tiles == null || mapW <= 0 || mapH <= 0)
         {
@@ -672,6 +672,7 @@ public static class McChunkBody
         unchecked
         {
             long h = 1469598103934665603L;
+            if (architecture != null) pad = Math.Max(pad, CivDesign.Padding(blocksPerTile));
             h = (h ^ McCaveGenerator.Current.ConfigHash) * 1099511628211L;
             // 反推首尾列而非将区块号乘整数商，适用于任意边长和负坐标补海。
             int b0x = FloorDiv(cx * 16, blocksPerTile) - pad;
@@ -700,6 +701,7 @@ public static class McChunkBody
                     if (props != null)
                     {
                         h = (h ^ props[i]) * 1099511628211L;
+                        if (architecture != null && architecture[i]!=0) h = (h ^ architecture[i]) * 1099511628211L;
                     }
                     if (biomes != null)
                     {
@@ -1161,7 +1163,7 @@ public static class McChunkBody
         byte[] tileBiomeIdx,
         string[] biomeNames,
         int blocksPerTile,
-        short[] waterTop = null)
+        short[] waterTop = null, ushort[] architecture = null)
     {
         var b = new MemoryStream(64 * 1024);
 
@@ -1171,7 +1173,7 @@ public static class McChunkBody
         long[] heightsPacked = BuildHeightmap(cx, cz, mapW, mapH, yGrid, blocksPerTile, waterTop);
         WriteHeightmapsNbt(b, heightsPacked);
 
-        var sections = BuildSections(cx, cz, mapW, mapH, tileKindIdx, kinds, yGrid, props, tileBiomeIdx, biomeNames, blocksPerTile, waterTop);
+        var sections = BuildProjectedSections(cx, cz, mapW, mapH, tileKindIdx, kinds, yGrid, props, tileBiomeIdx, biomeNames, blocksPerTile, waterTop, architecture);
         var chunkData = new MemoryStream(32 * 1024);
         foreach (var sec in sections)
         {
@@ -1237,9 +1239,17 @@ public static class McChunkBody
         public int[] Biome = new int[64];
     }
 
+    // Retain the terrain-only entry point for the standalone water and cave probes.
     internal static Section[] BuildSections(
         int cx, int cz, int mapW, int mapH, byte[] tileIdx, string[] kinds, float[] yGrid,
         byte[] props, byte[] tileBiomeIdx, string[] biomeNames, int scale, short[] waterTop)
+    {
+        return BuildProjectedSections(cx,cz,mapW,mapH,tileIdx,kinds,yGrid,props,tileBiomeIdx,biomeNames,scale,waterTop,null);
+    }
+
+    internal static Section[] BuildProjectedSections(
+        int cx, int cz, int mapW, int mapH, byte[] tileIdx, string[] kinds, float[] yGrid,
+        byte[] props, byte[] tileBiomeIdx, string[] biomeNames, int scale, short[] waterTop, ushort[] architecture = null)
     {
         scale = Math.Max(1, scale);
         var sections = new Section[SectionCount];
@@ -1411,7 +1421,7 @@ public static class McChunkBody
         McCaveGenerator.CarveChunk(sections, cx, cz, mapW, mapH, yGrid, scale, props, surfaceY, isLiquid, isPadding, canOpenEntrance);
 
         // 地形铺完之后，一次性砌出本区块范围内的地物（树/火山…）
-        PropRegistry.StampChunk(sections, cx, cz, mapW, mapH, props, tileBiomeIdx, biomeNames, yGrid, scale);
+        PropRegistry.StampChunk(sections, cx, cz, mapW, mapH, props, tileBiomeIdx, biomeNames, yGrid, scale, architecture, waterTop);
         ApplyDoorOverrides(sections, cx, cz);
 
         return sections;

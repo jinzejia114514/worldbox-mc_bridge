@@ -10,7 +10,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DLL = "KANAZAWA_WORLDBOX_MCBRIDGE"
-SERVER_FILES = ("prepare.ps1", "embedded.properties", "log4j2.xml", "README.md",
+SERVER_FILES = ("prepare.ps1", "setup.ps1", "embedded.properties", "log4j2.xml", "README.md",
                 "neo/download.py", "neo/install.py", "neo/build.py")
 CLASSES = {
     "patch": {"Prepare", "Hooks"},

@@ -41,6 +41,7 @@ public class WbFrame
 
     /// <summary>w*h 字节：地物编号（0 无 / 1 树 / 2 火山），由建筑资产 id 判定</summary>
     public byte[] propsBytes;
+    public ushort[] architecture;
 
     /// <summary>群系名表（WorldBox 的 BiomeAsset.id）；biomesBytes 里存这里的下标</summary>
     public List<string> biomes = new List<string>();
@@ -92,8 +93,12 @@ public struct WbShot
     public int particle;
 }
 
+public enum BlastKind : byte { Ordinary, Atomic, Czar }
+
 public struct WbBlast
 {
+    public BlastKind kind;
+    public long serial, queuedMs, expiresMs;
     public double x, y, h;
     public float radius;
 }
@@ -133,6 +138,9 @@ public class WbActor
 
     /// <summary>LiveView 采到的 WorldBox 单位 32×32 主贴图；null 表示该连接回退到原版实体映射。</summary>
     public byte[] view;
+    internal ActorCard card;
+    internal byte[] held;
+    internal float heldX, heldY, heldWidth, heldHeight, gripX, gripY;
     public bool flip;
     public float displayHeight = 1.8f;
     public float aspect = 1f;
@@ -191,6 +199,8 @@ public static class WbSnapshot
     private static byte[] _heights;
     private static byte[] _bases;
     private static byte[] _props;
+    private static ushort[] _architecture;
+    private static readonly ushort[][] _slotArchitecture = new ushort[Slots][];
     private static byte[] _biomes;
 
     // 发布用的轮转缓冲：服务端线程读第 N 个槽，主线程写第 N+1 个，不会互相踩。
@@ -589,6 +599,7 @@ public static class WbSnapshot
             _heights = new byte[n];
             _bases = new byte[n];
             _props = new byte[n];
+            _architecture = new ushort[n];
             _biomes = new byte[n];
             for (int s = 0; s < Slots; s++)
             {
@@ -596,6 +607,7 @@ public static class WbSnapshot
                 _slotHeights[s] = new byte[n];
                 _slotBases[s] = new byte[n];
                 _slotProps[s] = new byte[n];
+                _slotArchitecture[s] = new ushort[n];
                 _slotBiomes[s] = new byte[n];
             }
             _dirtyScratch.Clear();
@@ -672,6 +684,8 @@ public static class WbSnapshot
         Buffer.BlockCopy(_props, 0, _slotProps[slot], 0, _props.Length);
         Buffer.BlockCopy(_biomes, 0, _slotBiomes[slot], 0, _biomes.Length);
         frame.propsBytes = _slotProps[slot];
+        Array.Copy(_architecture, _slotArchitecture[slot], _architecture.Length);
+        frame.architecture = _slotArchitecture[slot];
         frame.tilesBytes = _slotTiles[slot];
         frame.heightsBytes = _slotHeights[slot];
         frame.basesBytes = _slotBases[slot];
@@ -711,6 +725,16 @@ public static class WbSnapshot
     /// 道路不在这里：它是地形叠加层，地表方块由 <see cref="Material"/> 铺成 `dirt_path`。
     /// 地物编号与建筑共用同一层格子，道路再占就会和房子抢位置。
     /// </summary>
+    private static ushort ArchitectureAt(WorldTile t)
+    {
+        Building b = t?.building;
+        if (!BridgeSettings.Buildings || b == null || b.current_tile != t ||
+            WbAccess.BuildingKind(b) != WbBuildingKind.Civ) return 0;
+        string id = WbAccess.BuildingAssetId(b);
+        string city = CivDesign.Shared(id) ? b.city?.getActorAsset()?.architecture_id : null;
+        return CivDesign.Resolve(id, city, WbAccess.BuildingRuin(b));
+    }
+
     public static byte PropCode(WorldTile t)
     {
         if (t == null)
@@ -822,6 +846,7 @@ public static class WbSnapshot
 
         _tiles[i] = KindIndex(Material(ground, top, t.Type, building));
         _props[i] = PropCode(t);
+        _architecture[i] = ArchitectureAt(t);
         _biomes[i] = BiomeIndex(BiomeOf(t, ground, top));
         int hh = t.Height;
         _heights[i] = (byte)(hh < 0 ? 0 : (hh > 255 ? 255 : hh));
@@ -1070,7 +1095,7 @@ public static class WbSnapshot
 
                 byte ti = _tiles[i];
                 byte prop = PropCode(t);
-                if (_heights[i] == (byte)hh && _bases[i] == (byte)hm && _props[i] == prop
+                if (_heights[i] == (byte)hh && _bases[i] == (byte)hm && _props[i] == prop && _architecture[i] == ArchitectureAt(t)
                     && ti < _kindList.Count && _kindList[ti] == mat
                     && _biomes[i] < _biomeList.Count && _biomeList[_biomes[i]] == BiomeOf(t, ground, top))
                 {
@@ -1274,6 +1299,7 @@ public static class WbSnapshot
         _heights = null;
         _bases = null;
         _props = null;
+        _architecture = null;
         _biomes = null;
         _w = 0;
         _h = 0;
@@ -1294,6 +1320,7 @@ public static class WbSnapshot
         WbProjectileEvents.Clear();
         WbCreatureSounds.Clear();
         LiveView.ResetForWorldChange();
+        McPlayerActor.ResetAtlas();
         _nextActorAt = 0f;
         _nextVerifyAt = 0f;
         DirtyTiles.MarkAll();

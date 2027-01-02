@@ -200,6 +200,8 @@ namespace WbMcBridge.Mc
                             McServer.HandleCustomPayload(main ? view.Dh : null, body, view.Entities);
                         input.Position += n;
                     }
+                    if(main) view.Dh.Pump();
+                    else view.Dh.LeaveLevel();
                     player.LiveView = view.Entities.LiveViewActive;
                     if (main && frame != null)
                         src.Entities(view.Entities, output, frame, view.X, view.Y, view.Z);

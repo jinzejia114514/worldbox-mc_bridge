@@ -12,6 +12,7 @@ namespace WbMcBridge.Mc
         static readonly string[] Files={"map.meta","map_stats.s3db","preview.png","preview_small.png","surface.bin","map.wbox"};
         const string Folder="wbmc-maps";
         readonly string root;
+        internal string Parking => Path.Combine(root,"resume");
         readonly byte[][] surfaces={null,new byte[DimensionGenerator.Count],new byte[DimensionGenerator.Count]};
         internal int Current {get; private set;}
         internal bool Internal {get; private set;}
@@ -29,7 +30,7 @@ namespace WbMcBridge.Mc
             root=Path.Combine(server,"run","maps-"+Guid.NewGuid().ToString("N"));
         }
 
-        internal void Open(string source)
+        internal void Open(string source,bool restoreHeights=true)
         {
             string folder=string.IsNullOrEmpty(source) ? null : Path.Combine(source,Folder);
             bool existing=folder!=null && Directory.Exists(folder);
@@ -46,7 +47,7 @@ namespace WbMcBridge.Mc
                     File.WriteAllBytes(Path.Combine(dir,"surface.bin"),surfaces[i]);
                 }
             }
-            if(existing && File.Exists(Path.Combine(folder,"overworld.bin"))) {
+            if(restoreHeights && existing && File.Exists(Path.Combine(folder,"overworld.bin"))) {
                 var heights=File.ReadAllBytes(Path.Combine(folder,"overworld.bin"));
                 if(heights.Length==MapBox.width*MapBox.height) Restore(heights);
             }
@@ -164,6 +165,7 @@ namespace WbMcBridge.Mc
             string target=Path.Combine(path,Folder);
             string stage=target+"-"+Guid.NewGuid().ToString("N");
             string backup=stage+"-old";
+            if(Directory.Exists(target)) CheckTree(target,null);
             try {
                 for(int i=1;i<=2;i++) CopyMap(Dir(i),Path.Combine(stage,Names[i]));
                 File.WriteAllBytes(Path.Combine(stage,"overworld.bin"),surfaces[0]);
@@ -172,6 +174,43 @@ namespace WbMcBridge.Mc
                 catch { if(Directory.Exists(backup)) Directory.Move(backup,target); throw; }
                 Clean(backup);
             } finally { Clean(stage); }
+        }
+        // A paused game layer cannot service op 3. Preserve the snapshot taken just
+        // before it released the port, including inventory, regions and both side maps.
+        internal void SaveParked(string path)
+        {
+            string source=Path.Combine(Parking,"wbmc");
+            string target=Path.Combine(path,"wbmc");
+            string stage=target+"-"+Guid.NewGuid().ToString("N");
+            string backup=stage+"-old";
+            if(!File.Exists(Path.Combine(source,"wb-base.gz"))) throw new IOException("Missing parked snapshot");
+            if(Directory.Exists(target)) CheckTree(target,null);
+            try {
+                CheckTree(source,stage);
+                if(Directory.Exists(target)) Directory.Move(target,backup);
+                try {
+                    Directory.Move(stage,target);
+                    SaveSides(path);
+                }
+                catch {
+                    if(!Directory.Exists(stage) && Directory.Exists(target)) Directory.Move(target,stage);
+                    if(Directory.Exists(backup)) Directory.Move(backup,target);
+                    throw;
+                }
+                Clean(backup);
+            } finally { Clean(stage); }
+        }
+        static void CheckTree(string source,string destination)
+        {
+            var dir=new DirectoryInfo(source);
+            if((dir.Attributes & FileAttributes.ReparsePoint)!=0) throw new IOException("Unexpected link in "+source);
+            if(destination!=null) Directory.CreateDirectory(destination);
+            foreach(var item in dir.EnumerateFileSystemInfos()) {
+                if((item.Attributes & FileAttributes.ReparsePoint)!=0) throw new IOException("Unexpected link in "+source);
+                var to=destination==null ? null : Path.Combine(destination,item.Name);
+                if(item is DirectoryInfo) CheckTree(item.FullName,to);
+                else if(to!=null) File.Copy(item.FullName,to);
+            }
         }
         static void CopyFile(string from,string to,string name)
         {

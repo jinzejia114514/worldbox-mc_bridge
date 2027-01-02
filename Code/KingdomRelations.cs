@@ -179,6 +179,10 @@ namespace WbMcBridge
                 e.NextShop = now + 350;
                 Trade(e, Nearby(world, e, p.Merchant), p.Merchant, false);
             }
+            if (p.LiveView) {
+                var packet=e.Borders.Next(world,now);
+                if(packet!=null) p.Owner.Send(p,Command.Map,0,null,b=>b.Write(packet));
+            }
             if (now >= e.NextHud)
             {
                 e.NextHud = now + 500;
@@ -248,7 +252,6 @@ namespace WbMcBridge
             const int size = 37;
             var cells = new byte[size * size];
             var realms = new List<Kingdom>(12);
-            var owners = new Dictionary<City, Kingdom>();
             if (home != null) realms.Add(home);
             int index = 0;
             for (int y = e.TileZ + size / 2; y >= e.TileZ - size / 2; y--)
@@ -257,16 +260,8 @@ namespace WbMcBridge
                     if (x < 0 || y < 0 || x >= MapBox.width || y >= MapBox.height) { cells[index] = 254; continue; }
                     var t = world.GetTile(x, y);
                     if (t == null) continue;
-                    var city = t.zone == null ? null : t.zone_city;
-                    if (city == null) { cells[index] = t.is_liquid ? (byte)255 : (byte)0; continue; }
-                    Kingdom k;
-                    if (!owners.TryGetValue(city, out k))
-                    {
-                        k = WbAccess.Owner(city);
-                        if (!Civil(k)) k = null;
-                        owners.Add(city, k);
-                    }
-                    if (k == null) continue;
+                    var k=atlas.At(x,y,t);
+                    if (!Civil(k)) { cells[index]=t.is_liquid?(byte)255:(byte)0;continue; }
                     int slot = realms.IndexOf(k);
                     if (slot < 0 && realms.Count < 12) { slot = realms.Count; realms.Add(k); }
                     cells[index] = (byte)(slot < 0 ? 253 : slot + 1);

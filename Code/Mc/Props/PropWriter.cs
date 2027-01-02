@@ -83,6 +83,11 @@ internal sealed class PropWriter
         return false;
     }
 
+    internal bool Intersects(int x,int z,int radius)
+    {
+        return x+radius>=16*_cx && x-radius<16*_cx+16 && z+radius>=16*_cz && z-radius<16*_cz+16;
+    }
+
     public void Add(int wx, int y, int wz, int block)
     {
         if (!AllowedAt(wx, wz))
@@ -151,6 +156,7 @@ internal struct PropContext
 
     /// <summary>整张图的地物编号（判断邻居格是房子还是空地）</summary>
     public byte[] Props;
+    public ushort[] Designs;
 
     /// <summary>取**任意世界坐标那一列**的地表 y。</summary>
     public int GroundAt(int wx, int wz)
@@ -183,6 +189,7 @@ internal struct PropContext
         {
             return true;
         }
+        if (Designs!=null && Designs[tz*MapW+tx]!=0) return false;
         if (PropCatalog.ClaimsColumn(Code, TileX, TileZ, scale, wx, wz))
         {
             return true;

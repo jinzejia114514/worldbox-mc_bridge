@@ -65,6 +65,7 @@ def resolve(s):
     return str(artifact(s[1:-1])) if s.startswith("[") else s
 
 
+print("WBMC:4", flush=True)
 with (home / "processors.log").open("w") as log:
     for proc in profile["processors"]:
         if "server" not in proc.get("sides", ["server"]):

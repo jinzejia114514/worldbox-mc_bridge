@@ -38,6 +38,8 @@ namespace WbMcBridge
 
         /// <summary>帧序号：地形真的变了才变</summary>
         public long Seq;
+        internal byte[] Props;
+        internal ushort[] Architecture;
 
         public bool IsReady
         {
@@ -59,7 +61,7 @@ namespace WbMcBridge
     /// `WbSnapshot.Material()` → `McChunkBody.BlockFor()`，再走水/岸带修正和
     /// `WbBiome.Surface()` 的特殊群系覆盖，最后才折算成 mapping 下标。
     /// </summary>
-    internal static class DhLodSource
+    internal static partial class DhLodSource
     {
         /// <summary>只按原图尺寸及当前倍率取样，不向外扩展近景补海。</summary>
         public static int BlocksPerTile { get { return McProjection.Current.Scale; } }
@@ -208,7 +210,15 @@ namespace WbMcBridge
         /// <summary>给某个 section 造一个采样器（relX/relZ 是 section 内 0~63，x 外层、z 内层）</summary>
         public static DhSampler Sampler(DhLodView view, long sectionPos)
         {
-            return (int relX, int relZ, out DhPoint point) => Sample(view, sectionPos, relX, relZ, out point);
+            // Each encoder walks its sampler sequentially. Reuse the five samples for all 4096 columns.
+            var scratch=BridgeSettings.DetailedLod && DhLodEncoder.Detail(sectionPos)>6 ? new DhPoint[5] : null;
+            return (int relX, int relZ, out DhPoint point) => {
+                if(!Sample(view, sectionPos, relX, relZ, scratch, out point)) return false;
+                // Coarse sections meet the upper face of the real detail-6 blocks.
+                // The legacy surface sampler uses the coordinate of the top block itself.
+                if(scratch!=null) point.RelMinY++;
+                return true;
+            };
         }
 
         /// <summary>
@@ -216,11 +226,9 @@ namespace WbMcBridge
         ///
         /// 一列覆盖 `1 &lt;&lt; (detail-6)` 个方块：
         ///   * detail 6（远景最细）：一列 = 1 方块，逐方块精确采样；
-        ///   * 更粗的层：先取列范围内**西北角那个方块**（"范围内第一个"），没数据再取中心方块，
-        ///     两个都空就当空列 —— 粗层一列本来就是一大片，逐方块扫没有视觉收益，只烧 CPU。
-        ///     真要更准的粗层，把这里换成「范围内按 2×2 采样子格择多数」即可。
+        ///   * 粗层在精细模式取五点中值，快速模式取西北角，越界再试中心。
         /// </summary>
-        private static bool Sample(DhLodView view, long sectionPos, int relX, int relZ, out DhPoint point)
+        private static bool Sample(DhLodView view, long sectionPos, int relX, int relZ, DhPoint[] candidates, out DhPoint point)
         {
             point = default(DhPoint);
             if (!view.IsReady)
@@ -243,6 +251,24 @@ namespace WbMcBridge
                 return TryColumn(view, bx, bz, out point);
             }
 
+            if (candidates!=null)
+            {
+                // Median of centre and four quadrants avoids a fixed north-west sampling bias.
+                int q=step/4;
+                int edge=step-1-q;
+                int n=0;
+                for(int i=0;i<5;i++)
+                {
+                    int dx=i==4?step/2:((i&1)==0?q:edge);
+                    int dz=i==4?step/2:((i&2)==0?q:edge);
+                    if(!TryColumn(view,bx+dx,bz+dz,out DhPoint item)) continue;
+                    int j=n++;
+                    while(j>0 && candidates[j-1].RelMinY>item.RelMinY)
+                    { candidates[j]=candidates[j-1]; j--; }
+                    candidates[j]=item;
+                }
+                if(n>0) { point=candidates[n/2]; return true; }
+            }
             if (TryColumn(view, bx, bz, out point))
             {
                 return true;
