@@ -47,13 +47,13 @@ namespace WbMcBridge.Mc
             string bin = Path.Combine(home,"bin","server","jvm.dll");
             if (IntPtr.Size != 8 || !File.Exists(bin)) throw new FileNotFoundException("Requires x64 Java 21",bin);
             string host = Path.Combine(root,"runtime","host");
-            if (!File.Exists(Path.Combine(host,"Host.class"))) throw new InvalidOperationException("Run Server/prepare.ps1 first");
+            if (!File.Exists(Path.Combine(host,"Host.class"))) throw new InvalidOperationException("Run java Install.java in Server first");
             var lib = LoadLibrary(bin);
             if (lib == IntPtr.Zero) throw new InvalidOperationException("JVM LoadLibrary error " + Marshal.GetLastWin32Error());
             string[] flags = {"-Djava.class.path="+host,"-Duser.dir="+Path.Combine(root,"run"),"-Xms128m","-Xmx2G",
                 "-Dlog4j2.configurationFile="+new Uri(Path.Combine(root,"log4j2.xml")).AbsoluteUri,"-Djava.awt.headless=true","-Xrs","-XX:ActiveProcessorCount=4","-Dlog4j.shutdownHookEnabled=false"};
             string neo = Path.Combine(root,"runtime","neoforge.args");
-            if (!File.Exists(neo)) throw new InvalidOperationException("Run Server/prepare.ps1 for NeoForge");
+            if (!File.Exists(neo)) throw new InvalidOperationException("Run java Install.java in Server for NeoForge");
             var options = new System.Collections.Generic.List<string>(flags);
             foreach (string option in File.ReadAllLines(neo))
                 options.Add(option.Replace("{neo}",Path.Combine(root,"runtime","neo").Replace('\\','/')));

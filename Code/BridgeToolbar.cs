@@ -21,7 +21,7 @@ namespace WbMcBridge
             PowersTabExtension.SetLayout(tab, new List<string> { Group });
             Shortcut(tab,"server","服务设置","切换轻量投影和 NeoForge 生存，调整当前模式的视距。",
                 BridgeIcons.Server, () => Open(0));
-            Shortcut(tab,"install","安装服务端","准备 JDK 21、Python 和 NeoForge 服务端，查看安装进度。",
+            Shortcut(tab,"install","安装服务端","准备 JDK 21 和 NeoForge 服务端，查看安装进度。",
                 BridgeIcons.Install, () => Open(3));
             Shortcut(tab,"terrain","地形投影","调整地图倍率和九档地形高度，预览投影范围。",
                 BridgeIcons.Terrain, () => Open(1));
@@ -86,7 +86,7 @@ namespace WbMcBridge
             if (!_mode.gameObject.activeInHierarchy) return;
             _mode.color = Online && !Main.Switching ? Mint : Gold;
             _mode.text = ModeStatus;
-            _detail.text = ServerInstaller.Busy ? ServerInstaller.Steps[ServerInstaller.Stage] :
+            _detail.text = ServerInstaller.Busy ? ServerInstaller.Status :
                 "视距 " + CurrentView + "   /   投影 " + McProjection.Current.Scale + "×";
             int current = BridgeSettings.Lightweight ? 0 : Mc.EmbeddedMinecraftServer.CurrentDimension;
             for (int i=0; i<Worlds.Length; i++) {

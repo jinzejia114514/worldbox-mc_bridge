@@ -20,7 +20,7 @@
 ## 需要什么
 
 - WorldBox（带 NeoModLoader）
-- 仅 NeoForge 生存服需要 Windows x64、64 位 JDK 21 和 Python 3.10+。包含 `Server/setup.ps1` 的版本可在游戏内自动准备缺失的运行环境。JDK 从 Adoptium 获取，Python 从 python.org 获取，服务端镜像选项不影响这两项。安装脚本下载 NeoForge 21.1.265、Minecraft 服务端及依赖，下载失败自动尝试国内镜像。无需在启动器里单独安装服务端。
+- 仅 NeoForge 生存服需要 Windows x64 和 64 位 JDK 21。游戏内安装器会复用本机 JDK，缺少时从 Adoptium 下载并校验，保存在模组目录内。无需 PowerShell 和 Python。服务端镜像选项不影响 JDK 来源。安装器下载 NeoForge 21.1.265、Minecraft 服务端及依赖，下载失败自动尝试国内镜像。无需在启动器里单独安装服务端。
 - Minecraft Java 版 1.21.1（TCP 25565），或 Minecraft 基岩版 1.21.113.01 / 协议 844（UDP 19132）
 - Java 客户端可选安装同仓库的原生 NeoForge 视图模组（`NeoForge/`）；未安装时自动回退到原版实体映射
 - Java 服务端默认只监听本机，使用离线模式。生存服本机玩家有 OP 权限，请勿向公网开放端口。
@@ -29,7 +29,7 @@
 
 0.7.5 的更新与升级步骤见 [更新记录](CHANGELOG.md)。创意工坊订阅版已在 `Minecraft/` 目录附带同版 NeoForge 客户端插件，GitHub Release 另提供独立 JAR。两种来源的 WorldBox 模组只启用一份。
 
-1. 使用创意工坊时，安装 NeoModLoader、开启实验模式后订阅本模组。手动安装时，关闭 WorldBox，把包含 `Server/setup.ps1` 的新版压缩包解压到 `worldbox_Data\StreamingAssets\mods\`。启动游戏并载入地图。只想用轻量投影的玩家可以直接连接。
+1. 使用创意工坊时，安装 NeoModLoader、开启实验模式后订阅本模组。手动安装时，关闭 WorldBox，把包含 `Server/Install.java` 的新版压缩包解压到 `worldbox_Data\StreamingAssets\mods\`。启动游戏并载入地图。只想用轻量投影的玩家可以直接连接。
 2. 打开 **MC 桥接 → 安装服务端**。选择下载源，阅读 Minecraft EULA，愿意接受时勾选同意，再点 **安装服务端**。安装器会准备环境、下载依赖并自检。过程中可以关面板，失败后可检查 `mod.log` 并重试。
 3. 点底栏的 **模组目录** 或安装页的 **打开服务端模组文件夹** 可直接进入 `Server/run/mods/`。把需要的 NeoForge 1.21.1 服务端模组和依赖放进去，保留 `wbmc.jar`。已启动完整服的话，先切回轻量模式再添加。若第三方模组锁住了文件，请退出 WorldBox 后更换。
 4. 点 **前往服务设置**，确认选中 **NeoForge** 后点 **立即切换**。手动安装、更新和自检命令见 [服务端说明](Server/README.md)。

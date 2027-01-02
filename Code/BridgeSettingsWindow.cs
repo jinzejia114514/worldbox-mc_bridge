@@ -57,7 +57,7 @@ namespace WbMcBridge
             Box(_setup,0,58,218,3,Blue);
             _progress = Box(_setup,0,58,218,3,Mint);
             _source = Option(_setup,39,()=>_mirror=!_mirror);
-            Label(_setup,"缺少 JDK 21 和 Python 时会从官方源下载",0,19,218,14,9,Soft);
+            Label(_setup,"缺少 JDK 21 时会从官方源下载",0,19,218,14,9,Soft);
             Control(_setup,"阅读 Minecraft EULA",0,-1,218,20,Blue,()=>Application.OpenURL("https://aka.ms/MinecraftEULA"));
             _agreement = Option(_setup,-26,()=>_accept=!_accept);
             var mods = Control(_setup,"打开服务端模组文件夹",0,-57,218,23,Teal,ServerInstaller.OpenMods);
@@ -280,8 +280,8 @@ namespace WbMcBridge
             bool prepared = BridgeSettings.Prepared;
             bool done = prepared && accepted;
             bool busy = ServerInstaller.Busy;
-            _stage.text = busy ? ServerInstaller.Steps[ServerInstaller.Stage] :
-                done ? "已安装，可直接启用" : ServerInstaller.Failed ? "安装失败，请检查 mod.log 后重试" :
+            _stage.text = busy ? ServerInstaller.Status :
+                done ? "已安装，可直接启用" : ServerInstaller.Failed ? ServerInstaller.Failure :
                 prepared ? "服务端已就绪，请确认 EULA" : "将自动安装运行环境和服务端";
             float w=218f*(done ? 1 : busy ? (ServerInstaller.Stage+1)/7f : 0);
             _progress.rectTransform.sizeDelta=new Vector2(w,3);
@@ -305,7 +305,8 @@ namespace WbMcBridge
             if (_page==3) {
                 UpdateSetup();
                 _message.text = ServerInstaller.Busy ? "安装过程中可以关闭此面板" :
-                    BridgeSettings.Prepared && ServerInstaller.Accepted ? "服务端已就绪，无需重复安装" : "安装完成后可在服务设置中切换模式";
+                    BridgeSettings.Prepared && ServerInstaller.Accepted ? "服务端已就绪，无需重复安装" :
+                    ServerInstaller.Failed ? "请查看 mod.log，重试会复用已校验文件" : "安装完成后可在服务设置中切换模式";
                 return;
             }
             if (_page==2) {

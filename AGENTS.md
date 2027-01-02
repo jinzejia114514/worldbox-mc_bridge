@@ -6,7 +6,7 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 
 - Java 版有两种互斥模式。[BridgeSettings.cs](Code/BridgeSettings.cs) 读取 `bridge.json` 的 `JavaMode`，完整服需要 `Prepared` 和已确认的 EULA。主世界无 Java 玩家时可在设置中切换模式。完整服用操作 3 暂存，再用操作 4 关闭游戏层。暂存期间另存由 `DimensionMaps.SaveParked` 复制进度。
 - 轻量投影（`Lightweight`）只启动 [LightweightServer.cs](Code/Mc/LightweightServer.cs)，本机创造投影，换图断线，过滤临时化身，不操作三维度存档。两种模式共用 [TerrainSource.cs](Code/Mc/TerrainSource.cs) 的地形、出生点和单位投影，轻量服用 `PlayChunk`，生存服用 `Chunk`。
-- 生存服（`NeoForge`）使用 NeoForge 21.1.265。安装页经 [ServerInstaller.cs](Code/ServerInstaller.cs) 调用 `Server/setup.ps1`，也可关闭 WorldBox 后手动执行 `Server/prepare.ps1`，默认先用官方源，失败自动轮换镜像。`Server/neo/BridgeMod.java` 注册可选通道，`Host.java` 通过独立的游戏类加载层切档。详见 [Server/README.md](Server/README.md)。不要提交 `Server/runtime/`、`Server/run/`，也不要将服务端文件打入发布包。
+- 生存服（`NeoForge`）使用 NeoForge 21.1.265。安装页的 [ServerInstaller.cs](Code/ServerInstaller.cs) 通过 [JdkBootstrap.cs](Code/JdkBootstrap.cs) 选择或准备 JDK 21 并直接启动 [Install.java](Server/Install.java)，也可关闭 WorldBox 后在 Server 目录执行 `java Install.java`，默认先用官方源，失败自动轮换镜像。`Server/neo/BridgeMod.java` 注册可选通道，`Host.java` 通过独立的游戏类加载层切档。详见 [Server/README.md](Server/README.md)。不要提交 `Server/runtime/`、`Server/run/`，也不要将服务端文件打入发布包。
 
 - **Unity 主线程**：[Main.cs](Code/Main.cs) 约每 50 ms 驱动一次玩家化身与采集。[WbFrame.cs](Code/WbFrame.cs) 的 `WbSnapshot` 里是两条互不影响的采集线。地形线由脏格子增量更新；首载、地图尺寸变化或全脏时全扫，无脏格时约每 5 秒全图核对，发布时把材质、高度、段位、地物、群系数组拷进三槽轮转缓冲。单位线是 `TickActors()`，固定 20 Hz，**不看脏格子**：单位走路不写 tile、不会把格子标脏，两条必须分开跑。单位事件是最近 4 轮的滚动窗口，每条连接按 `WbEvent.gen` 去重，漏读一轮不会丢、读到重复轮不会重播。
 - **轻量服连接线程**：每条连接读 `WbFrame` 的纯数据，自己维护区块发送账本、实体和 DH 会话。地形 `seq` 变化时每 250 ms 最多复制一次，多个连接共享延迟计算的 `YGrid` / `WaterTop`，按区块哈希决定哪些近景区块要重发。轮转数组由主线程复用，不当作永久不变的快照；连接线程只读，不把 Unity 对象传过去。玩家操作经加锁的状态/队列回主线程结算。可选 `wbmc:view` 握手成功后，实体同步用 interaction 公告板；握手失败或没有贴图帧时保持现有原版实体映射。
@@ -174,7 +174,7 @@ python ../_projects/tools/housenbt/check_all.py
 
 提交按主题拆分，写清做了什么、为什么；推送和发版只在明确要求时做。发版前先按[结构来源](#结构来源)核对第三方资源的分发许可和署名。
 
-1. 按指定版本更新 [mod.json](mod.json)。关闭 WorldBox，运行 `.\Server\prepare.ps1` 准备编译依赖并自检。使用游戏自己的 Mono 引用构建发布 DLL，`wbmod-check` 的 DLL 仅供校验。在仓库根目录依次执行以下命令，前一步成功后再继续。
+1. 按指定版本更新 [mod.json](mod.json)。关闭 WorldBox，在 Server 目录运行 `java Install.java` 准备编译依赖并自检。使用游戏自己的 Mono 引用构建发布 DLL，`wbmod-check` 的 DLL 仅供校验。在仓库根目录依次执行以下命令，前一步成功后再继续。
 
    ```powershell
    $targets = (Resolve-Path tools/UnityUI.targets).Path
@@ -184,5 +184,5 @@ python ../_projects/tools/housenbt/check_all.py
    ```
 
 2. [package.py](tools/package.py) 从 `wbmc-dist/bin/Release/` 取 DLL 和 PDB，可用 `--dll-dir` 指定目录。脚本只在 ZIP 内给 `mod.json` 设置 `"modType": 1`，并带上图标、许可证、资源、内嵌服说明与安装脚本。新增资源时更新文件清单。GitHub Release 单独提供 `wbmc-view-neoforge-<版本>.jar`。Steam 发版前先用 `tools/build-neoforge.py` 配合 Jade 15 编译同版客户端，再运行 `python -B tools/package.py --workshop`。将生成的 `-workshop.zip` 解压到空的上传目录，确认根目录有 `mod.json`、`WORKSHOP.md`，且 `Minecraft/` 内带同一份客户端 JAR。SteamCMD 使用解压后的目录更新现有物品 3861573977。
-3. `neo/build.py --export` 将本项目新编译的类和 `wbmc.jar` 输出到独立临时目录，校验后装入 `Server/prebuilt/`。修改过的游戏类只在玩家本机生成。禁止复制 `Server/run/`、`Server/runtime/`、安装器、游戏服务端、第三方模组、存档或 EULA 记录到包中。
+3. `java neo/Deploy.java --export` 将本项目新编译的类和 `wbmc.jar` 输出到独立临时目录，校验后装入 `Server/prebuilt/`。修改过的游戏类只在玩家本机生成。禁止复制 `Server/run/`、`Server/runtime/`、安装器、游戏服务端、第三方模组、存档或 EULA 记录到包中。
 4. 将预览包解压到空目录，按 [Server/README.md](Server/README.md) 运行安装自检。核对根目录、版本、DLL、注册表、结构数量和 `run/mods/wbmc.jar`。正式打包去掉 `--preview`，输出 `dist/KANAZAWA_WorldBoxMcBridge_<版本>.zip`，顶层为 `WorldBoxMcBridge/`。明确要求上传时再上传，并下载一次复核发布资产。发布说明用 UTF-8，不加 emoji。

@@ -12,9 +12,9 @@ Install [NeoModLoader](https://github.com/WorldBoxOpenMods/ModLoader), enable Ex
 
 ## 两种 Java 模式 / Java modes
 
-轻量投影开箱即用。想玩生存、交易和三维度，在 Windows x64 下打开「MC 桥接 → 安装服务端」，阅读并同意 Minecraft EULA 后开始安装。安装器会准备缺失的 JDK 21、Python 和 NeoForge 21.1.265。服务端安装完成后，断开 Java 玩家并回到主世界，再到「服务设置」切换。通过「模组目录」添加可信的服务端模组，保留 `wbmc.jar`。
+轻量投影开箱即用。想玩生存、交易和三维度，在 Windows x64 下打开「MC 桥接 → 安装服务端」，阅读并同意 Minecraft EULA 后开始安装。安装器会准备缺失的 JDK 21 和 NeoForge 21.1.265。服务端安装完成后，断开 Java 玩家并回到主世界，再到「服务设置」切换。通过「模组目录」添加可信的服务端模组，保留 `wbmc.jar`。
 
-Lightweight mode is ready immediately. For survival, trading and three dimensions on Windows x64, open the MC tab and click the download arrow. Review the Minecraft EULA and accept it if you agree. The installer prepares JDK 21, Python and NeoForge 21.1.265. Disconnect Java players, return to the Overworld and use the server icon to switch modes. Use the folder icon for trusted server mods. Keep `wbmc.jar` in place.
+Lightweight mode is ready immediately. For survival, trading and three dimensions on Windows x64, open the MC tab and click the download arrow. Review the Minecraft EULA and accept it if you agree. The installer prepares JDK 21 and NeoForge 21.1.265. Disconnect Java players, return to the Overworld and use the server icon to switch modes. Use the folder icon for trusted server mods. Keep `wbmc.jar` in place.
 
 ## 客户端插件 / Optional LiveView client
 

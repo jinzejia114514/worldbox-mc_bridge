@@ -6,21 +6,21 @@ Windows x64 / JDK 21 / Minecraft Java 1.21.1 / NeoForge 21.1.265。生存服由 
 
 ## 游戏内安装
 
-在 **MC 桥接 → 安装服务端** 选择下载源，阅读并确认 EULA，点击 **安装服务端**。缺少 Java 21 或 Python 时，`setup.ps1` 会下载并校验专用运行环境，保存在本模组的 `runtime/` 下。失败可查看 `mod.log` 后重试。底栏的 **模组目录** 和安装页都能打开服务端模组目录。镜像选项仅影响服务端依赖，JDK 21 和 Python 使用各自的官方源。安装成功后进入服务设置应用 NeoForge。
+在 **MC 桥接 → 安装服务端** 选择下载源，阅读并确认 EULA，点击 **安装服务端**。模组依次查找内置目录、`JAVA_HOME`、上次成功安装的路径和默认的 `C:\Program Files\Java\jdk-21`。缺少 JDK 时从 Adoptium 下载并校验 SHA-256，再解压到 `runtime/jdk21/`，不修改系统环境变量。无需 Python 和 PowerShell。镜像选项只影响服务端依赖。失败可查看 `mod.log` 后重试。底栏和安装页均可打开模组目录。安装成功后进入服务设置应用 NeoForge。
 
 ## 手动安装与更新
 
-发布版从 `Server/prebuilt/` 读取桥接组件，源码版从 Java 源码构建。已有完整环境需要更新桥接组件时，关闭 WorldBox 后按以下步骤重跑脚本。
+发布版从 `Server/prebuilt/` 读取桥接组件，源码版从 Java 源码构建。已有完整环境需要更新桥接组件时，关闭 WorldBox 后按以下步骤重跑安装器。
 
-1. 安装 64 位 JDK 21 和 Python 3.10 以上版本，确保能执行 `python`。设置 `JAVA_HOME`，或使用默认的 `C:\Program Files\Java\jdk-21`。关闭 WorldBox，在 `Server` 目录打开 PowerShell，执行 `.\prepare.ps1`。脚本下载并校验服务端与依赖，在临时目录加载 NeoForge 和桥接模组做自检。自检不加载用户模组，不开服。
+1. 关闭 WorldBox，在 `Server` 目录用 Windows x64 JDK 21 执行 `java Install.java`。未配置 PATH 时可在命令提示符中运行 `"runtime\jdk21\bin\java.exe" Install.java`（使用游戏内下载的 JDK 时）。安装器会下载、校验并准备服务端，在临时目录内加载 NeoForge 和桥接模组做自检。自检不加载用户模组，不开服。
 2. 阅读 [Minecraft EULA](https://aka.ms/MinecraftEULA)，同意后自行在 `run/eula.txt` 填入 `eula=true`。运行配置首次从 `embedded.properties` 复制到 `run/embedded.properties`。保持 `max-tick-time=-1`，避免原版看门狗关闭宿主进程。
 3. 启动 WorldBox 并载入地图，等模组 `mod.log` 出现 `[embedded] ready :25565`，使用 Java 1.21.1 客户端连接 `127.0.0.1:25565`。换世界会断开玩家，需等下一条 ready 后重连。NeoForge 日志在 `run/embedded.log`，适配器错误在 `run/host.log`。
 
-更新时先关闭 WorldBox，解压新版后重新运行脚本。自检通过后，脚本将随包提供或从源码构建的 `wbmc.jar` 安装到 `run/mods/`。已有的其他模组、`run/embedded.properties` 和 `run/eula.txt` 会保留。平时启动无需重复安装。
+更新时先关闭 WorldBox，解压新版后重新运行安装器。自检通过后，安装器将随包提供或从源码构建的 `wbmc.jar` 安装到 `run/mods/`。已有的其他模组、`run/embedded.properties` 和 `run/eula.txt` 会保留。平时启动无需重复安装。
 
 ### 下载和模组
 
-- 默认复用校验通过的文件，缺失或损坏时先试官方源，再试 BMCLAPI。Maven 依赖还可回退到阿里云 Maven Central 镜像。超时、下载中断或摘要不符会尝试下一个源，失败后可直接重跑。可用 `./prepare.ps1 -Mirror` 优先走 BMCLAPI，或用 `./prepare.ps1 -LibraryCache 'D:\.minecraft\libraries'` 指定已有依赖。两项可同时使用。
+- 默认复用校验通过的文件，缺失或损坏时先试官方源，再试 BMCLAPI。Maven 依赖还可回退到阿里云 Maven Central 镜像。超时、下载中断或摘要不符会尝试下一个源，失败后可直接重跑。可用 `java Install.java --mirror` 优先走 BMCLAPI，或用 `java Install.java --cache "D:\.minecraft\libraries"` 复用本地 Maven 依赖。加 `--offline` 禁止安装器下载，缺少或损坏的依赖会直接报错。选项可以组合。
 - `run/mods/wbmc.jar` 只供内嵌服使用，请保留。切到轻量模式或关闭 WorldBox 后，将可信的 1.21.1 NeoForge 服务端模组及其依赖放进 `run/mods/`，切回完整模式或重启生效。模组与 WorldBox 共用进程，安装前请备份存档。新增方块、物品或协议的模组可能要求客户端安装对应版本。
 - 可选的 `wbmc-view-neoforge-*.jar` 只装在 NeoForge 客户端。Distant Horizons 3.4.1 也只装在客户端，按加载器选择版本。服务端已有 DH 和 LiveView 通道，避免安装重复占用这些通道的模组。
 
@@ -53,4 +53,6 @@ WorldBox 落盘后异步保存原版玩家和各维度，并把快照写到该�
 
 ## 构建来源
 
-`neo/install.py` 固定安装器 SHA-256、Minecraft 官方服务端和映射 SHA-1，按安装器清单核对各依赖并运行服务端处理器。`neo/build.py` 使用项目的 Prepare 和 Hooks 在本机适配已映射的 NeoForge 服务端。安装日志在 `runtime/neo/processors.log`。源码版可执行 `python -B neo/test_download.py` 离线检查下载回退。`runtime/` 和 `run/` 不纳入版本控制，也不放进发布包。游戏服务端、安装器、依赖和玩家存档均不随包分发。
+`Install.java` 固定安装器 SHA-256、Minecraft 官方服务端和映射 SHA-1，按安装器清单核对各依赖并运行服务端处理器。`neo/Deploy.java` 使用项目的 Prepare 和 Hooks 在本机适配已映射的 NeoForge 服务端。处理器日志在 `runtime/neo/processors.log`。`runtime/` 和 `run/` 不纳入版本控制，也不放进发布包。游戏服务端、安装器、依赖和玩家存档均不随包分发。
+
+源码版可在 `Server` 目录执行 `javac -d runtime/tests Install.java neo/InstallTest.java`，再执行 `java -cp runtime/tests InstallTest`。测试使用模拟响应，检查超时回退、镜像优先、摘要不匹配和离线缓存。完整离线自检使用 `java Install.java --offline`，请在独立测试目录使用已缓存的文件。

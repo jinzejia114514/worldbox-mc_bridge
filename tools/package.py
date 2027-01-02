@@ -4,14 +4,12 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DLL = "KANAZAWA_WORLDBOX_MCBRIDGE"
-SERVER_FILES = ("prepare.ps1", "setup.ps1", "embedded.properties", "log4j2.xml", "README.md",
-                "neo/download.py", "neo/install.py", "neo/build.py")
+SERVER_FILES = ("Install.java", "neo/Deploy.java", "embedded.properties", "log4j2.xml", "README.md")
 CLASSES = {
     "patch": {"Prepare", "Hooks"},
     "host": {"Host", "Verify"},
@@ -56,7 +54,7 @@ def main():
     output.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         prebuilt = Path(temp) / "prebuilt"
-        subprocess.run([sys.executable, "-B", "neo/build.py", args.jdk.resolve(), "--export", prebuilt],
+        subprocess.run([args.jdk.resolve() / "bin/java.exe", "neo/Deploy.java", "--export", prebuilt],
                        cwd=ROOT / "Server", check=True)
         check_bridge(prebuilt)
         files = {name: ROOT / name for name in ("LICENSE", "icon.png", "Resources/registry_blob.bin",
