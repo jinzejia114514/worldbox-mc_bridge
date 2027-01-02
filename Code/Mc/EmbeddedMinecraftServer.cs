@@ -23,6 +23,7 @@ namespace WbMcBridge.Mc
         volatile int viewDistance=5;
         string viewResult;
         internal static bool HasPlayers { get { return active?.players.Online == true; } }
+        internal static int CurrentDimension => active?.maps?.Current ?? 0;
         internal static bool Ready => active != null && active.ready && !active.failed;
         internal bool ReleasingPort => failed && !ClosedAfterFailure;
         internal static bool Failed => active == null || active.failed || active.mapFailed;

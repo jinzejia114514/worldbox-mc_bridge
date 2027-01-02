@@ -1,7 +1,7 @@
 <Project>
   <!-- 外部离线校验工程通过 CustomAfterMicrosoftCommonTargets 引入。NML 在游戏内自动引用这些模块。 -->
   <ItemGroup>
-    <Reference Include="$(MSBuildThisFileDirectory)..\..\..\worldbox_Data\Managed\UnityEngine.UI.dll;$(MSBuildThisFileDirectory)..\..\..\worldbox_Data\Managed\UnityEngine.UIModule.dll;$(MSBuildThisFileDirectory)..\..\..\worldbox_Data\Managed\UnityEngine.TextRenderingModule.dll">
+    <Reference Include="$(MSBuildThisFileDirectory)..\..\..\worldbox_Data\Managed\UnityEngine.UI.dll;$(MSBuildThisFileDirectory)..\..\..\worldbox_Data\Managed\UnityEngine.IMGUIModule.dll;$(MSBuildThisFileDirectory)..\..\..\worldbox_Data\Managed\UnityEngine.UIModule.dll;$(MSBuildThisFileDirectory)..\..\..\worldbox_Data\Managed\UnityEngine.TextRenderingModule.dll">
       <Private>false</Private>
     </Reference>
   </ItemGroup>
