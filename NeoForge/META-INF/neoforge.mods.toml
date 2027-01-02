@@ -1,0 +1,18 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="See WorldBoxMcBridge LICENSE"
+[[mods]]
+modId="wbmc_view"
+version="${file.jarVersion}"
+displayName="WorldBox LiveView"
+description="WorldBox client bridge, atlas and live models."
+[[dependencies.wbmc_view]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1]"
+side="CLIENT"
+[[dependencies.wbmc_view]]
+modId="neoforge"
+type="required"
+versionRange="[21.1,21.2)"
+side="CLIENT"
