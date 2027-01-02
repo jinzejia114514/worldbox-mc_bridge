@@ -87,7 +87,9 @@ FullDataSourceResponse(8)   i32 futureId, bool hasPayload, [i32 dtoBufferId, i32
 
 一个 section 固定 64×64 列，索引 `x*64 + z`。`detail=6` 时每列 1 方块，section 边长 64 方块（4×4 MC 区块）；`detail=6+k` 时列宽 `2^k`、边长 `64*2^k`。左上角是 `sectionX * 边长, sectionZ * 边长`，例如 `detail=6, x=2, z=3` 从 `(128,192)` 开始。
 
-桥接近景与 DH 共用 `YGrid` 和 `WaterTop`；远景每列只用一个 16 方块厚的地表段，有水就用水面高度，不画水下地貌、树、建筑或生物。粗层先取列内西北角，出界才试中心；出图范围是空列。每条连接缓存至多 256 份 section 编码，地形帧序号更新即失效，客户端下次请求才拿到新数据。`levelKey` 只含尺寸（`worldbox_<宽>x<高>`），不是存档唯一 id；不要把同尺寸换图当成会自动换客户端缓存键。
+近景与 DH 共用 `YGrid` 和 `WaterTop`。精细模式的 `detail=6` 由 [DhDetailed.cs](Code/Mc/Dh/DhDetailed.cs) 逐排生成 4×4 个投影区块，按列从高到底合并连续的同状态方块，跳过空气。高度相对 Y=-64，单方块段高度为 1。包含建筑、植被、湖底和洞穴，光照为垂直采样估计。更粗级别取中心和四个象限的地表中值。快速模式保留单段地表。两种模式都不从 MC 存档读取玩家编辑。
+
+每条连接最多排队 64 个请求，每次 Pump 处理一个，可取消。缓存上限为 256 份或 16 MiB，地形帧更新时失效。`levelKey` 包含尺寸、倍率、海拔、`_water4`、精度及每连接随机后缀。客户端启动时默认清理当前实例所有多人服务器的 DH 缓存，目录范围和链接处理见 [DhCache.java](NeoForge/DhCache.java)。
 
 ## 6. 数据点
 
@@ -137,7 +139,7 @@ i64 lastModifiedUnixDateTime, i64 createdUnixDateTime
 
 ## 10. 方块与群系映射
 
-`i32 count` 后接 `count` 条 Java `writeUTF` 字符串。桥接用 ASCII 方块/群系名时等价于 `u16 字节长度 + 字节`。值为 `<群系>_DH-BSW_<方块状态>`，例如 `minecraft:plains_DH-BSW_minecraft:stone`；带属性的 block state 示例 `minecraft:oak_log_STATE_{axis:y}`。群系在前，方块在后；数据点存的是此表下标，不是 MC 全局方块 id。桥接当前用 19 个材质 × 14 个着色群系槽，有近似配色，不能据 DH 远景反推原版区块的完整方块或群系。
+`i32 count` 后接 `count` 条 Java `writeUTF` 字符串。桥接用 ASCII 方块/群系名时等价于 `u16 字节长度 + 字节`。值为 `<群系>_DH-BSW_<方块状态>`，例如 `minecraft:plains_DH-BSW_minecraft:stone`；带属性的 block state 示例 `minecraft:oak_log_STATE_{axis:y}`。群系在前，方块在后；数据点存的是此表下标，不是 MC 全局方块 id。精细模式最细级别按区块实际状态动态生成映射表，映射名只保留方块名。地表采样用 19 个材质 × 14 个着色群系槽，有近似配色，不能据 DH 远景反推原版区块的完整方块或群系。
 
 ## 11. 离线验证
 

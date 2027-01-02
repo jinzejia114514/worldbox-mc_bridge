@@ -4,9 +4,9 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 
 ## 怎么跑起来的
 
-- Java 版有两种互斥模式。[BridgeSettings.cs](Code/BridgeSettings.cs) 读取 `bridge.json` 的 `JavaMode`，没有显式选择时按 `Server/runtime/host/Host.class` 与 `Server/runtime/neoforge.args` 是否齐全决定。内置开关保存后重启生效，当前视距可在线调整。
+- Java 版有两种互斥模式。[BridgeSettings.cs](Code/BridgeSettings.cs) 读取 `bridge.json` 的 `JavaMode`，完整服需要 `Prepared` 和已确认的 EULA。主世界无 Java 玩家时可在设置中切换模式。完整服用操作 3 暂存，再用操作 4 关闭游戏层。暂存期间另存由 `DimensionMaps.SaveParked` 复制进度。
 - 轻量投影（`Lightweight`）只启动 [LightweightServer.cs](Code/Mc/LightweightServer.cs)，本机创造投影，换图断线，过滤临时化身，不操作三维度存档。两种模式共用 [TerrainSource.cs](Code/Mc/TerrainSource.cs) 的地形、出生点和单位投影，轻量服用 `PlayChunk`，生存服用 `Chunk`。
-- 生存服（`NeoForge`）使用 NeoForge 21.1.265。关闭 WorldBox 后执行 `Server/prepare.ps1`，默认先用官方源，失败自动轮换镜像。`Server/neo/BridgeMod.java` 注册可选通道，`Host.java` 通过独立的游戏类加载层切档。详见 [Server/README.md](Server/README.md)。不要提交 `Server/runtime/`、`Server/run/`，也不要将服务端文件打入发布包。
+- 生存服（`NeoForge`）使用 NeoForge 21.1.265。安装页经 [ServerInstaller.cs](Code/ServerInstaller.cs) 调用 `Server/setup.ps1`，也可关闭 WorldBox 后手动执行 `Server/prepare.ps1`，默认先用官方源，失败自动轮换镜像。`Server/neo/BridgeMod.java` 注册可选通道，`Host.java` 通过独立的游戏类加载层切档。详见 [Server/README.md](Server/README.md)。不要提交 `Server/runtime/`、`Server/run/`，也不要将服务端文件打入发布包。
 
 - **Unity 主线程**：[Main.cs](Code/Main.cs) 约每 50 ms 驱动一次玩家化身与采集。[WbFrame.cs](Code/WbFrame.cs) 的 `WbSnapshot` 里是两条互不影响的采集线。地形线由脏格子增量更新；首载、地图尺寸变化或全脏时全扫，无脏格时约每 5 秒全图核对，发布时把材质、高度、段位、地物、群系数组拷进三槽轮转缓冲。单位线是 `TickActors()`，固定 20 Hz，**不看脏格子**：单位走路不写 tile、不会把格子标脏，两条必须分开跑。单位事件是最近 4 轮的滚动窗口，每条连接按 `WbEvent.gen` 去重，漏读一轮不会丢、读到重复轮不会重播。
 - **轻量服连接线程**：每条连接读 `WbFrame` 的纯数据，自己维护区块发送账本、实体和 DH 会话。地形 `seq` 变化时每 250 ms 最多复制一次，多个连接共享延迟计算的 `YGrid` / `WaterTop`，按区块哈希决定哪些近景区块要重发。轮转数组由主线程复用，不当作永久不变的快照；连接线程只读，不把 Unity 对象传过去。玩家操作经加锁的状态/队列回主线程结算。可选 `wbmc:view` 握手成功后，实体同步用 interaction 公告板；握手失败或没有贴图帧时保持现有原版实体映射。
@@ -21,7 +21,7 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 | 基岩版（RakNet 19132，协议 844） | [BeServer.cs](Code/Be/BeServer.cs) 生命周期与包路由、[BeLogin.cs](Code/Be/BeLogin.cs) 登录解析、[BeChunkPush.cs](Code/Be/BeChunkPush.cs) 开局包与区块推送、[BePlayerInput.cs](Code/Be/BePlayerInput.cs) 玩家输入与能力、[BeEntities.cs](Code/Be/BeEntities.cs) 单位同步与攻击、[BeOutbound.cs](Code/Be/BeOutbound.cs) 出站发送、[BePackets.cs](Code/Be/BePackets.cs)（partial：Player / StartGame / Entities）组包、[BeWire.cs](Code/Be/BeWire.cs) 读写与批次、[BeWorld.cs](Code/Be/BeWorld.cs) 区块、[RakNet](Code/Be/RakNet) 传输层；见 [基岩版协议](PROTOCOL-BE.md) |
 | 地表、水面、光照和区块包体 | [McChunkBody.cs](Code/Mc/McChunkBody.cs)；群系和材质见 [WbBiome.cs](Code/Mc/WbBiome.cs) |
 | 单位外观、位置、动作 | [EntityMap.cs](Code/Mc/EntityMap.cs) 管原版实体映射，[McEntitySync.cs](Code/Mc/McEntitySync.cs) 管每条连接的状态/LiveView 切换/投射物表现，[McEntityBody.cs](Code/Mc/McEntityBody.cs) 只组包 |
-| LiveView 精确外观 | [LiveView.cs](Code/LiveView.cs) 管 32×32 采集、玩家皮肤回填和 Actor 贴图覆盖；[McServer.cs](Code/Mc/McServer.cs) 登记 `wbmc:view` 通道并握手；客户端源码在 [Fabric](Fabric)，构建脚本 [build-fabric.ps1](tools/build-fabric.ps1) |
+| LiveView 精确外观 | [LiveView.cs](Code/LiveView.cs) 管 32×32 采集、玩家皮肤回填和 Actor 贴图覆盖；[McServer.cs](Code/Mc/McServer.cs) 登记 `wbmc:view` 通道并握手；客户端源码在 [NeoForge](NeoForge)，构建脚本 [build-neoforge.py](tools/build-neoforge.py) |
 | 投射物、爆炸、龙卷风、烟花与限速 | [WbFrame.cs](Code/WbFrame.cs) 的 `shots`/`blasts`/`tornadoes`/`fireworks`，[WbProjectileEvents.cs](Code/WbProjectileEvents.cs) 观察投射物命中、`MapAction.damageWorld` 爆炸、`ExplosionsEffects.explodeBomb` 立即爆炸和 `Fireworks.spawnOnTile`，[McEntitySync.cs](Code/Mc/McEntitySync.cs) 发粒子/爆炸/烟花包和龙卷风 interaction 实体，[WbSpeedCap.cs](Code/WbSpeedCap.cs) 限单位移动 |
 | 生物声音同步 | [WbCreatureSounds.cs](Code/WbCreatureSounds.cs) 在 `MusicBox.playSound` 的 `WorldTile` 和坐标重载入口直接接管（不受 WorldBox 镜头可见性过滤）；[WbAudioStreams.cs](Code/WbAudioStreams.cs) 从运行时 FMOD 事件挂 DSP 抓 PCM，经 `McEntitySync` 发 `wbmc:sound` Start/Chunk/End；无插件时仍走 [WbFrame.sounds](Code/WbFrame.cs) 映射后发原版 `sound_effect` 包 |
 | MC 玩家在 WorldBox 的化身和攻击 | [McPlayerActor.cs](Code/McPlayerActor.cs)；临时的单位限速在 [WbSpeedCap.cs](Code/WbSpeedCap.cs) |
@@ -108,10 +108,16 @@ WorldBox 进程里直接运行 Minecraft Java 1.21.1 服务端（协议 767，TC
 - **投射物、爆炸、龙卷风与烟花表现**：`WbSnapshot.TickActors` 采 `world.projectiles`（最多 512 项）到 `WbFrame.shots`，并抽出 `WbProjectileEvents` 队列中的爆炸到 `WbFrame.blasts`。`WbProjectileEvents` 观察 `MapAction.damageWorld`（带 `explosion_pixel_effect` 的炸弹/核弹/投射物落地）、`ExplosionsEffects.explodeBomb`（立即 TNT/地雷/水雷）和 `Fireworks.spawnOnTile`；爆炸半径保留 WorldBox 格半径并在连接线程乘 `blocksPerTile` 转成方块半径，按同心环发多组 `level_particles`（不再封顶 8）。`WbSnapshot` 通过反射读取 `stack_effects` 中 `fx_tornado` 实例的 `transform.localPosition`、`localScale.x`，并由 [LiveView.cs](Code/LiveView.cs) 的 `CaptureTornado` 按与生物相同的 32×32 贴图通道发布到 `WbFrame.tornadoes`。`McEntitySync` 对 LiveView 插件客户端把龙卷风建成 interaction 实体（type 56），发 `AddEntity`/`SetInteractionDimensions`/`wbmc:view` op 3 贴图，并按生物同样的 `SmoothFactor`/`SnapDistance`/`PosSteps` 发相对移动包，位置沿 `WbSpeedCap.MaxBlocksPerSecond` 限速，只有异常大跳才 Teleport；无插件时退回 `white_smoke` 粒子。烟花用 `firework` 等粒子回放。`WbFrame.OverlayMaterial` 将 `tnt`/`tnt_timed`/`water_bomb`/`landmine` 映射成 `wb_tnt` 并由 `McChunkBody.BlockFor` 输出 TNT；`fireworks` 单独映射为 `wb_fireworks`。这些只影响画面，不改 WorldBox 投射物、伤害和地形。
 - **受击反馈**：普通实体 HP 下降时 `McEntitySync.UpdateHurtFeedback` 发 `damage_event`(cb 26，damage_type `minecraft:generic` 注册表 id 17)，客户端 LivingEntity 路径会闪红并播放受伤音效；LiveView interaction 不是 LivingEntity，改为发 `wbmc:view` op 5 闪红、`sound_entity_effect`(cb 103) 受伤音效和粒子。
 - **创造模式玩家保护**：[CreativePlayerProtection.cs](Code/CreativePlayerProtection.cs) 在 `BaseSimObject.canAttackTarget` 的 postfix 中过滤 `McPlayerActor` 登记的单位，Java 和基岩版化身不会被 WorldBox AI 选作敌人。`[player] creative avatar target filter installed` 表示钩子安装成功。
-- **生物声音**：`Actor.playDeathSound/playIdleSound/makeSpawnSound/makeSoundAttack` 和受击音效最终进入 `MusicBox.playSound(string,float,float,bool,bool)`。有 LiveView 插件客户端时，[WbCreatureSounds.cs](Code/WbCreatureSounds.cs) 在 `playSound(string,WorldTile,...)` 和 `playSound(string,float,float,...)` 两个前缀里接管 `event:/SFX/UNITS/...` 事件（WorldTile 路径绕过 WorldBox 镜头可见性/低画质过滤，MC 附近单位同步不依赖 WorldBox 相机位置），由 [WbAudioStreams.cs](Code/WbAudioStreams.cs) 用同一事件 GUID 创建并启动 FMOD `EventInstance`，在 `ChannelGroup` 的 FADER 位置挂自定义 DSP，从 FMOD read 回调（通过 `DSP_STATE.functions.getuserdata` 取回 GCHandle）读取真实浮点 PCM、下混为 mono s16le 写入环形缓冲。Unity 主线程 `Main.Update` 调 `WbAudioStreams.Pump()` 切成约 20 ms 的包；`McEntitySync` 按连接位置筛选新流后，经 `wbmc:sound` 发 Start/Chunk/End，[BridgeView.java](Fabric/BridgeView.java) 用 Java Sound `SourceDataLine` 后台线程直接播放。没有插件时，`WbCreatureSounds` 仍把 `event:/SFX/UNITS/...` 映射成 Minecraft 原版声音 id，经 `WbFrame.sounds` 发 `sound_effect`(cb 104) 回退。音频只在运行时抓取和传输，不打包 WorldBox 音频文件。
+- **生物声音**：`Actor.playDeathSound/playIdleSound/makeSpawnSound/makeSoundAttack` 和受击音效最终进入 `MusicBox.playSound(string,float,float,bool,bool)`。有 LiveView 插件客户端时，[WbCreatureSounds.cs](Code/WbCreatureSounds.cs) 在 `playSound(string,WorldTile,...)` 和 `playSound(string,float,float,...)` 两个前缀里接管 `event:/SFX/UNITS/...` 事件（WorldTile 路径绕过 WorldBox 镜头可见性/低画质过滤，MC 附近单位同步不依赖 WorldBox 相机位置），由 [WbAudioStreams.cs](Code/WbAudioStreams.cs) 用同一事件 GUID 创建并启动 FMOD `EventInstance`，在 `ChannelGroup` 的 FADER 位置挂自定义 DSP，从 FMOD read 回调（通过 `DSP_STATE.functions.getuserdata` 取回 GCHandle）读取真实浮点 PCM、下混为 mono s16le 写入环形缓冲。Unity 主线程 `Main.Update` 调 `WbAudioStreams.Pump()` 切成约 20 ms 的包；`McEntitySync` 按连接位置筛选新流后，经 `wbmc:sound` 发 Start/Chunk/End，[BridgeView.java](NeoForge/BridgeView.java) 用 Java Sound `SourceDataLine` 后台线程直接播放。没有插件时，`WbCreatureSounds` 仍把 `event:/SFX/UNITS/...` 映射成 Minecraft 原版声音 id，经 `WbFrame.sounds` 发 `sound_effect`(cb 104) 回退。音频只在运行时抓取和传输，不打包 WorldBox 音频文件。
 - 基岩版的单位同步在 [BeEntities.cs](Code/Be/BeEntities.cs)：每个已初始化会话在 96 格内最多跟踪 64 个单位，用 AddActor / MoveActorAbsolute / RemoveActor / ActorEvent 下发，种族到实体 identifier 的映射也在这份文件里；攻击来自 InventoryTransaction 的 item_use_on_entity，经 `McPlayerActor.RequestHit` 在主线程结算。发包统一走 [BeOutbound.cs](Code/Be/BeOutbound.cs)。
 
-## 结构文件（房子 / 道路 / 耕地 / 市政建筑）
+## 文明建筑
+
+[CivDesign.cs](Code/Mc/Struct/CivDesign.cs) 解析 53 个原版建筑风格和城市共享设施。[CivBlueprint.cs](Code/Mc/Struct/CivBlueprint.cs) 按风格、建筑、等级、废墟状态生成并缓存结构。[CivDetails.cs](Code/Mc/Struct/CivDetails.cs) 按 1.21.1 状态表计算台阶、楼梯及玻璃板、栅栏、围墙方向。先处理废墟，再按整个模型判断相邻方块，最后分区块写入。`WbFrame.architecture` 是额外的 ushort 格网，须在复制帧、重算哈希、生成区块和 DH 精细采样时一起传递。旧 `propsBytes` 保留供其他地物和经典模式使用。
+
+执行 `dotnet run --project tools/CivCheck.csproj -c Release` 检查各风格和等级、废墟、跨区块接缝、入户通道、梯子以及暂存副图的失败回滚。生成的模型清单和 DH 样本在 `bin/`。方块表由 `tools/emit_materials.py` 使用 1.21.1 的 `blocks.json` 生成，可通过 `WB_BLOCKS_JSON` 指定。
+
+## 经典结构文件（房子 / 道路 / 耕地 / 市政建筑）
 
 [结构目录](Resources/structures) 有 72 份 gzip NBT：四族各五档房子和一顶帐篷，各有正常/废墟两版（48 份）；另有 24 份地物资源（含金脑子、冰塔、篝火、火塔、8 种矿物堆、市场、矿洞和雕塑）。下表是仓库正常版的占地 `X×Z`，不是 WorldBox 的建筑地块大小。
 
@@ -152,17 +158,17 @@ dotnet build ../_projects/tools/wbmod-check/wbmod-check.csproj --no-incremental
 dotnet run --project ../_projects/tools/watercheck/watercheck.csproj
 dotnet run --project ../_projects/tools/heightcheck/heightcheck.csproj
 dotnet run --project ../_projects/tools/biomecheck/biomecheck.csproj
-dotnet run --project ../_projects/tools/entitycheck/entitycheck.csproj
+dotnet run --project ../_projects/tools/entitycheck/entitycheck.csproj "-p:CustomAfterMicrosoftCommonTargets=$((Resolve-Path tools/UnityUI.targets).Path)"
 dotnet run --project ../_projects/tools/treecheck/treecheck.csproj
 dotnet run --project ../_projects/tools/structcheck/structcheck.csproj -- (Resolve-Path ./Resources/structures).Path
 python ../_projects/tools/housenbt/check_all.py
 ```
 
-- 按改动选检查：水位和岩岸用 `watercheck`；高度/区块字节看 `heightcheck`；群系、实体映射/元数据分别用 `biomecheck` / `entitycheck`；`treecheck` 看方块和 ASCII 预览；结构同时跑 `check_all.py`（清单、尺寸、门与废墟配对）和 `structcheck`（运行时读 NBT 和 state）。这些检查不替代客户端实测。DH 的上游解码验证见 [DH 离线验证](PROTOCOL-DH.md#11-离线验证)。
+- 按改动选检查：水位和岩岸用 `watercheck`；高度/区块字节看 `heightcheck`；群系、实体映射/元数据分别用 `biomecheck` / `entitycheck`；`treecheck` 看方块和 ASCII 预览；结构同时跑 `check_all.py`（清单、尺寸、门与废墟配对）和 `structcheck`（运行时读 NBT 和 state）。旧脚本 `check_all.py` 仍要求 `prop_road_norm`，道路已经由地表直接生成 `dirt_path`。这些检查不替代客户端实测。DH 的上游解码验证见 [DH 离线验证](PROTOCOL-DH.md#11-离线验证)。
 - 生成结构前进入 `../_projects/tools/housenbt/`。依赖 Python `nbtlib` / Pillow 和本地 `minecraft-data` 1.21.1。`python import_rs.py` 导人类件；其余三族分别跑 `python gen.py recipes._legacy_house_dwarf`（模块后缀换 `elf` 或 `orc`）；`python props_build.py` 生成耕地、篝火、风车、码头、畜栏和哨塔，哨塔也可单跑 `python _build_tower.py`。`import_props.py` 只用于复现教堂的导入来源。生成物先留在 `out/`，只挑本次确认的 NBT 装入资源目录；再回到仓库根目录运行 `python tools/emit_table.py` 和两项结构检查。`tools/` 里带的是查表生成器及其依赖（`emit_table.py` + `wbstruct/states.py`、`vanilla.py`），需要 Python `nbtlib` 和 1.21.1 的 `blocks.json`（默认找 `../_projects/tools/chunkcheck/node_modules`，可用环境变量 `WB_BLOCKS_JSON` 指定）。结构生成的其余脚本仍在本机 `../_projects/tools/housenbt/`；上限在 `wbstruct/check.py`；三族帐篷与兽人大屋是尺寸例外。
 - 改运行时代码后准备进游戏测源码版时，退出 WorldBox，清掉游戏目录 `worldbox_Data/StreamingAssets/mods/NML/CompiledMods/YG_WORLDBOX_MCBRIDGE.dll` 及同名 `.pdb`，再让 NML 编译。文档和离线工具修改不清缓存。看模组目录的 `mod.log`：`[dirty]` / `[perf]` 查采集，`[mc]` 查区块，`[player]` 查化身，`[dh]` 查远景；别留下临时日志和产物。
 - 查协议以 1.21.1 的 `GameProtocols` / 包的 `STREAM_CODEC` 为准，查 WorldBox 以当前 build API 为准；DH 以 [3.4.1 上游源码](https://gitlab.com/distant-horizons-team/distant-horizons/-/tree/3.4.1) 及其固定的核心子模块为准。开发机的 `INTERNALS.md` 是 [.gitignore](.gitignore) 忽略的本地实现笔记，不是仓库阅读前置。
-- 当前修改涉及的构建/离线检查：上文 `wbmc-dist` 编译；`dotnet run --project ../_projects/tools/structcheck/structcheck.csproj -- (Resolve-Path ./Resources/structures).Path`；对应修改的检查按上文选取。新增 `wb_*` 覆盖材质核对 `WbFrame.MaterialFrom → McChunkBody.BlockFor`；特殊地物核对 `PropCatalog.CodeOf(assetId, WbBuildingKind.Civ/...)` 与 `SpecialProp` 编号不重复。LiveView 的客户端源码 [Fabric/BridgeView.java](Fabric/BridgeView.java) 可在有 1.21.1 Fabric 配置时用 `./tools/build-fabric.ps1 -Profile 'Minecraft版本目录' -Jdk 'JDK21目录'` 编译，产物 `bin/wbmc-view-0.7.1.jar`；无该插件时服务端自动回退原版实体映射。模组日志新增 `[view]`、`[speed]`、`[fx]`、`[sound]` 标签。
+- 当前修改涉及的构建/离线检查：上文 `wbmc-dist` 编译；`dotnet run --project ../_projects/tools/structcheck/structcheck.csproj -- (Resolve-Path ./Resources/structures).Path`；对应修改的检查按上文选取。新增 `wb_*` 覆盖材质核对 `WbFrame.MaterialFrom → McChunkBody.BlockFor`；特殊地物核对 `PropCatalog.CodeOf(assetId, WbBuildingKind.Civ/...)` 与 `SpecialProp` 编号不重复。LiveView 的客户端源码 [NeoForge/BridgeView.java](NeoForge/BridgeView.java) 可用 `python tools/build-neoforge.py "NeoForge版本.json" --jdk "JDK21目录"` 编译，产物 `bin/wbmc-view-neoforge-*.jar`；无该插件时服务端自动回退原版实体映射。模组日志新增 `[view]`、`[speed]`、`[fx]`、`[sound]` 标签。
 
 ## 发版打包
 

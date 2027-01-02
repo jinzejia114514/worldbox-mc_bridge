@@ -10,7 +10,7 @@
 
 登录、配置、压缩和区块同步由 Minecraft 1.21.1 与 NeoForge 21.1.265 处理。[BridgeMod.java](Server/neo/BridgeMod.java) 是服务端 `wbmc.jar` 的入口。[WbmcChannels.java](Server/WbmcChannels.java) 注册三个可选双向通道，[WbmcPayload.java](Server/WbmcPayload.java) 保留原始载荷。[Mirrors.java](Server/Mirrors.java) 与 [EmbeddedPlayers.cs](Code/Mc/EmbeddedPlayers.cs) 在 JVM 和 C# 之间交换玩家事件与数据包。安装步骤见 [Server/README.md](Server/README.md)。
 
-NeoForge 按字符串比较通道版本。通过 Connector 加载 Fabric 客户端插件时，Forgified Fabric API 将 `wbmc:view` 和 `wbmc:sound` 注册为 `1.0`，服务端也使用 `1.0`。`distant_horizons:msg` 仍使用 `1`。可选通道允许对端未安装插件，但双方都注册时必须匹配版本。
+NeoForge 按字符串比较通道版本。原生 NeoForge 客户端将 `wbmc:view` 和 `wbmc:sound` 注册为 `1.0`，服务端也使用 `1.0`。`distant_horizons:msg` 仍使用 `1`。可选通道允许对端未安装插件，但双方都注册时必须匹配版本。
 
 [McWire.cs](Code/Mc/McWire.cs) 在 C# 与内嵌服之间使用 `VarInt 长度` + `VarInt 包 id` + `包体`。长度含包 id，不含自身。MC 字符串是 `VarInt 字节数 + UTF-8`，定长数值用大端。LiveView、声音和 DH 的载荷格式由桥接定义。
 
@@ -92,7 +92,7 @@ LiveView 客户端确认后，[McEntitySync.cs](Code/Mc/McEntitySync.cs) 会把�
 
 ## 可选客户端视图通道（`wbmc:view`）
 
-只有客户端安装 [Fabric/BridgeView.java](Fabric/BridgeView.java)（Fabric 1.21.1，Fabric API，仅接受本机回环连接）时启用；通道名是 `wbmc:view`，载荷首字节就是操作码。未安装插件的会话不应答握手，服务端保持 `EntityMap` 原版映射。
+只有客户端安装 [NeoForge/BridgeView.java](NeoForge/BridgeView.java)（NeoForge 1.21.1，仅接受本机回环连接）时启用；通道名是 `wbmc:view`，载荷首字节就是操作码。未安装插件的会话不应答握手，服务端保持 `EntityMap` 原版映射。
 
 | 方向 | 首字节 | 余下字段 |
 |---|---|---|
@@ -105,10 +105,22 @@ LiveView 客户端确认后，[McEntitySync.cs](Code/Mc/McEntitySync.cs) 会把�
 | cb | 6 | `i32 entityId`：该 interaction 单位死亡，客户端公告板播放倒地旋转/淡出动画；服务端保留实体约 1.5 秒后删除 |
 | cb | 7 | 王国图鉴，含 `u8 王国数`、37×37 字节领地图和对应的王国记录，最多 12 国 |
 | cb | 8 | 城镇告示，含 `u8 可参与、u8 货物、u16 现存量、u16 储备目标、i8 东向偏移、i8 南向偏移`，接城名、悬赏目标、发布国三个字符串 |
+| cb | 9 | 大端 `i32`，0 平面、1 经典立体、2 精细拼装。未确认操作 12 的客户端最多收到 1 |
+| cb | 10 | 小端 `i32 版本、u16 宽、u16 高、u8 倍率、i32 起始偏移`，随后最多 674 对 `u16 长度、i32 颜色` |
+| sb | 11 | 单字节能力确认，仅在回包 `[0]` 后发送，表示支持客户端绘制蘑菇云 |
+| cb | 11 | 大端 `u8 类型、f64 X、f64 Y、f64 Z、f32 动画尺寸`，含操作码共 30 字节。类型 1 为原子弹，2 为沙皇炸弹，0 清空本地动画 |
+| sb | 12 | 单字节能力确认，表示支持精细拼装、角色资料和手持物 |
+| cb | 12 | 大端 `i32 entityId、hp、maxHp、age`，再接 12 个 VarInt 字节长度前缀的 UTF-8 字符串，每个最多 64 个 UTF-16 码元 |
+| cb | 13 | 大端 `i32 entityId`，后接 4096 字节手持物贴图（32×32 RGBA），省略贴图表示清空 |
+| cb | 14 | 大端 `i32 entityId`，随后为 6 个大端 `f32 x、y、width、height、gripX、gripY`，位置、大小和握点相对身体贴图归一化 |
+
+[ActorDetails.cs](Code/Mc/ActorDetails.cs) 只向已确认操作 12 的客户端发送操作 12 至 14。操作 12 的字段顺序为姓名、种族、职业、氏族、国家、城市、武器、头盔、护甲、靴子、戒指、护符。空字符串表示缺失。资料、物品贴图和握点分别去重。贴图采集预算用完时保留上一帧的手持物。
+
+[国界图层](Code/BorderAtlas.cs) 在主线程分批生成，同一修订的分片在各连接间共享。偏移按 WorldBox 格计算，从西北角开始逐行排列。颜色 0 表示透明，其他值为 `0x01RRGGBB`。客户端仅在完整收到同一版本后替换地图纹理，偏移为零时重置接收进度。两种 Java 模式都发送操作 10，图鉴与告示由完整服提供。
 
 [城镇告示](Code/TownBoard.cs) 与图鉴分包发送，沿用图鉴的小端编码和字符串格式。货物 0 到 3 分别表示无需求、面包、橡木原木和圆石。悬赏目标为空时忽略偏移。旧客户端可忽略操作 8。
 
-图鉴由 [KingdomRelations.cs](Code/KingdomRelations.cs) 在主世界 LiveView 确认后约每 500 ms 发送一次。[KingdomAtlas.java](Fabric/KingdomAtlas.java) 按小端读取。地图以玩家为中心，北朝上，按行从左到右排列。0 表示无主，1 到 12 对应王国记录序号，253 表示其他王国，254 表示界外，255 表示水域。
+图鉴由 [KingdomRelations.cs](Code/KingdomRelations.cs) 在主世界 LiveView 确认后约每 500 ms 发送一次。[KingdomAtlas.java](NeoForge/KingdomAtlas.java) 按小端读取。地图以玩家为中心，北朝上，按行从左到右排列。0 表示无主，1 到 12 对应王国记录序号，253 表示其他王国，254 表示界外，255 表示水域。
 
 每条记录依次为 `i64 王国 ID、i32 RGB、i8 声望、u8 状态、i32 人口、i32 城市数`，再接国名、君主、首都三个字符串，各用 `u8 字节数 + UTF-8`。状态低两位 0 到 3 分别表示中立、友好、敌对、交战，掩码 `0x04` 表示该国有敌国。
 

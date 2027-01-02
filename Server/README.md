@@ -2,13 +2,17 @@
 
 Windows x64 / JDK 21 / Minecraft Java 1.21.1 / NeoForge 21.1.265。生存服由 NeoForge 加载，JVM、游戏线程和 25565 监听都在 `worldbox.exe` 内。基岩版仍走原实现，和 Java 生存世界不互通。
 
-只想查看主世界时，在 WorldBox 的 **MC 桥接 → 设置 → 服务端** 中选择 **轻量投影**，保存后重启。它使用内置 C# 协议服，无需执行以下安装步骤。切回生存服时选择 **NeoForge** 并保存重启。没有手动选择时，已准备好运行环境的安装默认使用生存服，其余默认轻量。
+在 **MC 桥接 → 设置 → 服务端** 选择轻量投影即可查看主世界。轻量投影无需安装。切换模式前，Java 玩家先断开，WorldBox 回到主世界。应用后等待服务端显示在线，重新连接。离开完整服时暂存生存进度，切回时使用原 JVM 重新加载游戏层。
 
-## 首次安装与更新
+## 游戏内安装
 
-发布版的 `Server/prebuilt/` 包含 `wbmc.jar`、宿主、桥接逻辑和适配工具。源码版会从 Java 源码构建这些组件。两种版本都要运行一次安装脚本，才能在本机生成内嵌服需要的文件。只在 Minecraft 启动器里安装 NeoForge 无法完成这一步。
+在 **MC 桥接 → 设置 → 安装** 选择下载源，阅读并确认 EULA，点击 **安装服务端**。缺少 Java 21 或 Python 时，`setup.ps1` 会下载并校验专用运行环境，保存在本模组的 `runtime/` 下。失败可查看 `mod.log` 后重试。安装页可直接打开服务端模组目录。安装成功后进入服务设置应用 NeoForge。
 
-1. 安装 64 位 JDK 21 和 Python 3.9 以上版本，确保能执行 `python`。设置 `JAVA_HOME`，或使用默认的 `C:\Program Files\Java\jdk-21`。关闭 WorldBox，在 `Server` 目录打开 PowerShell，执行 `.\prepare.ps1`。脚本下载并校验服务端与依赖，在临时目录加载 NeoForge 和桥接模组做自检。自检不加载用户模组，不开服。
+## 手动安装与更新
+
+发布版从 `Server/prebuilt/` 读取桥接组件，源码版从 Java 源码构建。已有完整环境需要更新桥接组件时，关闭 WorldBox 后按以下步骤重跑脚本。
+
+1. 安装 64 位 JDK 21 和 Python 3.10 以上版本，确保能执行 `python`。设置 `JAVA_HOME`，或使用默认的 `C:\Program Files\Java\jdk-21`。关闭 WorldBox，在 `Server` 目录打开 PowerShell，执行 `.\prepare.ps1`。脚本下载并校验服务端与依赖，在临时目录加载 NeoForge 和桥接模组做自检。自检不加载用户模组，不开服。
 2. 阅读 [Minecraft EULA](https://aka.ms/MinecraftEULA)，同意后自行在 `run/eula.txt` 填入 `eula=true`。运行配置首次从 `embedded.properties` 复制到 `run/embedded.properties`。保持 `max-tick-time=-1`，避免原版看门狗关闭宿主进程。
 3. 启动 WorldBox 并载入地图，等模组 `mod.log` 出现 `[embedded] ready :25565`，使用 Java 1.21.1 客户端连接 `127.0.0.1:25565`。换世界会断开玩家，需等下一条 ready 后重连。NeoForge 日志在 `run/embedded.log`，适配器错误在 `run/host.log`。
 
@@ -17,8 +21,8 @@ Windows x64 / JDK 21 / Minecraft Java 1.21.1 / NeoForge 21.1.265。生存服由 
 ### 下载和模组
 
 - 默认复用校验通过的文件，缺失或损坏时先试官方源，再试 BMCLAPI。Maven 依赖还可回退到阿里云 Maven Central 镜像。超时、下载中断或摘要不符会尝试下一个源，失败后可直接重跑。可用 `./prepare.ps1 -Mirror` 优先走 BMCLAPI，或用 `./prepare.ps1 -LibraryCache 'D:\.minecraft\libraries'` 指定已有依赖。两项可同时使用。
-- `run/mods/wbmc.jar` 只供内嵌服使用，请保留。关闭 WorldBox 后，将可信的 1.21.1 NeoForge 服务端模组及其依赖放进 `run/mods/`，重启生效。模组与 WorldBox 共用进程，安装前请备份存档。新增方块、物品或协议的模组可能要求客户端安装对应版本。
-- 可选的 `wbmc-view-*.jar` 只装在 Fabric 客户端，需配合 Fabric API。Distant Horizons 3.4.1 也只装在客户端，按加载器选择版本。服务端已有 DH 和 LiveView 通道，避免安装重复占用这些通道的模组。
+- `run/mods/wbmc.jar` 只供内嵌服使用，请保留。切到轻量模式或关闭 WorldBox 后，将可信的 1.21.1 NeoForge 服务端模组及其依赖放进 `run/mods/`，切回完整模式或重启生效。模组与 WorldBox 共用进程，安装前请备份存档。新增方块、物品或协议的模组可能要求客户端安装对应版本。
+- 可选的 `wbmc-view-neoforge-*.jar` 只装在 NeoForge 客户端。Distant Horizons 3.4.1 也只装在客户端，按加载器选择版本。服务端已有 DH 和 LiveView 通道，避免安装重复占用这些通道的模组。
 
 ## 世界和权限
 
